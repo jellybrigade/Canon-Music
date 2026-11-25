@@ -1,12 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { migrations } from "../../../db/migrations";
 import { createMigratedTestDb } from "../../../test/sqlite";
-import {
-  readFailedLookupAlbumIds,
-  readFailedLookupAlbums,
-  readTaggedReleaseMbid,
-  recordFailedLookup,
-} from "./useAlbumIdentity";
+import { recordFailedLookup } from "../lib/identityStore";
+import { readFailedLookupAlbumIds, readFailedLookupAlbums, readTaggedReleaseMbid } from "./useAlbumIdentity";
 
 async function seedTwoServers() {
   const db = await createMigratedTestDb();

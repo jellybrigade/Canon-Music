@@ -5,7 +5,8 @@ vi.mock("../../../db", () => ({ getDb: vi.fn() }));
 import type { MbReleaseDetail, MbReleaseGroupDetail } from "../../../clients/musicbrainz";
 import { getDb } from "../../../db";
 import { createMigratedTestDb, type FakeDatabase } from "../../../test/sqlite";
-import { mbReleaseFacts, persistAlbumIdentity } from "./useAlbumIdentity";
+import { mbReleaseFacts } from "../lib/identityStore";
+import { persistAlbumIdentity } from "./useAlbumIdentity";
 
 const group = (firstReleaseDate: string | null): Pick<MbReleaseGroupDetail, "firstReleaseDate"> => ({
   firstReleaseDate,

@@ -14,6 +14,13 @@ import { QK } from "../../../lib/queryKeys";
 import type { AlbumRow } from "../../../types/library";
 import { lookupTaggedRelease, searchRankedReleaseGroups } from "../lib/albumIdentify";
 import { pickClearWinner } from "../lib/fuzzyMatch";
+import { invalidateAlbumIdentityReads } from "../lib/identityInvalidation";
+import {
+  ALBUM_SHAPE_COLUMNS,
+  readConfirmedArtistMbid,
+  type SaveAlbumIdentityInput,
+  upsertAlbumIdentity,
+} from "../lib/identityStore";
 
 export const DIALOG_AUTO_PICK_THRESHOLD = 0.75;
 const DIALOG_MIN_GAP = 0.08;
@@ -73,24 +80,7 @@ export async function readTaggedReleaseMbid(
 export function useConfirmedArtistMbid(artistName: string) {
   return useQuery({
     queryKey: QK.confirmedArtistMbid(artistName),
-    queryFn: async (): Promise<string | null> => {
-      const db = await getDb();
-      const fromArtistIdentity = await db.select<{ mb_artist_id: string }[]>(
-        "SELECT mb_artist_id FROM artist_identity WHERE artist_name = ? AND mb_artist_id IS NOT NULL",
-        [artistName],
-      );
-      if (fromArtistIdentity[0]) return fromArtistIdentity[0].mb_artist_id;
-
-      const fromAlbums = await db.select<{ mb_artist_id: string }[]>(
-        `SELECT ai.mb_artist_id FROM album_identity ai
-         INNER JOIN albums a ON a.id = ai.album_id
-         WHERE a.artist = ? AND ai.mb_artist_id IS NOT NULL AND ai.auto_matched = 0
-         ORDER BY ai.confirmed_at DESC, ai.album_id
-         LIMIT 1`,
-        [artistName],
-      );
-      return fromAlbums[0]?.mb_artist_id ?? null;
-    },
+    queryFn: async () => readConfirmedArtistMbid(await getDb(), artistName),
     enabled: !!artistName,
     staleTime: 60 * 1000,
   });
@@ -255,103 +245,8 @@ export function useIdentifyAlbum({
   });
 }
 
-export interface SaveAlbumIdentityInput {
-  albumId: string;
-  mbReleaseGroupId: string | null;
-  mbReleaseId: string | null;
-  mbArtistId: string | null;
-  lastfmArtistName: string | null;
-  lastfmAlbumName: string | null;
-  lastfmMatchConfirmed: boolean;
-  combinedGenres: MbGenre[];
-  combinedTags: MbGenre[];
-  label: string | null;
-  country: string | null;
-  catalogNumber: string | null;
-  barcode: string | null;
-  releaseDate: string | null;
-  firstReleaseDate: string | null;
-  /** True when auto-identified silently (not user-confirmed via dialog). */
-  autoMatched?: boolean;
-  /** Our fuzzy match score * 100 at time of auto-lookup. */
-  matchScore?: number | null;
-}
-
-type MbReleaseFacts = Pick<
-  SaveAlbumIdentityInput,
-  "label" | "country" | "catalogNumber" | "barcode" | "releaseDate" | "firstReleaseDate"
->;
-
-/** What a MusicBrainz match says about the album; the release's own date falls back to the group's first. */
-export function mbReleaseFacts(
-  release: MbReleaseDetail | null | undefined,
-  group: Pick<MbReleaseGroupDetail, "firstReleaseDate"> | null | undefined,
-): MbReleaseFacts {
-  const firstReleaseDate = group?.firstReleaseDate || null;
-  return {
-    label: release?.label ?? null,
-    country: release?.country ?? null,
-    catalogNumber: release?.catalogNumber ?? null,
-    barcode: release?.barcode ?? null,
-    releaseDate: release?.date || firstReleaseDate,
-    firstReleaseDate,
-  };
-}
-
-// Only the identity's own columns: the Last.fm bio stored beside them is keyed by release group and must survive a save.
-const IDENTITY_COLUMNS = [
-  "mb_release_group_id",
-  "mb_release_id",
-  "mb_artist_id",
-  "lastfm_artist_name",
-  "lastfm_album_name",
-  "lastfm_match_confirmed",
-  "combined_genres_json",
-  "combined_tags_json",
-  "label",
-  "country",
-  "catalog_number",
-  "barcode",
-  "release_date",
-  "first_release_date",
-  "confirmed_at",
-  "auto_matched",
-  "match_score",
-  "looked_up_at",
-] as const;
-
-/** Accepts an optional confirmedAt so bulk callers can supply their own timestamp
- * instead of calling Date.now() twice. */
 export async function persistAlbumIdentity(input: SaveAlbumIdentityInput & { confirmedAt?: number }): Promise<void> {
-  const db = await getDb();
-  const now = Math.floor(Date.now() / 1000);
-  await db.execute(
-    `INSERT INTO album_identity
-       (album_id, ${IDENTITY_COLUMNS.join(", ")})
-     VALUES (?, ${IDENTITY_COLUMNS.map(() => "?").join(", ")})
-     ON CONFLICT(album_id) DO UPDATE SET ${IDENTITY_COLUMNS.map((c) => `${c} = excluded.${c}`).join(", ")}`,
-    [
-      input.albumId,
-      input.mbReleaseGroupId,
-      input.mbReleaseId,
-      input.mbArtistId,
-      input.lastfmArtistName,
-      input.lastfmAlbumName,
-      input.lastfmMatchConfirmed ? 1 : 0,
-      input.combinedGenres.length > 0 ? JSON.stringify(input.combinedGenres) : null,
-      input.combinedTags.length > 0 ? JSON.stringify(input.combinedTags) : null,
-      input.label,
-      input.country,
-      input.catalogNumber,
-      input.barcode,
-      input.releaseDate,
-      input.firstReleaseDate,
-      input.confirmedAt ?? now,
-      input.autoMatched ? 1 : 0,
-      input.matchScore ?? null,
-      now,
-    ],
-  );
+  await upsertAlbumIdentity(await getDb(), input);
 }
 
 export function useSaveAlbumIdentity() {
@@ -359,12 +254,7 @@ export function useSaveAlbumIdentity() {
 
   return useMutation({
     mutationFn: (input: SaveAlbumIdentityInput) => persistAlbumIdentity(input),
-    onSuccess: (_data, input) => {
-      void queryClient.invalidateQueries({ queryKey: QK.albumIdentity(input.albumId) });
-      void queryClient.invalidateQueries({ queryKey: QK.normalizedTags(input.albumId) });
-      void queryClient.invalidateQueries({ queryKey: QK.failedLookupAlbumIds() });
-      void queryClient.invalidateQueries({ queryKey: QK.failedLookupAlbums() });
-    },
+    onSuccess: (_data, input) => invalidateAlbumIdentityReads(queryClient, input.albumId),
   });
 }
 
@@ -390,39 +280,6 @@ export function useFailedLookupAlbumIds(serverId: string | undefined) {
     enabled: !!serverId,
   });
 }
-
-/** Records an automatic lookup that found no match; a row the user confirmed is never touched. */
-export async function recordFailedLookup(
-  db: Awaited<ReturnType<typeof getDb>>,
-  { albumId, matchScore, lookedUpAt }: { albumId: string; matchScore: number; lookedUpAt: number },
-): Promise<void> {
-  await db.execute(
-    `INSERT INTO album_identity (album_id, looked_up_at, match_score, auto_matched, lastfm_match_confirmed)
-     VALUES (?, ?, ?, 0, 0)
-     ON CONFLICT(album_id) DO UPDATE SET looked_up_at = excluded.looked_up_at, match_score = excluded.match_score
-     WHERE album_identity.mb_release_group_id IS NULL AND album_identity.confirmed_at IS NULL`,
-    [albumId, lookedUpAt, matchScore],
-  );
-}
-
-export function useRecordFailedLookup() {
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: async ({ albumId, matchScore }: { albumId: string; matchScore: number }) =>
-      recordFailedLookup(await getDb(), { albumId, matchScore, lookedUpAt: Math.floor(Date.now() / 1000) }),
-    onSuccess: (_data, input) => {
-      void queryClient.invalidateQueries({ queryKey: QK.albumIdentity(input.albumId) });
-      void queryClient.invalidateQueries({ queryKey: QK.failedLookupAlbumIds() });
-      void queryClient.invalidateQueries({ queryKey: QK.failedLookupAlbums() });
-    },
-  });
-}
-
-/** `track_count` and `duration_seconds` of album `a`, as `albumShapeOf` reads them: length 0 if any track lacks one. Counted per album, not over the whole tracks table. */
-export const ALBUM_SHAPE_COLUMNS = `(SELECT COUNT(*) FROM tracks t WHERE t.album_id = a.id AND t.server_id = a.server_id) AS track_count,
-  (SELECT CASE WHEN COUNT(*) = COUNT(NULLIF(t.duration, 0)) THEN COALESCE(SUM(t.duration), 0) ELSE 0 END
-     FROM tracks t WHERE t.album_id = a.id AND t.server_id = a.server_id) AS duration_seconds`;
 
 export interface FailedAlbumRow extends AlbumRow {
   track_count: number;

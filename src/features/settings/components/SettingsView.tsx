@@ -60,7 +60,14 @@ export function SettingsView({
           />
         );
       case "metadata":
-        return <TagsTab searchQuery={query} hideTagBadge={hideTagBadge} setHideTagBadge={setHideTagBadge} />;
+        return (
+          <TagsTab
+            searchQuery={query}
+            serverId={server?.id}
+            hideTagBadge={hideTagBadge}
+            setHideTagBadge={setHideTagBadge}
+          />
+        );
       case "playback":
         return <PlaybackTab searchQuery={query} serverId={server?.id} serverWithCredential={serverWithCredential} />;
       case "advanced":

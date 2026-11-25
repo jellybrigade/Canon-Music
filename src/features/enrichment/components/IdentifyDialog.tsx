@@ -11,7 +11,6 @@ import { useModalChrome } from "../../../ui/useModalChrome";
 import { useOverlayDismiss } from "../../../ui/useOverlayDismiss";
 import {
   DIALOG_AUTO_PICK_THRESHOLD,
-  mbReleaseFacts,
   useAlbumIdentity,
   useConfirmedArtistMbid,
   useIdentifyAlbum,
@@ -26,6 +25,7 @@ import {
   pickConfidentArtist,
 } from "../lib/artistAutoSelect";
 import { albumShapeOf, rankCandidates } from "../lib/fuzzyMatch";
+import { mbReleaseFacts } from "../lib/identityStore";
 import "./IdentifyDialog.css";
 
 function MusicBrainzBrowseLink({ kind, id }: { kind: "release-group" | "artist"; id: string }) {

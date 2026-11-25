@@ -1,15 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../../../clients/musicbrainz", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../../clients/musicbrainz")>()),
-  searchReleaseGroups: vi.fn().mockResolvedValue([]),
-  lookupRelease: vi.fn(),
-  lookupReleaseGroup: vi.fn(),
-}));
+vi.mock("@tauri-apps/plugin-http", () => ({ fetch: vi.fn() }));
+vi.mock("../../../lib/rateLimiter", () => ({ makeRateLimiter: () => async () => {} }));
 
-const taggedReleaseRead = vi.fn<() => Promise<{ mb_release_id: string | null }[]>>();
-vi.mock("../../../db", () => ({ getDb: async () => ({ select: taggedReleaseRead }) }));
+const testDb = vi.hoisted(() => ({ current: null as unknown }));
+vi.mock("../../../db", () => ({ getDb: async () => testDb.current }));
 
 const autoIdentifySetting = vi.hoisted(() => ({ value: true, isLoaded: true }));
 vi.mock("../../../hooks/useSetting", () => ({
@@ -17,24 +13,19 @@ vi.mock("../../../hooks/useSetting", () => ({
 }));
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
 import { renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-import { lookupRelease, lookupReleaseGroup, searchReleaseGroups } from "../../../clients/musicbrainz";
+import { createMigratedTestDb, type FakeDatabase } from "../../../test/sqlite";
 import { useAutoIdentifyAlbum } from "./useAutoIdentifyAlbum";
 
 type Props = Parameters<typeof useAutoIdentifyAlbum>[0];
 
-const ready: Props = {
-  albumId: "srv:al-1",
-  serverId: "srv",
-  artist: "Some Artist",
-  album: "Fresh Album",
-  trackCount: 10,
-  durationSeconds: 2400,
-  year: 2026,
-  confirmedArtistMbid: null,
-  existingIdentity: null,
-};
+const ALBUM = "srv:al-1";
+const ready: Props = { albumId: ALBUM, serverId: "srv", trackCount: 2, existingIdentity: null };
+const searchCalls = () => vi.mocked(tauriFetch).mock.calls.filter(([url]) => String(url).includes("release-group?"));
+
+let db: FakeDatabase;
 
 function renderAutoIdentify(initialProps: Props) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -42,113 +33,85 @@ function renderAutoIdentify(initialProps: Props) {
   return renderHook((props: Props) => useAutoIdentifyAlbum(props), { initialProps, wrapper });
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   autoIdentifySetting.value = true;
   autoIdentifySetting.isLoaded = true;
-  taggedReleaseRead.mockResolvedValue([{ mb_release_id: null }]);
+  db = await createMigratedTestDb();
+  testDb.current = db;
+  await db.execute(
+    "INSERT INTO albums (id, server_id, server_type, name, artist) VALUES (?, 'srv', 'navidrome', 'Fresh Album', 'Some Artist')",
+    [ALBUM],
+  );
+  for (const id of ["t-1", "t-2"]) {
+    await db.execute(
+      "INSERT INTO tracks (id, server_id, server_type, title, album_id) VALUES (?, 'srv', 'navidrome', ?, ?)",
+      [id, id, ALBUM],
+    );
+  }
+  vi.mocked(tauriFetch).mockImplementation(
+    async () => new Response(JSON.stringify({ "release-groups": [] }), { status: 200 }),
+  );
 });
 
 afterEach(() => {
-  vi.clearAllMocks();
+  vi.mocked(tauriFetch).mockReset();
 });
 
 describe("useAutoIdentifyAlbum", () => {
-  it("waits for the album's tracks and the artist's known MBID before searching, then searches once", async () => {
-    const { result, rerender } = renderAutoIdentify({
-      ...ready,
-      trackCount: 0,
-      confirmedArtistMbid: undefined,
-      existingIdentity: undefined,
-    });
-
-    rerender({ ...ready, trackCount: 0, confirmedArtistMbid: undefined });
-    rerender({ ...ready, confirmedArtistMbid: undefined });
+  it("waits for the album's tracks and its identity row, then searches", async () => {
+    const { result, rerender } = renderAutoIdentify({ ...ready, trackCount: 0, existingIdentity: undefined });
+    rerender({ ...ready, existingIdentity: undefined });
     rerender({ ...ready, trackCount: 0 });
-    expect(searchReleaseGroups).not.toHaveBeenCalled();
+    expect(tauriFetch).not.toHaveBeenCalled();
 
     rerender(ready);
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
-    expect(searchReleaseGroups).toHaveBeenCalledTimes(1);
+    expect(result.current.data?.decision).toBe("not_found");
+    expect(searchCalls().length).toBeGreaterThan(0);
   });
 
-  it("waits for the auto-identify setting to be read back before searching", async () => {
+  it("waits for the auto-identify setting to be read back, and never searches with it off", async () => {
     autoIdentifySetting.isLoaded = false;
     const { result, rerender } = renderAutoIdentify(ready);
-    expect(searchReleaseGroups).not.toHaveBeenCalled();
-
+    autoIdentifySetting.value = false;
     autoIdentifySetting.isLoaded = true;
     rerender(ready);
+    expect(tauriFetch).not.toHaveBeenCalled();
+
+    autoIdentifySetting.value = true;
+    rerender(ready);
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
-    expect(searchReleaseGroups).toHaveBeenCalledTimes(1);
+    expect(searchCalls().length).toBeGreaterThan(0);
   });
 
-  it("never searches with auto-identify turned off", () => {
-    autoIdentifySetting.value = false;
-    renderAutoIdentify(ready);
-
-    expect(searchReleaseGroups).not.toHaveBeenCalled();
-  });
-
-  it("retries an automatic lookup that failed long ago", async () => {
+  it("tries again on open for an album whose lookup failed a second ago", async () => {
+    const lookedUpAt = Math.floor(Date.now() / 1000) - 1;
+    await db.execute(
+      "INSERT INTO album_identity (album_id, looked_up_at, match_score, auto_matched, lastfm_match_confirmed) VALUES (?, ?, 0, 0, 0)",
+      [ALBUM, lookedUpAt],
+    );
     const { result } = renderAutoIdentify({
       ...ready,
-      existingIdentity: { mb_release_group_id: null, confirmed_at: null, looked_up_at: 0 },
+      existingIdentity: { mb_release_group_id: null, confirmed_at: null },
     });
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
-    expect(searchReleaseGroups).toHaveBeenCalledTimes(1);
+    expect(searchCalls().length).toBeGreaterThan(0);
   });
 
-  it("leaves a fresh failed lookup alone", () => {
-    renderAutoIdentify({
-      ...ready,
-      existingIdentity: { mb_release_group_id: null, confirmed_at: null, looked_up_at: Math.floor(Date.now() / 1000) },
-    });
+  it("leaves an identified album alone", () => {
+    renderAutoIdentify({ ...ready, existingIdentity: { mb_release_group_id: "rg", confirmed_at: 1 } });
+    renderAutoIdentify({ ...ready, existingIdentity: { mb_release_group_id: null, confirmed_at: 1 } });
 
-    expect(searchReleaseGroups).not.toHaveBeenCalled();
+    expect(tauriFetch).not.toHaveBeenCalled();
   });
 
-  it("takes the release the files are tagged with, read when the lookup runs, over a search", async () => {
-    taggedReleaseRead.mockResolvedValue([{ mb_release_id: "tagged-release" }]);
-    vi.mocked(lookupRelease).mockResolvedValue({
-      id: "tagged-release",
-      releaseGroupId: "tagged-group",
-      title: "Fresh Album",
-      date: null,
-      country: null,
-      label: null,
-      catalogNumber: null,
-      barcode: null,
-      genres: [],
-      tags: [],
-      trackCount: 10,
-    });
-    vi.mocked(lookupReleaseGroup).mockResolvedValue({
-      id: "tagged-group",
-      title: "Fresh Album",
-      firstReleaseDate: null,
-      primaryType: "Album",
-      artistName: "Some Artist",
-      artistMbid: null,
-      genres: [],
-      tags: [],
-      releases: [],
-    });
+  it("reports a failed lookup as an error, not as an answer", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.mocked(tauriFetch).mockImplementation(async () => new Response("", { status: 400 }));
     const { result } = renderAutoIdentify(ready);
 
-    await waitFor(() => expect(result.current.data?.decision).toBe("auto_confirmed"));
-    expect(taggedReleaseRead).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("server_id = ?"), [
-      "srv:al-1",
-      "srv",
-    ]);
-    expect(searchReleaseGroups).not.toHaveBeenCalled();
-  });
-
-  it("reports a failed read of the tagged release instead of searching by name", async () => {
-    taggedReleaseRead.mockRejectedValue(new Error("database is locked"));
-    const { result } = renderAutoIdentify(ready);
-
-    await waitFor(() => expect(result.current.data?.decision).toBe("error"));
-    expect(searchReleaseGroups).not.toHaveBeenCalled();
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(db.raw.prepare("SELECT COUNT(*) AS n FROM album_identity").get()).toEqual({ n: 0 });
   });
 });

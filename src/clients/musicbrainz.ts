@@ -1,8 +1,9 @@
 // plugin-http rather than fetch so the User-Agent MB requires can be set. 1100 ms between
 // requests; genres are RG plus the matched release only, not every pressing.
 
+import { awaitHostBudget, makeHostBudget } from "../lib/hostBudget";
 import { isMbid } from "../lib/mbid";
-import { makeRateLimiter } from "../lib/rateLimiter";
+import { isTransientMbFailure, MB_MAX_ATTEMPTS, mbRetryDelayMs, parseRetryAfterMs } from "../lib/mbRetry";
 import { boundedNativeFetch } from "./boundedFetch";
 
 const MB_BASE = "https://musicbrainz.org/ws/2/";
@@ -11,7 +12,7 @@ const APP_VERSION = "0.1.0";
 const USER_AGENT = `Canon/${APP_VERSION} ( https://github.com/jellybrigade/canon )`;
 
 // MB enforces ≤ 1 req/sec; use 1100 ms for safe margin
-const rateLimit = makeRateLimiter(1100);
+const budget = makeHostBudget(1100);
 
 export interface MbGenre {
   name: string;
@@ -93,14 +94,36 @@ export class MusicBrainzError extends Error {
   constructor(
     path: string,
     readonly status: number,
+    /** The server's Retry-After, when it sent one. */
+    readonly retryAfterMs: number | null = null,
   ) {
     super(`MusicBrainz ${path} returned ${status}`);
     this.name = "MusicBrainzError";
   }
 }
 
+// A rate limit or overload holds every MusicBrainz caller off, not just the one that saw it.
+const COOLDOWN_STATUSES = new Set([429, 503]);
+
 async function mbGet<T>(path: string, params: Record<string, string> = {}): Promise<T> {
-  await rateLimit();
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await mbGetOnce<T>(path, params);
+    } catch (e) {
+      if (!isTransientMbFailure(e)) throw e;
+      const retryAfterMs = e instanceof MusicBrainzError ? e.retryAfterMs : null;
+      const delay = mbRetryDelayMs(attempt, retryAfterMs);
+      const isCooldown = e instanceof MusicBrainzError && COOLDOWN_STATUSES.has(e.status);
+      // Set even on the last attempt: the next album's lookup must wait too.
+      if (isCooldown) budget.cooldownUntil = Math.max(budget.cooldownUntil, Date.now() + delay);
+      if (attempt >= MB_MAX_ATTEMPTS) throw e;
+      if (!isCooldown) await new Promise((r) => setTimeout(r, delay));
+    }
+  }
+}
+
+async function mbGetOnce<T>(path: string, params: Record<string, string>): Promise<T> {
+  await awaitHostBudget(budget);
   const url = new URL(path, MB_BASE);
   url.searchParams.set("fmt", "json");
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
@@ -111,7 +134,7 @@ async function mbGet<T>(path: string, params: Record<string, string> = {}): Prom
   });
 
   if (!res.ok) {
-    throw new MusicBrainzError(path, res.status);
+    throw new MusicBrainzError(path, res.status, parseRetryAfterMs(res.headers.get("Retry-After"), Date.now()));
   }
   return res.json() as Promise<T>;
 }
