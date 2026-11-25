@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import type { DisplayGenre, GenreGroups } from "../../components/AlbumGenreEditor";
 import { getDb } from "../../db";
-import { rawGenreId } from "../../features/tags/lib/canonicalize";
+import { rawGenreId, tagMatchKey } from "../../features/tags/lib/canonicalize";
 import { isYearLikeGenre, type NormalizedTags, type TagSource } from "../../features/tags/lib/tagNormalize";
 import { applyGenreMappings, type GenreMappings, mappedGenreName } from "../../hooks/useGenreDisplay";
 import { useBoolSetting } from "../../hooks/useSetting";
@@ -118,35 +118,39 @@ export function useUnmatchedGenreCount(albumId: string): number {
 
 export function buildDisplayGenres(
   normalizedTags: NormalizedTags | null | undefined,
-  tracks: TrackRow[] | undefined,
+  tracks: Pick<TrackRow, "genre">[] | undefined,
   genreMappings: GenreMappings | null,
 ): DisplayGenre[] {
   let raw: DisplayGenre[];
-  if (normalizedTags?.genres.length) {
+  if (normalizedTags) {
     raw = normalizedTags.genres;
   } else if (tracks) {
-    const seen = new Set<string>();
-    raw = [];
-    for (const t of tracks) {
-      if (t.genre && !seen.has(t.genre)) {
-        seen.add(t.genre);
-        raw.push({ id: null, name: t.genre });
-      }
-    }
+    raw = tracks.flatMap((t) => (t.genre ? [{ id: null, name: t.genre }] : []));
   } else {
     return [];
   }
-  // Drop unmapped tags (id=null) that have no decision yet (undecided unmatched),
-  // are ignored, or whose mapped name is already shown as a canonical chip.
-  const shownNames = new Set(raw.filter((g) => g.id !== null).map((g) => g.name));
-  return raw.filter((g) => {
-    if (g.id !== null) return true;
-    const mapped = mappedGenreName(g.name, genreMappings);
-    if (mapped === undefined) return false; // no decision yet, hide from band
-    if (mapped === null) return false; // ignored
-    if (shownNames.has(mapped)) return false; // already shown as canonical
-    return true;
-  });
+  // Any chip already in the header, scenes and descriptors included, by spelling group.
+  const shownKeys = new Set(
+    normalizedTags
+      ? [...normalizedTags.genres, ...normalizedTags.scenes, ...normalizedTags.descriptors]
+          .filter((tag) => tag.id !== null)
+          .map((tag) => tagMatchKey(tag.name))
+      : [],
+  );
+  const result: DisplayGenre[] = [];
+  for (const genre of raw) {
+    if (genre.id !== null) {
+      result.push(genre);
+      continue;
+    }
+    const mapped = mappedGenreName(genre.name, genreMappings);
+    if (mapped == null) continue; // undefined = no decision yet, null = ignored
+    const key = tagMatchKey(mapped);
+    if (shownKeys.has(key)) continue;
+    shownKeys.add(key);
+    result.push(genre);
+  }
+  return result;
 }
 
 type GenreGroupKey = Exclude<keyof GenreGroups, "multiSource">;
