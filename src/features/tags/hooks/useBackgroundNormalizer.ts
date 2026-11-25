@@ -1,9 +1,16 @@
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { fetchArtistInfo } from "../../../clients/lastfm";
 import { getDb } from "../../../db";
-import { useSetting } from "../../../hooks/useSetting";
+import { useBoolSetting, useSetting } from "../../../hooks/useSetting";
 import { runPool } from "../../../lib/asyncPool";
 import { parseStalenessDays } from "../../../lib/numberSetting";
+import {
+  type IdentifyCandidate,
+  readIdentifyCandidates,
+  runIdentifyPhase,
+} from "../../enrichment/lib/backgroundIdentify";
+import { invalidateAlbumIdentityReads } from "../../enrichment/lib/identityInvalidation";
 import { normalizeAlbum } from "../lib/tagNormalize";
 import { useTagsStore } from "../store/tags";
 
@@ -50,13 +57,24 @@ async function enrichArtistBackground(artistName: string, lastfmName: string): P
   );
 }
 
-async function doEnrich(albums: AlbumRow[], artists: ArtistRow[], signal?: AbortSignal): Promise<void> {
+interface IdentifyPass {
+  serverId: string;
+  candidates: IdentifyCandidate[];
+  onIdentified: (albumId: string) => void;
+}
+
+async function doEnrich(
+  identify: IdentifyPass | null,
+  albums: AlbumRow[],
+  artists: ArtistRow[],
+  signal?: AbortSignal,
+): Promise<void> {
   const { setPullProgress } = useTagsStore.getState();
-  const total = albums.length + artists.length;
+  const total = (identify?.candidates.length ?? 0) + albums.length + artists.length;
   if (total === 0) return;
 
   try {
-    await runEnrichPasses(albums, artists, signal);
+    await runEnrichPasses(identify, albums, artists, signal);
   } finally {
     // Covers abort and throw as well as normal completion: a progress bar left mounted at
     // "Fetching metadata... 431 / 2000" with no pass behind it never goes away on its own.
@@ -64,18 +82,41 @@ async function doEnrich(albums: AlbumRow[], artists: ArtistRow[], signal?: Abort
   }
 }
 
-async function runEnrichPasses(albums: AlbumRow[], artists: ArtistRow[], signal?: AbortSignal): Promise<void> {
+async function runEnrichPasses(
+  identify: IdentifyPass | null,
+  albums: AlbumRow[],
+  artists: ArtistRow[],
+  signal?: AbortSignal,
+): Promise<void> {
   const { setPullProgress } = useTagsStore.getState();
-  const total = albums.length + artists.length;
+  let total = (identify?.candidates.length ?? 0) + albums.length + artists.length;
 
   setPullProgress({ done: 0, total });
   let done = 0;
-  // Both passes report into one combined progress bar, so the counter is shared rather
-  // than taken from either pool's own per-pass count.
+  // Every pass reports into one combined progress bar, so the counter is shared rather
+  // than taken from any pool's own per-pass count.
   const tick = () => setPullProgress({ done: ++done, total });
 
+  let normalizedIds = new Set<string>();
+  if (identify) {
+    const { identifiedIds, unvisitedCount } = await runIdentifyPhase(await getDb(), {
+      serverId: identify.serverId,
+      albums: identify.candidates,
+      signal,
+      onAlbumDone: tick,
+      onIdentified: identify.onIdentified,
+    });
+    normalizedIds = identifiedIds;
+    total -= unvisitedCount;
+    if (signal?.aborted) return;
+  }
+
+  // An album the identify phase just normalized is not normalized twice.
+  const albumsToNormalize = albums.filter((album) => !normalizedIds.has(album.id));
+  total -= albums.length - albumsToNormalize.length;
+
   await runPool(
-    albums,
+    albumsToNormalize,
     async (album) => {
       try {
         await normalizeAlbum(album.id);
@@ -124,38 +165,56 @@ async function queryStale(staleDays: number): Promise<{ albums: AlbumRow[]; arti
   return { albums, artists };
 }
 
-export function useBackgroundNormalizer() {
+async function identifyPassFor(serverId: string | null, queryClient: QueryClient): Promise<IdentifyPass | null> {
+  if (!serverId) return null;
+  const candidates = await readIdentifyCandidates(await getDb(), serverId);
+  return { serverId, candidates, onIdentified: (albumId) => invalidateAlbumIdentityReads(queryClient, albumId) };
+}
+
+async function isEnrichmentSnoozed(): Promise<boolean> {
+  const db = await getDb();
+  const rows = await db.select<{ value: string }[]>(
+    "SELECT value FROM settings WHERE key = 'enrichment.snooze_until'",
+    [],
+  );
+  const snooze = rows[0]?.value;
+  return snooze === "forever" || (!!snooze && Number(snooze) > Math.floor(Date.now() / 1000));
+}
+
+/**
+ * `activeServerId` is `undefined` until the servers are read back, `null` with none: the pass waits
+ * for it, since identify runs on the active server only.
+ */
+export function useBackgroundNormalizer(activeServerId: string | null | undefined) {
+  const queryClient = useQueryClient();
   const [autoRefresh, , isAutoRefreshLoaded] = useSetting("tags.auto_refresh", "true");
   const [stalenessDays, , isStalenessDaysLoaded] = useSetting("tags.staleness_days", "30");
+  const [autoIdentify, , isAutoIdentifyLoaded] = useBoolSetting("mb.auto_identify", true);
 
   useEffect(() => {
-    if (!isAutoRefreshLoaded || !isStalenessDaysLoaded) return;
+    if (!isAutoRefreshLoaded || !isStalenessDaysLoaded || !isAutoIdentifyLoaded) return;
+    if (activeServerId === undefined) return;
     if (autoRefresh !== "true") return;
     if (isRunning) return;
 
     const staleDays = parseStalenessDays(stalenessDays);
+    const identifyServerId = autoIdentify ? activeServerId : null;
     isRunning = true;
 
     async function checkStale() {
       const { setEnrichmentPending } = useTagsStore.getState();
       const { albums, artists } = await queryStale(staleDays);
-      const total = albums.length + artists.length;
+      const identify = await identifyPassFor(identifyServerId, queryClient);
+      const staleCount = albums.length + artists.length;
 
-      if (total === 0) return;
-
-      if (total > AUTO_RUN_THRESHOLD) {
-        const snoozeDb = await getDb();
-        const snoozeRows = await snoozeDb.select<{ value: string }[]>(
-          "SELECT value FROM settings WHERE key = 'enrichment.snooze_until'",
-          [],
-        );
-        const snooze = snoozeRows[0]?.value;
-        const snoozed = snooze === "forever" || (!!snooze && Number(snooze) > Math.floor(Date.now() / 1000));
-        if (!snoozed) setEnrichmentPending(total);
+      // Identify is not counted toward the ask: it runs one album at a time against MusicBrainz, not Last.fm.
+      if (staleCount > AUTO_RUN_THRESHOLD) {
+        if (!(await isEnrichmentSnoozed())) setEnrichmentPending(staleCount);
+        await doEnrich(identify, [], []);
         return;
       }
 
-      await doEnrich(albums, artists);
+      await doEnrich(identify, albums, artists);
     }
 
     // `isRunning` must be cleared on the throwing paths too. It was previously only reset on
@@ -169,23 +228,36 @@ export function useBackgroundNormalizer() {
 
     // Deliberately no abort-on-cleanup: StrictMode's double mount would otherwise leave the
     // second mount blocked by `isRunning`, still latched until the aborted pass settles.
-  }, [autoRefresh, stalenessDays, isAutoRefreshLoaded, isStalenessDaysLoaded]);
+  }, [
+    activeServerId,
+    autoIdentify,
+    autoRefresh,
+    stalenessDays,
+    isAutoIdentifyLoaded,
+    isAutoRefreshLoaded,
+    isStalenessDaysLoaded,
+    queryClient,
+  ]);
 }
 
-export async function runEnrichment(): Promise<void> {
+export async function runEnrichment(queryClient: QueryClient): Promise<void> {
   if (isRunning) return;
   isRunning = true;
   const { setEnrichmentPending } = useTagsStore.getState();
   setEnrichmentPending(null);
   try {
     const db = await getDb();
-    const rows = await db.select<{ value: string }[]>(
-      "SELECT value FROM settings WHERE key = 'tags.staleness_days'",
+    const settings = await db.select<{ key: string; value: string }[]>(
+      "SELECT key, value FROM settings WHERE key IN ('tags.staleness_days', 'mb.auto_identify')",
       [],
     );
-    const staleDays = parseStalenessDays(rows[0]?.value);
+    const settingOf = (key: string) => settings.find((row) => row.key === key)?.value;
+    const staleDays = parseStalenessDays(settingOf("tags.staleness_days"));
+    // The active server is the first, as `useServers` orders them.
+    const servers = await db.select<{ id: string }[]>("SELECT id FROM servers ORDER BY created_at ASC, id LIMIT 1", []);
+    const identifyServerId = settingOf("mb.auto_identify") === "false" ? null : (servers[0]?.id ?? null);
     const { albums, artists } = await queryStale(staleDays);
-    await doEnrich(albums, artists);
+    await doEnrich(await identifyPassFor(identifyServerId, queryClient), albums, artists);
   } finally {
     isRunning = false;
   }

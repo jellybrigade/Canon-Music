@@ -13,8 +13,9 @@ vi.mock("../store/waveformBackfill", async (importOriginal) => ({
   stopWaveformBackfill: vi.fn(),
 }));
 
-import { act, fireEvent, render } from "@testing-library/react";
-import { Profiler } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, fireEvent, render as rtlRender } from "@testing-library/react";
+import { Profiler, type ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useDismissibleNoticeStore } from "../../../store/dismissibleNotice";
 import { useTagsStore } from "../../tags/store/tags";
@@ -22,6 +23,11 @@ import { usePlayerStore } from "../store/player";
 import type { CurrentTrack } from "../store/playerTypes";
 import { stopWaveformBackfill, useWaveformBackfillStore } from "../store/waveformBackfill";
 import { BottomNotices } from "./BottomNotices";
+
+const render = (ui: ReactElement) =>
+  rtlRender(ui, {
+    wrapper: ({ children }) => <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>,
+  });
 
 const track: CurrentTrack = { id: "t", title: "Track", artist: null, duration: 100 };
 const rows = () => Array.from(document.querySelectorAll(".bottom-notices > *"));
