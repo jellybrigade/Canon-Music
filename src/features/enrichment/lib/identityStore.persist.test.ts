@@ -1,12 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-
-vi.mock("../../../db", () => ({ getDb: vi.fn() }));
+import { beforeEach, describe, expect, it } from "vitest";
 
 import type { MbReleaseDetail, MbReleaseGroupDetail } from "../../../clients/musicbrainz";
-import { getDb } from "../../../db";
 import { createMigratedTestDb, type FakeDatabase } from "../../../test/sqlite";
-import { mbReleaseFacts } from "../lib/identityStore";
-import { persistAlbumIdentity } from "./useAlbumIdentity";
+import { mbReleaseFacts, upsertAlbumIdentity } from "./identityStore";
 
 const group = (firstReleaseDate: string | null): Pick<MbReleaseGroupDetail, "firstReleaseDate"> => ({
   firstReleaseDate,
@@ -56,16 +52,15 @@ describe("mbReleaseFacts", () => {
   });
 });
 
-describe("persistAlbumIdentity", () => {
+describe("upsertAlbumIdentity", () => {
   let db: FakeDatabase;
 
   beforeEach(async () => {
     db = await createMigratedTestDb();
-    vi.mocked(getDb).mockResolvedValue(db as unknown as Awaited<ReturnType<typeof getDb>>);
   });
 
   it("stores the release group's first date beside the release's own", async () => {
-    await persistAlbumIdentity({
+    await upsertAlbumIdentity(db as never, {
       albumId: "srv:al-1",
       mbReleaseGroupId: "rg",
       mbReleaseId: "rel",
@@ -90,7 +85,7 @@ describe("persistAlbumIdentity", () => {
        VALUES ('srv:al-1', 'A bio', 'https://last.fm/a', 100, 'rg')`,
     );
 
-    await persistAlbumIdentity({
+    await upsertAlbumIdentity(db as never, {
       albumId: "srv:al-1",
       mbReleaseGroupId: "rg",
       mbReleaseId: "rel",

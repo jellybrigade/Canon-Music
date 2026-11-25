@@ -121,6 +121,44 @@ export async function searchRankedReleaseGroups(local: LocalAlbum, confidentScor
   return rankCandidates(candidates.concat(strippedCandidates.filter((c) => !seen.has(c.id))), local);
 }
 
+export interface AlbumCandidate {
+  candidate: MbReleaseGroupCandidate;
+  score: number;
+  /** Set for the release the files are tagged with, already looked up, so confirming it asks MusicBrainz nothing more. */
+  tagged: TaggedRelease | null;
+}
+
+function taggedCandidate(tagged: TaggedRelease): AlbumCandidate {
+  const { detail } = tagged;
+  return {
+    candidate: {
+      id: detail.id,
+      title: detail.title,
+      firstReleaseDate: detail.firstReleaseDate,
+      primaryType: detail.primaryType,
+      secondaryTypes: [],
+      artistName: detail.artistName,
+      artistMbid: detail.artistMbid,
+      score: null,
+    },
+    score: 1,
+    tagged,
+  };
+}
+
+/** The Identify dialog's one list: the tagged release first (when MusicBrainz knows it), then the ranked search without it. */
+export async function listAlbumCandidates(
+  local: LocalAlbum,
+  taggedReleaseMbid: string | null,
+): Promise<AlbumCandidate[]> {
+  const tagged = taggedReleaseMbid ? await lookupTaggedRelease(taggedReleaseMbid) : null;
+  const ranked = await searchRankedReleaseGroups(local, AUTO_CONFIRM_THRESHOLD);
+  const searched = ranked
+    .filter((r) => r.candidate.id !== tagged?.detail.id)
+    .map((r): AlbumCandidate => ({ candidate: r.candidate, score: r.score, tagged: null }));
+  return tagged ? [taggedCandidate(tagged), ...searched] : searched;
+}
+
 export function autoIdentifyFailure(e: unknown): AutoIdentifyResult {
   return {
     decision: "error",

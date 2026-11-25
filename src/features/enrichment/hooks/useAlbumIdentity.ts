@@ -3,27 +3,26 @@ import {
   combineGenres,
   lookupRelease,
   lookupReleaseGroup,
-  type MbGenre,
   type MbReleaseDetail,
-  type MbReleaseGroupCandidate,
   type MbReleaseGroupDetail,
 } from "../../../clients/musicbrainz";
 import { getDb } from "../../../db";
-import { errorMessage } from "../../../lib/errorMessage";
 import { QK } from "../../../lib/queryKeys";
 import type { AlbumRow } from "../../../types/library";
-import { lookupTaggedRelease, searchRankedReleaseGroups } from "../lib/albumIdentify";
-import { pickClearWinner } from "../lib/fuzzyMatch";
+import {
+  type AlbumCandidate,
+  listAlbumCandidates,
+  resolveReleaseGroup,
+  type TaggedRelease,
+} from "../lib/albumIdentify";
 import { invalidateAlbumIdentityReads } from "../lib/identityInvalidation";
 import {
   ALBUM_SHAPE_COLUMNS,
+  mbReleaseFacts,
+  readAlbumIdentifyFacts,
   readConfirmedArtistMbid,
-  type SaveAlbumIdentityInput,
   upsertAlbumIdentity,
 } from "../lib/identityStore";
-
-export const DIALOG_AUTO_PICK_THRESHOLD = 0.75;
-const DIALOG_MIN_GAP = 0.08;
 
 export interface AlbumIdentityRow {
   album_id: string;
@@ -86,174 +85,90 @@ export function useConfirmedArtistMbid(artistName: string) {
   });
 }
 
-export type MatchStatus = "found" | "ambiguous" | "not_found" | "error";
-
-export interface AlbumLookupResult {
-  mbStatus: MatchStatus;
-  mbDetail: MbReleaseGroupDetail | null;
-  mbRelease: MbReleaseDetail | null;
-  mbCandidates: MbReleaseGroupCandidate[];
-  combinedGenres: MbGenre[];
-  combinedTags: MbGenre[];
-  error: string | null;
-}
-
-export function useIdentifyAlbum({
-  albumId,
-  serverId,
-  artist,
-  album,
-  overrideMbRgId,
-  overrideMbReleaseId,
-  isTaggedReleasePreferred,
-  trackCount,
-  durationSeconds,
-  year,
-  confirmedArtistMbid,
-  enabled,
-}: {
+export interface AlbumCandidateSearch {
   albumId: string;
   serverId: string;
+  /** Names searched: the album's own, or what the user typed before Search again. */
   artist: string;
   album: string;
-  overrideMbRgId?: string | null;
-  overrideMbReleaseId?: string | null;
-  /** Take the release the files are tagged with over a search, as album open does; off once the user redirects the search. */
+  /** List the release the files are tagged with first, as album open takes it; off once the user redirects the search. */
   isTaggedReleasePreferred: boolean;
-  trackCount?: number;
-  /** Total local length, tells an album from its same-titled single. */
-  durationSeconds?: number;
-  /** Known local release year, disambiguates same-titled releases from different years. */
-  year?: number | null;
-  /** MBID already confirmed for this artist elsewhere, disambiguates same-titled releases by different artists. */
-  confirmedArtistMbid?: string | null;
-  enabled: boolean;
-}) {
+}
+
+/** The Identify dialog's ranked list, read from the album's facts as stored when it runs. A failed lookup rejects, so the dialog can offer Try again. */
+export function useAlbumCandidates(search: AlbumCandidateSearch) {
   return useQuery({
-    queryKey: QK.identifyAlbum({
-      albumId,
-      serverId,
-      overrideMbRgId,
-      overrideMbReleaseId,
-      isTaggedReleasePreferred,
-      artist,
-      album,
-      trackCount,
-      durationSeconds,
-      year,
-      confirmedArtistMbid,
-    }),
-    queryFn: async (): Promise<AlbumLookupResult> => {
-      try {
-        let rgId = overrideMbRgId ?? null;
-        let candidates: MbReleaseGroupCandidate[] = [];
-
-        if (!rgId && isTaggedReleasePreferred) {
-          const taggedReleaseMbid = await readTaggedReleaseMbid(await getDb(), { albumId, serverId });
-          const tagged = taggedReleaseMbid ? await lookupTaggedRelease(taggedReleaseMbid) : null;
-          if (tagged) {
-            return {
-              mbStatus: "found",
-              mbDetail: tagged.detail,
-              mbRelease: tagged.release,
-              mbCandidates: [],
-              combinedGenres: combineGenres(tagged.detail.genres, tagged.release.genres),
-              combinedTags: combineGenres(tagged.detail.tags, tagged.release.tags),
-              error: null,
-            };
-          }
-        }
-
-        if (!rgId) {
-          const ranked = await searchRankedReleaseGroups(
-            { artist, title: album, year, confirmedArtistMbid, trackCount, durationSeconds },
-            DIALOG_AUTO_PICK_THRESHOLD,
-          );
-
-          if (ranked.length === 0) {
-            return {
-              mbStatus: "not_found",
-              mbDetail: null,
-              mbRelease: null,
-              mbCandidates: [],
-              combinedGenres: [],
-              combinedTags: [],
-              error: null,
-            };
-          }
-
-          const winner = pickClearWinner(ranked, { minScore: DIALOG_AUTO_PICK_THRESHOLD, minGap: DIALOG_MIN_GAP });
-
-          if (winner) {
-            rgId = winner.candidate.id;
-            candidates = ranked.map((r) => r.candidate);
-          } else {
-            // Return ranked candidates so picker shows best match first
-            return {
-              mbStatus: "ambiguous",
-              mbDetail: null,
-              mbRelease: null,
-              mbCandidates: ranked.map((r) => r.candidate),
-              combinedGenres: [],
-              combinedTags: [],
-              error: null,
-            };
-          }
-        }
-
-        const rgDetail = await lookupReleaseGroup(rgId);
-
-        let releaseDetail: MbReleaseDetail | null = null;
-        const releaseId =
-          overrideMbReleaseId ?? rgDetail.releases.find((r) => r.date)?.id ?? rgDetail.releases[0]?.id ?? null;
-
-        if (releaseId) {
-          try {
-            releaseDetail = await lookupRelease(releaseId);
-          } catch {
-            // Non-fatal: RG detail alone is still useful
-          }
-        }
-
-        const combinedGenres = combineGenres(rgDetail.genres, releaseDetail?.genres ?? []);
-        const combinedTags = combineGenres(rgDetail.tags, releaseDetail?.tags ?? []);
-
-        return {
-          mbStatus: "found",
-          mbDetail: rgDetail,
-          mbRelease: releaseDetail,
-          mbCandidates: candidates,
-          combinedGenres,
-          combinedTags,
-          error: null,
-        };
-      } catch (e) {
-        return {
-          mbStatus: "error",
-          mbDetail: null,
-          mbRelease: null,
-          mbCandidates: [],
-          combinedGenres: [],
-          combinedTags: [],
-          error: errorMessage(e),
-        };
-      }
+    queryKey: QK.albumIdentifyCandidates(search),
+    queryFn: async (): Promise<AlbumCandidate[]> => {
+      const db = await getDb();
+      const facts = await readAlbumIdentifyFacts(db, { albumId: search.albumId, serverId: search.serverId });
+      return listAlbumCandidates(
+        {
+          artist: search.artist,
+          title: search.album,
+          year: facts?.year ?? null,
+          confirmedArtistMbid: await readConfirmedArtistMbid(db, search.artist),
+          trackCount: facts?.trackCount ?? 0,
+          durationSeconds: facts?.durationSeconds ?? 0,
+        },
+        search.isTaggedReleasePreferred ? (facts?.taggedReleaseMbid ?? null) : null,
+      );
     },
-    enabled: enabled && !!albumId,
-    staleTime: 60 * 60 * 1000, // 1 hour, re-fetch on explicit user action
+    enabled: !!search.albumId && !!(search.artist.trim() || search.album.trim()),
+    staleTime: 10 * 60 * 1000,
     retry: false,
   });
 }
 
-export async function persistAlbumIdentity(input: SaveAlbumIdentityInput & { confirmedAt?: number }): Promise<void> {
-  await upsertAlbumIdentity(await getDb(), input);
+export interface ConfirmAlbumIdentityInput {
+  albumId: string;
+  serverId: string;
+  releaseGroupId: string;
+  /** The tagged release as listed, saved without asking MusicBrainz again. */
+  tagged: TaggedRelease | null;
+  /** A release the user typed; otherwise the group's release closest to the local track count. */
+  releaseId: string | null;
+  /** An artist MBID the user typed; otherwise the group's. */
+  artistMbid: string | null;
+  lastfmArtistName: string | null;
+  lastfmAlbumName: string | null;
 }
 
-export function useSaveAlbumIdentity() {
+async function resolveChoice(
+  db: Awaited<ReturnType<typeof getDb>>,
+  input: ConfirmAlbumIdentityInput,
+): Promise<{ detail: MbReleaseGroupDetail; release: MbReleaseDetail | null }> {
+  const { tagged, releaseId, releaseGroupId } = input;
+  if (tagged && (!releaseId || releaseId === tagged.release.id)) return tagged;
+  if (releaseId) {
+    const [detail, release] = await Promise.all([lookupReleaseGroup(releaseGroupId), lookupRelease(releaseId)]);
+    return { detail, release };
+  }
+  const facts = await readAlbumIdentifyFacts(db, { albumId: input.albumId, serverId: input.serverId });
+  return resolveReleaseGroup(releaseGroupId, facts?.trackCount ?? 0);
+}
+
+/** Saves the user's choice with its genres and release facts; a failed lookup rejects and writes nothing. */
+export function useConfirmAlbumIdentity() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (input: SaveAlbumIdentityInput) => persistAlbumIdentity(input),
+    mutationFn: async (input: ConfirmAlbumIdentityInput) => {
+      const db = await getDb();
+      const { detail, release } = await resolveChoice(db, input);
+      await upsertAlbumIdentity(db, {
+        albumId: input.albumId,
+        mbReleaseGroupId: detail.id,
+        mbReleaseId: release?.id ?? null,
+        mbArtistId: input.artistMbid ?? detail.artistMbid,
+        lastfmArtistName: input.lastfmArtistName,
+        lastfmAlbumName: input.lastfmAlbumName,
+        lastfmMatchConfirmed: true,
+        combinedGenres: combineGenres(detail.genres, release?.genres ?? []),
+        combinedTags: combineGenres(detail.tags, release?.tags ?? []),
+        ...mbReleaseFacts(release, detail),
+      });
+    },
     onSuccess: (_data, input) => invalidateAlbumIdentityReads(queryClient, input.albumId),
   });
 }

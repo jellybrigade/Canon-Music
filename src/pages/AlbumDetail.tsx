@@ -8,7 +8,7 @@ import { canChooseCover } from "../features/covers/albumCoverOverrides";
 import { CoverPickerDialog } from "../features/covers/CoverPickerDialog";
 import { useCoverPickerDialogs } from "../features/covers/useCoverPickerDialogs";
 import { AlbumIdentifyDialog } from "../features/enrichment/components/IdentifyDialog";
-import { useAlbumIdentity, useConfirmedArtistMbid } from "../features/enrichment/hooks/useAlbumIdentity";
+import { useAlbumIdentity } from "../features/enrichment/hooks/useAlbumIdentity";
 import { useAutoIdentifyAlbum } from "../features/enrichment/hooks/useAutoIdentifyAlbum";
 import { useEnrichAlbum } from "../features/enrichment/hooks/useEnrichAlbum";
 import { useEnrichAlbumTracks } from "../features/enrichment/hooks/useEnrichAlbumTracks";
@@ -175,8 +175,6 @@ export function AlbumDetail({
     }
   }, [album.id, album.server_id, isTagRefreshing, isMbAutoIdentifyLoaded, mbAutoIdentify, queryClient, doSyncTracks]);
   const [playAction] = useSetting("album.play_action", "replace");
-
-  const { data: confirmedArtistMbid } = useConfirmedArtistMbid(album.artist ?? "");
 
   const { isFetching: autoIdentifyFetching } = useAutoIdentifyAlbum({
     albumId: album.id,
@@ -360,8 +358,6 @@ export function AlbumDetail({
           serverId={album.server_id}
           artist={album.artist ?? ""}
           album={album.name}
-          year={album.year}
-          confirmedArtistMbid={confirmedArtistMbid}
           onClose={coverDialogs.closeIdentify}
         />
       )}
