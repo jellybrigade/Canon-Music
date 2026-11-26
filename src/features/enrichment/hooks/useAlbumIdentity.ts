@@ -15,6 +15,7 @@ import {
   resolveReleaseGroup,
   type TaggedRelease,
 } from "../lib/albumIdentify";
+import type { LocalAlbum } from "../lib/fuzzyMatch";
 import { invalidateAlbumIdentityReads } from "../lib/identityInvalidation";
 import {
   ALBUM_SHAPE_COLUMNS,
@@ -95,24 +96,34 @@ export interface AlbumCandidateSearch {
   isTaggedReleasePreferred: boolean;
 }
 
+export interface AlbumCandidateList {
+  /** The album as searched for, with its tracks. */
+  local: LocalAlbum;
+  /** Ranked by name; tracks are compared afterwards (`useTrackCheckedCandidates`). */
+  candidates: AlbumCandidate[];
+}
+
 /** The Identify dialog's ranked list, read from the album's facts as stored when it runs. A failed lookup rejects, so the dialog can offer Try again. */
 export function useAlbumCandidates(search: AlbumCandidateSearch) {
   return useQuery({
     queryKey: QK.albumIdentifyCandidates(search),
-    queryFn: async (): Promise<AlbumCandidate[]> => {
+    queryFn: async (): Promise<AlbumCandidateList> => {
       const db = await getDb();
       const facts = await readAlbumIdentifyFacts(db, { albumId: search.albumId, serverId: search.serverId });
-      return listAlbumCandidates(
-        {
-          artist: search.artist,
-          title: search.album,
-          year: facts?.year ?? null,
-          confirmedArtistMbid: await readConfirmedArtistMbid(db, search.artist),
-          trackCount: facts?.trackCount ?? 0,
-          durationSeconds: facts?.durationSeconds ?? 0,
-        },
+      const local: LocalAlbum = {
+        artist: search.artist,
+        title: search.album,
+        year: facts?.year ?? null,
+        confirmedArtistMbid: await readConfirmedArtistMbid(db, search.artist),
+        trackCount: facts?.trackCount ?? 0,
+        durationSeconds: facts?.durationSeconds ?? 0,
+        tracks: facts?.tracks ?? [],
+      };
+      const candidates = await listAlbumCandidates(
+        local,
         search.isTaggedReleasePreferred ? (facts?.taggedReleaseMbid ?? null) : null,
       );
+      return { local, candidates };
     },
     enabled: !!search.albumId && !!(search.artist.trim() || search.album.trim()),
     staleTime: 10 * 60 * 1000,

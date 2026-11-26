@@ -66,6 +66,16 @@ export interface MbReleaseDetail {
   tags: MbGenre[];
   /** Total track count summed across all media (discs), null if MB didn't report media. */
   trackCount: number | null;
+  /** Every disc's tracks in release order; null if MB didn't report media. */
+  tracks: MbReleaseTrack[] | null;
+}
+
+export interface MbReleaseTrack {
+  disc: number;
+  /** Position on its disc, from 1. */
+  position: number;
+  title: string;
+  lengthSeconds: number | null;
 }
 
 export interface MbArtistCandidate {
@@ -243,13 +253,30 @@ interface MbLookupReleaseResponse {
     label?: { name: string };
     "catalog-number"?: string;
   }>;
-  media?: Array<{ "track-count"?: number }>;
+  media?: Array<{
+    position?: number;
+    "track-count"?: number;
+    tracks?: Array<{ position?: number; title?: string; length?: number | null }>;
+  }>;
   "release-group"?: { id: string };
+}
+
+const MS_PER_SECOND = 1000;
+
+function releaseTracksOf(media: NonNullable<MbLookupReleaseResponse["media"]>): MbReleaseTrack[] {
+  return media.flatMap((medium, mediumIndex) =>
+    (medium.tracks ?? []).map((track, trackIndex) => ({
+      disc: medium.position ?? mediumIndex + 1,
+      position: track.position ?? trackIndex + 1,
+      title: track.title ?? "",
+      lengthSeconds: track.length ? Math.round(track.length / MS_PER_SECOND) : null,
+    })),
+  );
 }
 
 export async function lookupRelease(releaseMbid: string): Promise<MbReleaseDetail> {
   const data = await mbGet<MbLookupReleaseResponse>(`release/${releaseMbid}`, {
-    inc: "genres+tags+labels+media+release-groups",
+    inc: "genres+tags+labels+media+recordings+release-groups",
   });
 
   const labelInfo = data["label-info"]?.[0];
@@ -266,6 +293,7 @@ export async function lookupRelease(releaseMbid: string): Promise<MbReleaseDetai
     genres: (data.genres ?? []).map((g) => ({ name: g.name, count: g.count })),
     tags: (data.tags ?? []).map((t) => ({ name: t.name, count: t.count })),
     trackCount: trackCount && trackCount > 0 ? trackCount : null,
+    tracks: data.media ? releaseTracksOf(data.media) : null,
   };
 }
 

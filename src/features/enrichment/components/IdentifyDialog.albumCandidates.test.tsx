@@ -72,6 +72,7 @@ const releaseDetail = (id: string, releaseGroupId: string): MbReleaseDetail => (
   genres: [],
   tags: [],
   trackCount: 1,
+  tracks: null,
 });
 
 function renderDialog(onClose = () => {}) {
@@ -132,6 +133,13 @@ async function findCandidates(): Promise<HTMLButtonElement[]> {
   });
 }
 
+// Tracks of the best candidates are compared on open; what Confirm asks MusicBrainz is counted after that.
+async function settleTrackChecks() {
+  await waitFor(() => expect(document.body.textContent).not.toContain("comparing tracks"));
+  vi.mocked(lookupRelease).mockClear();
+  vi.mocked(lookupReleaseGroup).mockClear();
+}
+
 describe("AlbumIdentifyDialog candidates", () => {
   it("preselects a lone weak match and saves it, genres and label, on one Confirm click", async () => {
     vi.mocked(searchReleaseGroups).mockResolvedValue([candidate("weak", "Fresh Sessions Volume Two")]);
@@ -158,11 +166,13 @@ describe("AlbumIdentifyDialog candidates", () => {
     expect(rows).toHaveLength(2);
     expect(rows[0]?.textContent).toContain("tagged-group");
     expect(rows[0]?.getAttribute("aria-pressed")).toBe("true");
+    expect(lookupRelease).toHaveBeenCalledWith("tagged-release");
+    await settleTrackChecks();
     fireEvent.click(confirmButton());
 
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
-    expect(lookupRelease).toHaveBeenCalledExactlyOnceWith("tagged-release");
-    expect(lookupReleaseGroup).toHaveBeenCalledExactlyOnceWith("tagged-group");
+    expect(lookupRelease).not.toHaveBeenCalled();
+    expect(lookupReleaseGroup).not.toHaveBeenCalled();
     expect((await readIdentity())[0]?.mb_release_group_id).toBe("tagged-group");
   });
 
@@ -173,6 +183,7 @@ describe("AlbumIdentifyDialog candidates", () => {
     const onClose = vi.fn();
     renderDialog(onClose);
     await waitFor(() => expect(screen.getByDisplayValue("saved-release")).toBeTruthy());
+    await settleTrackChecks();
 
     fireEvent.click(confirmButton());
 
@@ -278,12 +289,80 @@ describe("AlbumIdentifyDialog candidates", () => {
       candidate("other", "Fresh Album"),
     ]);
     renderDialog();
+    await findCandidates();
+    await settleTrackChecks();
+    const ranks = vi.mocked(rankCandidates).mock.calls.length;
     const rows = await findCandidates();
 
     fireEvent.click(rows[1] as HTMLElement);
     fireEvent.click(rows[0] as HTMLElement);
 
     expect(rows[0]?.getAttribute("aria-pressed")).toBe("true");
-    expect(rankCandidates).toHaveBeenCalledOnce();
+    expect(rankCandidates).toHaveBeenCalledTimes(ranks);
+  });
+});
+
+describe("AlbumIdentifyDialog match breakdown", () => {
+  const tracksOf = (...titles: string[]) =>
+    titles.map((title, i) => ({ disc: 1, position: i + 1, title, lengthSeconds: null }));
+  function serveTracklists(byGroup: Record<string, ReturnType<typeof tracksOf>>) {
+    vi.mocked(lookupRelease).mockImplementation(async (id) => {
+      const groupId = id.replace(/-release$/, "");
+      return { ...releaseDetail(id, groupId), tracks: byGroup[groupId] ?? null };
+    });
+  }
+
+  it("says what keeps a match under 100% and lists the release's tracks the album lacks", async () => {
+    serveTracklists({ album: tracksOf("One", "Two") });
+    renderDialog();
+
+    await screen.findByText("≠ missing tracks");
+    fireEvent.click(screen.getByRole("button", { name: "Why?" }));
+
+    expect(screen.getByText("On the release, not here")).toBeTruthy();
+    expect(screen.getByText("2. Two")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Why?" }).getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("ranks the candidate whose tracks match first once the tracks are in, and selects it", async () => {
+    vi.mocked(searchReleaseGroups).mockResolvedValue([
+      { ...candidate("wrong", "Fresh Album"), score: 100 },
+      { ...candidate("right", "Fresh Album"), score: 90 },
+    ]);
+    serveTracklists({ wrong: tracksOf("Nothing Alike", "Other"), right: tracksOf("One") });
+    renderDialog();
+
+    await waitFor(() => expect(document.querySelector(".identify-candidate")?.textContent).toContain("right"));
+    expect(document.querySelector(".identify-candidate")?.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("says when a release's tracks couldn't be read and reads them on Try again", async () => {
+    vi.mocked(searchReleaseGroups).mockResolvedValue([candidate("album", "Fresh Album Sessions")]);
+    vi.mocked(lookupRelease).mockRejectedValueOnce(new MusicBrainzError("release/album-release", 503));
+    serveTracklists({ album: tracksOf("One") });
+    renderDialog();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Why?" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+
+    await waitFor(() => expect(screen.queryByText(/Couldn't read this release's tracks/)).toBeNull());
+    expect(screen.queryByText(/Tracks not compared/)).toBeNull();
+  });
+
+  it("compares only the best four candidates' tracks, and asks again for none on reopen", async () => {
+    vi.mocked(searchReleaseGroups).mockResolvedValue(
+      ["a", "b", "c", "d", "e", "f"].map((id) => candidate(id, "Fresh Album")),
+    );
+    serveTracklists({});
+    renderDialog();
+    await findCandidates();
+    await waitFor(() => expect(lookupReleaseGroup).toHaveBeenCalledTimes(4));
+    await settleTrackChecks();
+
+    cleanup();
+    renderDialog();
+    await findCandidates();
+
+    expect(lookupReleaseGroup).not.toHaveBeenCalled();
   });
 });

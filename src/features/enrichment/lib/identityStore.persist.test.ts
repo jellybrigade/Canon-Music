@@ -20,6 +20,7 @@ const release = (date: string | null): MbReleaseDetail => ({
   genres: [],
   tags: [],
   trackCount: 5,
+  tracks: null,
 });
 
 describe("mbReleaseFacts", () => {

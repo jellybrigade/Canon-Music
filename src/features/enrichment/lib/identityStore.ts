@@ -1,5 +1,6 @@
 import type { MbGenre, MbReleaseDetail, MbReleaseGroupDetail } from "../../../clients/musicbrainz";
 import type { Database as Db } from "../../../db";
+import type { LocalTrack } from "./trackComparison";
 
 /** No release group and no confirmation: the row automatic identify may still fill. */
 export const UNIDENTIFIED_PREDICATE =
@@ -137,6 +138,7 @@ export interface AlbumIdentifyFacts {
   durationSeconds: number;
   taggedReleaseMbid: string | null;
   isUnidentified: boolean;
+  tracks: LocalTrack[];
 }
 
 /** The album's own facts as stored now (after any sync), on its own server; `null` when the album isn't there. */
@@ -164,6 +166,14 @@ export async function readAlbumIdentifyFacts(
   );
   const row = rows[0];
   if (!row) return null;
+  const tracks = await db.select<
+    { title: string; duration: number | null; track_number: number | null; disc_number: number | null }[]
+  >(
+    `SELECT title, duration, track_number, disc_number FROM tracks
+     WHERE album_id = ? AND server_id = ?
+     ORDER BY disc_number IS NULL, disc_number, track_number IS NULL, track_number, id`,
+    [albumId, serverId],
+  );
   return {
     artist: row.artist ?? "",
     album: row.name,
@@ -172,6 +182,12 @@ export async function readAlbumIdentifyFacts(
     durationSeconds: row.duration_seconds,
     taggedReleaseMbid: row.mb_release_id,
     isUnidentified: row.is_unidentified === 1,
+    tracks: tracks.map((t) => ({
+      title: t.title,
+      durationSeconds: t.duration,
+      trackNumber: t.track_number,
+      discNumber: t.disc_number,
+    })),
   };
 }
 

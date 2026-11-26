@@ -1,89 +1,7 @@
-import type { MbReleaseGroupCandidate } from "../../../clients/musicbrainz";
+import type { MbReleaseGroupCandidate, MbReleaseTrack } from "../../../clients/musicbrainz";
 import { parseNumberOr } from "../../../lib/numberSetting";
-
-const EDITION_NOISE = /\b(deluxe|remastered?|expanded|anniversary|edition|disc\s*\d+|\(?\d{4}\s+remaster\)?)\b/gi;
-const LEADING_ARTICLES = /^(the|a|an)\s+/i;
-// Combining diacritical marks range (after NFD decomposition)
-const COMBINING_MARKS = /[̀-ͯ]/g;
-
-function stripDiacritics(s: string): string {
-  return s.normalize("NFD").replace(COMBINING_MARKS, "");
-}
-
-/** Lowercase, strip diacritics, drop edition noise, drop leading articles, collapse whitespace. */
-export function normalizeForMatch(s: string): string {
-  return stripDiacritics(s)
-    .toLowerCase()
-    .replace(EDITION_NOISE, "")
-    .replace(/[()[\]{}]/g, " ")
-    .replace(/[^\w\s]/g, "")
-    .replace(LEADING_ARTICLES, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-/** Normalized Levenshtein similarity: 0 (completely different) → 1 (identical). */
-export function similarity(a: string, b: string): number {
-  const na = normalizeForMatch(a);
-  const nb = normalizeForMatch(b);
-  if (na === nb) return 1;
-  if (!na || !nb) return 0;
-  const la = na.length;
-  const lb = nb.length;
-  let prev = Array.from({ length: lb + 1 }, (_, i) => i);
-  for (let i = 1; i <= la; i++) {
-    const curr = new Array<number>(lb + 1);
-    curr[0] = i;
-    for (let j = 1; j <= lb; j++) {
-      const cost = na[i - 1] === nb[j - 1] ? 0 : 1;
-      curr[j] = Math.min(prev[j]! + 1, curr[j - 1]! + 1, prev[j - 1]! + cost);
-    }
-    prev = curr;
-  }
-  return 1 - prev[lb]! / Math.max(la, lb);
-}
-
-/** Drops one or more trailing bracketed groups: "The Suburbs (Deluxe Edition)" → "The Suburbs". */
-export function stripTrailingBrackets(title: string): string | null {
-  const stripped = title.replace(/\s*[([].*?[)\]]\s*$/, "").trim();
-  return stripped !== title && stripped.length > 0 ? stripped : null;
-}
-
-function containsWholeWords(longer: string, shorter: string): boolean {
-  return new RegExp(`(^|\\s)${shorter}(\\s|$)`).test(longer);
-}
-
-// A title inside a longer one ("Kid A" in "Kid A Mnesia") is a lead, not a match: score it by
-// how much of the longer title it covers, so near misses spread out instead of tying.
-const CONTAINMENT_FLOOR = 0.4;
-const CONTAINMENT_SPAN = 0.5;
-const MIN_TITLE_CONTAINMENT_LENGTH = 4;
-// A local title equal to the release once a trailing "(...)" is dropped: likely the same
-// release, but the suffix may name a different version, so short of an exact match.
-const BRACKET_SUFFIX_MATCH = 0.95;
-
-/** Title similarity, crediting whole-word containment by coverage and a dropped trailing bracket suffix. */
-function titleSimilarity(query: string, candidate: string): number {
-  const base = similarity(query, candidate);
-  const nq = normalizeForMatch(query);
-  const nc = normalizeForMatch(candidate);
-  const strippedQuery = stripTrailingBrackets(query);
-  const strippedCandidate = stripTrailingBrackets(candidate);
-  if (
-    (strippedQuery && normalizeForMatch(strippedQuery) === nc) ||
-    (strippedCandidate && normalizeForMatch(strippedCandidate) === nq)
-  ) {
-    return Math.max(base, BRACKET_SUFFIX_MATCH);
-  }
-  const shorter = nq.length <= nc.length ? nq : nc;
-  const longer = nq.length <= nc.length ? nc : nq;
-  // Whole words only, so a short generic MB title ("Live", "Demo") can't ride on letters
-  // that happen to sit inside an unrelated local title.
-  if (shorter.length >= MIN_TITLE_CONTAINMENT_LENGTH && containsWholeWords(longer, shorter)) {
-    return Math.max(base, CONTAINMENT_FLOOR + CONTAINMENT_SPAN * (shorter.length / longer.length));
-  }
-  return base;
-}
+import { containsWholeWords, normalizeForMatch, similarity, stripDiacritics, titleSimilarity } from "./titleSimilarity";
+import { compareTracks, type LocalTrack, type TrackComparison } from "./trackComparison";
 
 // "Eno" inside "Brian Eno", "Queen" inside "Queen + Adam Lambert": strong, not certain.
 const ARTIST_CONTAINMENT_SCORE = 0.9;
@@ -123,6 +41,8 @@ export interface LocalAlbum {
   trackCount?: number;
   /** Total length; zero or absent while unknown. */
   durationSeconds?: number;
+  /** The album's tracks, compared with a release's tracklist when one is known. */
+  tracks?: readonly LocalTrack[];
 }
 
 export type AlbumShape = Required<Pick<LocalAlbum, "trackCount" | "durationSeconds">>;
@@ -149,20 +69,18 @@ const SECONDARY_TYPE_HINTS: Record<string, RegExp> = {
 };
 // Local titles naming these describe a different recording than a release without the type.
 const DISTINCT_VERSION_TYPES = ["Live", "Remix", "Demo"];
-const SECONDARY_TYPE_PENALTY = 0.15;
-
 function foldCase(s: string): string {
   return stripDiacritics(s).toLowerCase();
 }
 
-function unaskedTypeCount(secondaryTypes: string[], localTitle: string): number {
+function unaskedTypes(secondaryTypes: string[], localTitle: string): string[] {
   const title = foldCase(localTitle);
-  return secondaryTypes.filter((type) => !SECONDARY_TYPE_HINTS[type]?.test(title)).length;
+  return secondaryTypes.filter((type) => !SECONDARY_TYPE_HINTS[type]?.test(title));
 }
 
 // Only words the local title adds to the release's own count: "Kid A (Live)" asks for a live
 // recording, "Live Through This" is just the album's name.
-function missingVersionCount(c: MbReleaseGroupCandidate, localTitle: string): number {
+function missingVersions(c: MbReleaseGroupCandidate, localTitle: string): string[] {
   const releaseWords = new Set(foldCase(c.title).split(/\W+/));
   const addedWords = foldCase(localTitle)
     .split(/\W+/)
@@ -170,7 +88,7 @@ function missingVersionCount(c: MbReleaseGroupCandidate, localTitle: string): nu
     .join(" ");
   return DISTINCT_VERSION_TYPES.filter(
     (type) => SECONDARY_TYPE_HINTS[type]?.test(addedWords) === true && !c.secondaryTypes.includes(type),
-  ).length;
+  );
 }
 
 // Store conventions (Apple, Spotify): singles run 1-3 tracks and EPs up to 6, both under 30 minutes.
@@ -179,7 +97,6 @@ const EP_MAX_TRACKS = 6;
 const SHORT_RELEASE_MAX_SECONDS = 30 * 60;
 // Two or three tracks under this long are a single, not an album.
 const SINGLE_SHAPED_MAX_SECONDS = 15 * 60;
-const SHAPE_PENALTY = 0.3;
 
 /** Whether a release type fits the local track count and length; unknown shapes and catch-all types always fit. */
 function fitsShape(primaryType: string | null, { trackCount = 0, durationSeconds = 0 }: LocalAlbum): boolean {
@@ -198,62 +115,181 @@ function fitsShape(primaryType: string | null, { trackCount = 0, durationSeconds
   }
 }
 
-/**
- * Title 60%, artist 40%, then evidence about the release: `year` nudges up on a match and down on a
- * mismatch, a live/remix/demo version the title asks for but the release isn't and a type that doesn't
- * fit the local track count and length each dock it. Unasked secondary types are docked by `rankCandidates`.
- */
-export function scoreReleaseGroup(c: MbReleaseGroupCandidate, local: LocalAlbum): number {
+export type PenaltyKey =
+  | "artist"
+  | "album"
+  | "year"
+  | "version"
+  | "releaseType"
+  | "secondaryType"
+  | "tracks"
+  | "missingTracks"
+  | "extraTracks";
+
+export interface Penalty {
+  key: PenaltyKey;
+  /** This penalty's part of the score's distance from 100%: all shares add up to `1 - score`. */
+  share: number;
+  /** The live/remix/demo versions or secondary types behind a `version` or `secondaryType` penalty. */
+  types?: string[];
+}
+
+export interface MatchBreakdown {
+  /** 0 to 1. */
+  score: number;
+  /** Only penalties that cost something, the costliest first. */
+  penalties: Penalty[];
+  /** `null` when no tracklist was compared. */
+  tracks: TrackComparison | null;
+}
+
+// beets' weights where it has the same check; Canon's own checks count only when they find something.
+const WEIGHTS = {
+  artist: 3,
+  album: 3,
+  year: 1,
+  version: 1,
+  releaseType: 2,
+  secondaryType: 1,
+  tracks: 2,
+  missingTracks: 0.9,
+  extraTracks: 0.6,
+} as const satisfies Record<PenaltyKey, number>;
+
+interface Entry {
+  key: PenaltyKey;
+  /** 0 to 1 before weighting. */
+  cost: number;
+  types?: string[];
+}
+
+/** beets' distance: weighted costs over the weights of every check made, so unchecked parts weigh nothing. */
+function breakdownOf(entries: Entry[], tracks: TrackComparison | null): MatchBreakdown {
+  const maxWeight = entries.reduce((sum, e) => sum + WEIGHTS[e.key], 0);
+  const byKey = new Map<PenaltyKey, Penalty>();
+  for (const { key, cost, types } of entries) {
+    if (cost <= 0) continue;
+    const penalty = byKey.get(key) ?? { key, share: 0, ...(types ? { types } : {}) };
+    penalty.share += (cost * WEIGHTS[key]) / maxWeight;
+    byKey.set(key, penalty);
+  }
+  const penalties = [...byKey.values()].sort((a, b) => b.share - a.share);
+  const distance = penalties.reduce((sum, p) => sum + p.share, 0);
+  return { score: Math.max(0, Math.min(1, 1 - distance)), penalties, tracks };
+}
+
+// A near-exact title is very likely the same release under a reissue, whose year the local tag often
+// carries instead of MusicBrainz's first release date, so a year gap then costs nothing.
+const REISSUE_TITLE_SCORE = 0.9;
+
+function yearEntry(c: MbReleaseGroupCandidate, local: LocalAlbum, titleScore: number): Entry[] {
+  const candidateYear = extractYear(c.firstReleaseDate);
+  if (!local.year || !candidateYear) return [];
+  const isFar = Math.abs(candidateYear - local.year) > 1 && titleScore < REISSUE_TITLE_SCORE;
+  return [{ key: "year", cost: isFar ? 1 : 0 }];
+}
+
+function trackEntries(tracks: TrackComparison): Entry[] {
+  return [
+    ...tracks.pairs.map((pair): Entry => ({ key: "tracks", cost: pair.distance })),
+    ...tracks.missing.map((): Entry => ({ key: "missingTracks", cost: 1 })),
+    ...tracks.extra.map((): Entry => ({ key: "extraTracks", cost: 1 })),
+  ];
+}
+
+function compareWithRelease(local: LocalAlbum, releaseTracks: readonly MbReleaseTrack[] | undefined) {
+  return releaseTracks && releaseTracks.length > 0 && local.tracks && local.tracks.length > 0
+    ? compareTracks(local.tracks, releaseTracks)
+    : null;
+}
+
+function entriesFor(c: MbReleaseGroupCandidate, local: LocalAlbum, tracks: TrackComparison | null): Entry[] {
   const artistScore =
     local.confirmedArtistMbid && c.artistMbid === local.confirmedArtistMbid
-      ? 1.0
+      ? 1
       : artistSimilarity(c.artistName, local.artist);
-
   const titleScore = titleSimilarity(local.title, c.title);
-  let score = 0.6 * titleScore + 0.4 * artistScore;
+  const versions = missingVersions(c, local.title);
+  return [
+    { key: "artist", cost: 1 - artistScore },
+    { key: "album", cost: 1 - titleScore },
+    ...yearEntry(c, local, titleScore),
+    ...versions.map((): Entry => ({ key: "version", cost: 1, types: versions })),
+    ...(fitsShape(c.primaryType, local) ? [] : [{ key: "releaseType", cost: 1 } satisfies Entry]),
+    ...(tracks ? trackEntries(tracks) : []),
+  ];
+}
 
-  const candidateYear = extractYear(c.firstReleaseDate);
-  if (local.year && candidateYear) {
-    const diff = Math.abs(candidateYear - local.year);
-    if (diff === 0) score += 0.05;
-    // A near-exact title match is very likely the same release under a
-    // reissue/remaster, the local tag year often reflects that reissue
-    // rather than MB's original firstReleaseDate, so don't punish it.
-    else if (diff > 1 && titleScore < 0.9) score -= 0.15;
-  }
+interface Docked {
+  /** How many of `types` to dock. */
+  count: number;
+  types: string[];
+}
 
-  score -= SECONDARY_TYPE_PENALTY * missingVersionCount(c, local.title);
-  if (!fitsShape(c.primaryType, local)) score -= SHAPE_PENALTY;
+function breakdownFor(
+  c: MbReleaseGroupCandidate,
+  local: LocalAlbum,
+  tracks: TrackComparison | null,
+  docked: Docked | null,
+): MatchBreakdown {
+  const dockedEntries = docked
+    ? Array.from({ length: docked.count }, (): Entry => ({ key: "secondaryType", cost: 1, types: docked.types }))
+    : [];
+  return breakdownOf([...entriesFor(c, local, tracks), ...dockedEntries], tracks);
+}
 
-  return Math.max(0, Math.min(1, score));
+/** The candidate's score and what cost it, tracks included given the tracklist of the release it would be saved
+ *  with. Secondary types are docked only by `rankCandidates`, which sees the rivals. */
+export function scoreBreakdown(
+  c: MbReleaseGroupCandidate,
+  local: LocalAlbum,
+  { releaseTracks }: { releaseTracks?: readonly MbReleaseTrack[] },
+): MatchBreakdown {
+  return breakdownFor(c, local, compareWithRelease(local, releaseTracks), null);
+}
+
+/** The match score without a tracklist or rivals; see `scoreBreakdown`. */
+export function scoreReleaseGroup(c: MbReleaseGroupCandidate, local: LocalAlbum): number {
+  return scoreBreakdown(c, local, {}).score;
 }
 
 export interface RankedCandidate {
   candidate: MbReleaseGroupCandidate;
   score: number;
+  breakdown: MatchBreakdown;
 }
 
 const TYPE_RANK: Record<string, number> = { Album: 3, Other: 2, Broadcast: 2, EP: 1, Single: 0 };
 const SCORE_TIE = 0.001;
 
 /**
- * Sort candidates descending by fuzzy score; prefer Album type and MB score as tiebreakers. A secondary type
- * the local title doesn't name is docked only below a rival scoring as well without it: a lone
- * compilation or soundtrack may be exactly what the library holds.
+ * Sort candidates descending by score, comparing tracks where `releaseTracks` holds the candidate's tracklist;
+ * prefer Album type and MB score as tiebreakers. A secondary type the local title doesn't name is docked only
+ * below a rival scoring as well without it: a lone compilation or soundtrack may be exactly what the library holds.
  */
-export function rankCandidates(cands: MbReleaseGroupCandidate[], local: LocalAlbum): RankedCandidate[] {
-  const scored = cands.map((c) => ({
-    candidate: c,
-    base: scoreReleaseGroup(c, local),
-    unasked: unaskedTypeCount(c.secondaryTypes, local.title),
-  }));
+export function rankCandidates(
+  cands: MbReleaseGroupCandidate[],
+  local: LocalAlbum,
+  releaseTracks: ReadonlyMap<string, readonly MbReleaseTrack[]> = new Map(),
+): RankedCandidate[] {
+  const scored = cands.map((c) => {
+    const tracks = compareWithRelease(local, releaseTracks.get(c.id));
+    return {
+      candidate: c,
+      tracks,
+      base: breakdownFor(c, local, tracks, null),
+      unasked: unaskedTypes(c.secondaryTypes, local.title),
+    };
+  });
   return scored
-    .map(({ candidate, base, unasked }) => {
+    .map(({ candidate, tracks, base, unasked }) => {
       const fewestUnasked = Math.min(
-        unasked,
-        ...scored.filter((rival) => rival.base >= base - SCORE_TIE).map((rival) => rival.unasked),
+        unasked.length,
+        ...scored.filter((rival) => rival.base.score >= base.score - SCORE_TIE).map((rival) => rival.unasked.length),
       );
-      return { candidate, score: Math.max(0, base - SECONDARY_TYPE_PENALTY * (unasked - fewestUnasked)) };
+      const docked = unasked.length - fewestUnasked;
+      const breakdown = docked > 0 ? breakdownFor(candidate, local, tracks, { count: docked, types: unasked }) : base;
+      return { candidate, score: breakdown.score, breakdown };
     })
     .sort((a, b) => {
       if (Math.abs(b.score - a.score) > SCORE_TIE) return b.score - a.score;
@@ -269,14 +305,14 @@ export function rankCandidates(cands: MbReleaseGroupCandidate[], local: LocalAlb
  * The top candidate if it clears `minScore` and beats the runner-up by `minGap`, or shares its title
  * while outranking it by type: an album and its same-titled lead single score identically.
  */
-export function pickClearWinner(
-  ranked: RankedCandidate[],
+export function pickClearWinner<Ranked extends Pick<RankedCandidate, "candidate" | "score">>(
+  ranked: Ranked[],
   { minScore, minGap }: { minScore: number; minGap: number },
-): RankedCandidate | null {
+): Ranked | null {
   const [top, second] = ranked;
   if (!top || top.score < minScore) return null;
   if (!second || top.score - second.score >= minGap) return top;
-  const typeRank = (r: RankedCandidate) => TYPE_RANK[r.candidate.primaryType ?? ""] ?? 1;
+  const typeRank = (r: Ranked) => TYPE_RANK[r.candidate.primaryType ?? ""] ?? 1;
   const isSameTitle = normalizeForMatch(top.candidate.title) === normalizeForMatch(second.candidate.title);
   return isSameTitle && typeRank(top) > typeRank(second) ? top : null;
 }

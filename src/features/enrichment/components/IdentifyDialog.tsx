@@ -17,12 +17,16 @@ import {
   useConfirmedArtistMbid,
 } from "../hooks/useAlbumIdentity";
 import { useArtistIdentity, useIdentifyArtist, useSaveArtistIdentity } from "../hooks/useArtistIdentity";
+import { type CheckedCandidate, useTrackCheckedCandidates } from "../hooks/useTrackCheckedCandidates";
 import {
   ARTIST_AUTO_SELECT_SETTING,
   DEFAULT_ARTIST_AUTO_SELECT_SCORE,
   parseArtistAutoSelectScore,
   pickConfidentArtist,
 } from "../lib/artistAutoSelect";
+import type { LocalAlbum } from "../lib/fuzzyMatch";
+import { reasonLine } from "../lib/matchReasons";
+import { MatchBreakdownPanel } from "./MatchBreakdownPanel";
 import "./IdentifyDialog.css";
 
 function MusicBrainzBrowseLink({ kind, id }: { kind: "release-group" | "artist"; id: string }) {
@@ -52,6 +56,91 @@ function MusicBrainzBrowseLink({ kind, id }: { kind: "release-group" | "artist";
 }
 
 // ── Album variant ──────────────────────────────────────────────────────────────
+
+interface CandidateRowProps {
+  row: CheckedCandidate;
+  isSelected: boolean;
+  isDisabled: boolean;
+  isExplained: boolean;
+  local: LocalAlbum | null;
+  onChoose: () => void;
+  onToggleExplain: () => void;
+  onRetryTracks: () => void;
+}
+
+function CandidateRow({
+  row,
+  isSelected,
+  isDisabled,
+  isExplained,
+  local,
+  onChoose,
+  onToggleExplain,
+  onRetryTracks,
+}: CandidateRowProps) {
+  const { candidate: c, score, tagged, breakdown, trackCheck } = row;
+  const panelId = `identify-why-${c.id}`;
+  const reason = breakdown ? reasonLine(breakdown) : null;
+  const canExplain = breakdown !== null && local !== null && (reason !== null || trackCheck === "failed");
+  const toggle = (e: { stopPropagation: () => void; preventDefault: () => void }) => {
+    e.preventDefault();
+    e.stopPropagation();
+    onToggleExplain();
+  };
+  return (
+    <div className="identify-candidate-item">
+      <button
+        className={`identify-candidate${isSelected ? " identify-candidate--selected" : ""}`}
+        aria-pressed={isSelected}
+        disabled={isDisabled}
+        onClick={onChoose}
+      >
+        <div className="identify-candidate-header">
+          <span className="identify-candidate-title">{c.title}</span>
+          <span className="identify-candidate-score">{tagged ? "Tagged in files" : `${Math.round(score * 100)}%`}</span>
+          {canExplain && (
+            <span
+              className="identify-candidate-why"
+              role="button"
+              tabIndex={0}
+              aria-expanded={isExplained}
+              aria-controls={panelId}
+              onClick={toggle}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") toggle(e);
+              }}
+            >
+              Why?
+            </span>
+          )}
+          <MusicBrainzBrowseLink kind="release-group" id={c.id} />
+        </div>
+        <span className="identify-candidate-meta">
+          {c.artistName}
+          {c.firstReleaseDate ? ` · ${c.firstReleaseDate.slice(0, 4)}` : ""}
+          {c.primaryType ? ` · ${c.primaryType}` : ""}
+        </span>
+        {(reason || trackCheck === "pending") && (
+          <span className="identify-candidate-reason">
+            {reason}
+            {trackCheck === "pending" ? `${reason ? " · " : ""}comparing tracks…` : ""}
+          </span>
+        )}
+        <span className="identify-candidate-mbid">{c.id}</span>
+      </button>
+      {isExplained && breakdown && local && (
+        <MatchBreakdownPanel
+          id={panelId}
+          candidate={c}
+          breakdown={breakdown}
+          local={local}
+          trackCheck={trackCheck}
+          onRetryTracks={onRetryTracks}
+        />
+      )}
+    </div>
+  );
+}
 
 interface AlbumIdentifyDialogProps {
   albumId: string;
@@ -88,12 +177,14 @@ export function AlbumIdentifyDialog({ albumId, serverId, artist, album, onClose 
     album: searchedFor?.album || album,
     isTaggedReleasePreferred: !searchedFor?.artist && !searchedFor?.album,
   });
-  const candidates = candidatesQuery.data ?? [];
+  const { candidates, retry: retryTracks } = useTrackCheckedCandidates(candidatesQuery.data);
+  const [explainedId, setExplainedId] = useState<string | null>(null);
   const selectedId = chosenId ?? (rgIdText || null) ?? candidates[0]?.candidate.id ?? null;
   const selectedCandidate = candidates.find((c) => c.candidate.id === selectedId) ?? null;
 
   function handleSearchAgain() {
     setChosenId(null);
+    setExplainedId(null);
     const next = { artist: lfmArtist.trim(), album: lfmAlbum.trim() };
     if (next.artist === searchedFor?.artist && next.album === searchedFor?.album) void candidatesQuery.refetch();
     else setSearchedFor(next);
@@ -160,28 +251,18 @@ export function AlbumIdentifyDialog({ albumId, serverId, artist, album, onClose 
             )}
             {candidates.length > 0 && (
               <div className="identify-candidates">
-                {candidates.map(({ candidate: c, score, tagged }) => (
-                  <button
-                    key={c.id}
-                    className={`identify-candidate${selectedId === c.id ? " identify-candidate--selected" : ""}`}
-                    aria-pressed={selectedId === c.id}
-                    disabled={confirmIdentity.isPending}
-                    onClick={() => handleChoose(c.id)}
-                  >
-                    <div className="identify-candidate-header">
-                      <span className="identify-candidate-title">{c.title}</span>
-                      <span className="identify-candidate-score">
-                        {tagged ? "Tagged in files" : `${Math.round(score * 100)}%`}
-                      </span>
-                      <MusicBrainzBrowseLink kind="release-group" id={c.id} />
-                    </div>
-                    <span className="identify-candidate-meta">
-                      {c.artistName}
-                      {c.firstReleaseDate ? ` · ${c.firstReleaseDate.slice(0, 4)}` : ""}
-                      {c.primaryType ? ` · ${c.primaryType}` : ""}
-                    </span>
-                    <span className="identify-candidate-mbid">{c.id}</span>
-                  </button>
+                {candidates.map((row) => (
+                  <CandidateRow
+                    key={row.candidate.id}
+                    row={row}
+                    isSelected={selectedId === row.candidate.id}
+                    isDisabled={confirmIdentity.isPending}
+                    isExplained={explainedId === row.candidate.id}
+                    local={candidatesQuery.data?.local ?? null}
+                    onChoose={() => handleChoose(row.candidate.id)}
+                    onToggleExplain={() => setExplainedId((id) => (id === row.candidate.id ? null : row.candidate.id))}
+                    onRetryTracks={() => retryTracks(row.candidate.id)}
+                  />
                 ))}
               </div>
             )}

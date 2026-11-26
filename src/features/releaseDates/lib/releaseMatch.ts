@@ -1,4 +1,4 @@
-import { normalizeForMatch, stripTrailingBrackets } from "../../enrichment/lib/fuzzyMatch";
+import { normalizeForMatch, stripTrailingBrackets } from "../../enrichment/lib/titleSimilarity";
 
 export type ReleaseKind = "album" | "ep" | "single";
 

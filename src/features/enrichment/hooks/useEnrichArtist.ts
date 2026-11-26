@@ -24,7 +24,7 @@ import {
 } from "../lib/artistAutoSelect";
 import { type ArtistFacts, fetchArtistFacts } from "../lib/artistFacts";
 import { fetchArtistListening, similarJson } from "../lib/artistListening";
-import { similarity } from "../lib/fuzzyMatch";
+import { similarity } from "../lib/titleSimilarity";
 
 /** Probes a URL via Image() (sidesteps CORS, unlike fetch) so a server-scraped
  * portrait that 404s (no image on file) never reaches the cache/UI as a broken image. */

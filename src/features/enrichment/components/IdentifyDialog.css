@@ -357,3 +357,40 @@
   flex-wrap: wrap;
   gap: var(--space-2xs) var(--space-sm);
 }
+
+.identify-candidate-item {
+  display: flex;
+  flex-direction: column;
+}
+
+.identify-candidate-reason {
+  font-size: var(--text-2xs);
+  color: var(--text-tertiary);
+}
+
+.identify-candidate-why {
+  flex-shrink: 0;
+  font-size: var(--text-2xs);
+  color: var(--text-secondary);
+  padding: 0 var(--space-2xs);
+  border-radius: var(--radius-sm);
+  text-decoration: underline;
+}
+
+.identify-candidate-why:hover {
+  color: var(--text-primary);
+  background: var(--tint-3);
+}
+
+.identify-candidate-why:active {
+  background: var(--tint-4);
+}
+
+.identify-candidate-why[aria-expanded="true"] {
+  color: var(--text-primary);
+}
+
+.identify-candidate-why:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
