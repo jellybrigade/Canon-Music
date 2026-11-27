@@ -4,6 +4,15 @@ import type { CurrentTrack } from "./playerTypes";
 // Single temp file per track id: concurrent extraction runs for the same id would corrupt it.
 export const waveformInFlight = new Set<string>();
 
+// Raw peaks each running extraction has sent so far: a track can start playing mid-extraction,
+// after the chunks that drew its opening bars went out.
+export const waveformPartials = new Map<string, number[]>();
+
+export function endWaveformRun(trackId: string): boolean {
+  waveformPartials.delete(trackId);
+  return waveformInFlight.delete(trackId);
+}
+
 // Engine-side playback state shared by the store and its helpers, kept out of the store so
 // writes never notify subscribers.
 interface PlayerRuntime {
@@ -36,7 +45,6 @@ interface PlayerRuntime {
   // Kept outside the store to avoid serialization; mutations still go through store actions.
   activeTarget: PlaybackTarget;
   elapsedInterval: ReturnType<typeof setInterval> | null;
-  cancelWaveform: (() => void) | null;
   sleepTimerTimeout: ReturnType<typeof setTimeout> | null;
   naturalEndFiredForIndex: number | null;
 }
@@ -58,7 +66,6 @@ export const runtime: PlayerRuntime = {
   pauseRequestedDuringLoad: false,
   activeTarget: new LocalTarget(),
   elapsedInterval: null,
-  cancelWaveform: null,
   sleepTimerTimeout: null,
   naturalEndFiredForIndex: null,
 };

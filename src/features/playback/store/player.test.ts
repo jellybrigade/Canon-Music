@@ -1565,6 +1565,39 @@ describe("player store - waveform prefetch gated on audible playback", () => {
     expect(prefetchedIds).toContain(tracks[2]!.id);
   });
 
+  it("shows the bars a prefetch built before the track started playing", async () => {
+    const tracks = makeWfTracks(3);
+    onInvoke("audio_play", () => Promise.resolve(undefined));
+    await usePlayerStore.getState().playQueue(tracks, 0);
+    onInvoke("audio_get_pos", () => Promise.resolve(1));
+    await vi.advanceTimersByTimeAsync(200);
+    const nextId = tracks[1]!.id;
+    emitTauriEvent("waveform_chunk", { track_id: nextId, offset: 0, peaks: [0.5, 0.8] });
+    emitTauriEvent("waveform_chunk", { track_id: nextId, offset: 2, peaks: [0.4, 1] });
+
+    await usePlayerStore.getState().next();
+    await vi.advanceTimersByTimeAsync(150);
+    emitTauriEvent("waveform_chunk", { track_id: nextId, offset: 4, peaks: [0.2, 0.6] });
+
+    expect(usePlayerStore.getState().waveformPeaks?.slice(0, 6)).toEqual([0.5, 0.8, 0.4, 1, 0.2, 0.6]);
+  });
+
+  it("shows a waveform that finished while the player was reading the cache", async () => {
+    const tracks = makeWfTracks(1);
+    const cacheRead = deferred<unknown[]>();
+    mockDb({ select: (sql: string) => (sql.includes("waveform_cache") ? cacheRead.promise : Promise.resolve([])) });
+    onInvoke("audio_play", () => Promise.resolve(undefined));
+    await usePlayerStore.getState().playQueue(tracks, 0);
+    await vi.advanceTimersByTimeAsync(0);
+
+    const peaks = Array.from({ length: 200 }, () => 0.5);
+    emitTauriEvent("waveform_complete", { track_id: tracks[0]!.id, peaks });
+    cacheRead.resolve([]);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(usePlayerStore.getState().waveformPeaks).toEqual(peaks);
+  });
+
   it("does nothing when player.show_waveform is off", async () => {
     mockDb({
       select: (sql: string) =>

@@ -168,7 +168,7 @@ WAL (set by `runMigrations`); every connection, sqlx pool and rusqlite alike, sy
 | `scrobble_queue` | Pending scrobbles: track_id, title, artist, album, timestamp. |
 | `scrobble_history` | Sent scrobbles: track_id, timestamp; UNIQUE pair. |
 | `lyrics` | Cache: track_id PK, plain, synced, source, offset_ms. |
-| `waveform_cache` | track_id PK, peaks_json. Filled on play, for the next two queued tracks, and by Settings > Playback > Extract all waveforms (`waveformBackfill.ts`: two at a time, stops on any track start or resume and stops all but the playing track's extraction by run batch). |
+| `waveform_cache` | track_id PK, peaks_json. Filled on play, for the next two queued tracks, and by Settings > Playback > Extract all waveforms (`waveformBackfill.ts`: two at a time, stops on any track start or resume and stops all but the playing track's extraction by run batch). One listener per event collects every extraction's chunks (`waveformPartials`), so a track that starts mid-extraction shows the bars already built. |
 | `track_tags` | Raw tags per track: kind (genre/mood), raw_value, canonical_id (NULL = off-tree), source (`discogs` since v67); UNIQUE(track_id, kind, raw_value, source). A fetched tag naming the track's or album's artist is never stored (`isArtistNameTag`); v75 deleted stored ones and re-normalized their albums. |
 | `tag_mappings` | Raw value -> tree id or sentinel: PK (raw_value, kind), norm_value, source, match_type, locked. |
 | `tag_vocab_cache` | Distinct tag vocabulary: PK (norm_value, kind), raw_value, album_count, sources; rebuilt after sync. |
