@@ -143,7 +143,7 @@ export interface MatchBreakdown {
   tracks: TrackComparison | null;
 }
 
-// beets' weights where it has the same check; Canon's own checks count only when they find something.
+// Weighted checks; Canon's own checks (live/remix, release type, secondary type) count only when they find something.
 const WEIGHTS = {
   artist: 3,
   album: 3,
@@ -163,7 +163,7 @@ interface Entry {
   types?: string[];
 }
 
-/** beets' distance: weighted costs over the weights of every check made, so unchecked parts weigh nothing. */
+/** Weighted distance: costs over the weights of every check made, so unchecked parts weigh nothing. */
 function breakdownOf(entries: Entry[], tracks: TrackComparison | null): MatchBreakdown {
   const maxWeight = entries.reduce((sum, e) => sum + WEIGHTS[e.key], 0);
   const byKey = new Map<PenaltyKey, Penalty>();

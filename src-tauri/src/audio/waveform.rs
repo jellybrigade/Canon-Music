@@ -119,7 +119,7 @@ impl Read for GrowingFileReader {
             }
 
             // Compute how many bytes are safely readable without risking EOF.
-            // Leave an 8 KB margin to match Supersonic's approach.
+            // Leave an 8 KB margin.
             let current_pos = self.file.stream_position()?;
             let file_size = self.file.metadata().map(|m| m.len()).unwrap_or(0);
             let safe_bytes = file_size.saturating_sub(current_pos + 8192) as usize;

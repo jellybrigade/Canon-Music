@@ -57,7 +57,7 @@ cd src-tauri && cargo deny check      # advisories, licenses, sources (deny.toml
 ## Architecture
 
 - Keep `docs/ARCHITECTURE.md` current, same commit.
-- Rust scope: audio, keychain, `cover://`, UPnP/SSDP, streaming, rusqlite library reads (`library_read/`) and multi-write transactions (`library_write/`). Check `~/Projects/_ref/psysonic` precedent before adding Rust.
+- Rust scope: audio, keychain, `cover://`, UPnP/SSDP, streaming, rusqlite library reads (`library_read/`) and multi-write transactions (`library_write/`).
 - Credentials only in keychain. Canon never writes music files; enrichment is SQLite-only.
 - Genre tree is a DAG; never merge `canon-tree.json` with `user-tree.json`.
 

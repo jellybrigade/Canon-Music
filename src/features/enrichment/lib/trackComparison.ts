@@ -29,7 +29,7 @@ export interface TrackComparison {
   extra: LocalTrack[];
 }
 
-// beets' per-track weights; a part one side doesn't know is left out, not counted as a difference.
+// Per-track weights; a part one side doesn't know is left out, not counted as a difference.
 const TITLE_WEIGHT = 3;
 const LENGTH_WEIGHT = 2;
 const NUMBER_WEIGHT = 1;
@@ -99,7 +99,7 @@ function changesOf(local: LocalTrack, release: MbReleaseTrack, parts: TrackParts
   return changes;
 }
 
-/** Pairs local tracks with a release's by the cheapest total distance (beets' approach), whatever their order. */
+/** Pairs local tracks with a release's by the cheapest total distance, whatever their order. */
 export function compareTracks(local: readonly LocalTrack[], release: readonly MbReleaseTrack[]): TrackComparison {
   const parts = local.map((l) => release.map((r, i) => trackParts(l, r, i + 1)));
   const assignment = assignMinCost(parts.map((row) => row.map(distanceOf)));

@@ -199,8 +199,8 @@ function dataUrlToObjectUrl(dataUrl: string): string {
   return url;
 }
 
-// Only the keyset loads eagerly; each data_url is fetched on first .get() (psysonic's
-// warm-disk-peek pattern). .get() must stay synchronous: callers use it inline in render
+// Only the keyset loads eagerly; each data_url is fetched on first .get().
+// .get() must stay synchronous: callers use it inline in render
 // with a server-URL fallback, and a version bump re-renders when the load lands.
 const DATA_URL_CACHE_LIMIT = 2000;
 // albumId -> data_url, populated on demand, bounded LRU (recency = Map insertion order).

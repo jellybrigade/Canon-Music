@@ -58,7 +58,7 @@ export function useAppNavigation(dismissOverlays: () => void) {
 
   // The URL is the sole source of truth for the active view (sidebar highlight).
   // Detail routes map to the browse view they belong under, purely by prefix,
-  // no location.state involved (psysonic derives active nav from the URL only).
+  // no location.state involved.
   const view: AppView = (() => {
     for (const [v, p] of Object.entries(VIEW_TO_PATH)) {
       if (pathname === p) return v as AppView;

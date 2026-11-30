@@ -49,7 +49,7 @@ describe("scoreReleaseGroup", () => {
   });
 
   it("does not score a longer title that merely contains the local one like a match", () => {
-    // Names alone weigh title and artist equally (beets), so the tracklist is what sinks it further.
+    // Names alone weigh title and artist equally, so the tracklist is what sinks it further.
     const c = candidate({ title: "Kid A Mnesia", artistName: "Radiohead" });
     expect(scoreReleaseGroup(c, local({ artist: "Radiohead", title: "Kid A" }))).toBeLessThan(0.85);
   });

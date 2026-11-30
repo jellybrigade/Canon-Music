@@ -20,7 +20,7 @@ export function penaltyLabel(penalty: Penalty): string {
   return PENALTY_LABELS[penalty.key];
 }
 
-/** beets' one-line reason a match is short of 100%: "≠ tracks, year"; `null` when nothing cost anything. */
+/** One-line reason a match is short of 100%: "≠ tracks, year"; `null` when nothing cost anything. */
 export function reasonLine(breakdown: MatchBreakdown): string | null {
   if (breakdown.penalties.length === 0) return null;
   return `≠ ${breakdown.penalties.map(penaltyLabel).join(", ")}`;

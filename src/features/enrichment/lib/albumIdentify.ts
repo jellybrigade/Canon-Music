@@ -231,7 +231,7 @@ export async function autoIdentifyAlbum({
   /** MBID already confirmed for this artist elsewhere, disambiguates same-titled releases by different artists.
    *  Read only when the album needs a search. */
   readConfirmedArtistMbid?: () => Promise<string | null>;
-  /** MusicBrainz release from the files' tags (Picard), taken over any search. */
+  /** MusicBrainz release from the files' tags, taken over any search. */
   taggedReleaseMbid?: string | null;
   /** The album's tracks, compared with the best candidates' tracklists. */
   tracks?: readonly LocalTrack[];

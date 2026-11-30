@@ -83,7 +83,7 @@ function TrackCheckNote({ trackCheck, onRetry }: { trackCheck: TrackCheck; onRet
   return <p className="match-breakdown-note">Tracks not compared: only the best few matches are.</p>;
 }
 
-/** Why a match is short of 100%, beets style: what each part cost, then the tracks that differ or don't pair. */
+/** Why a match is short of 100%: what each part cost, then the tracks that differ or don't pair. */
 export function MatchBreakdownPanel({
   id,
   candidate,

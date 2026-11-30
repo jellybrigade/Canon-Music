@@ -80,7 +80,7 @@
   transition:
     transform var(--motion-fast),
     box-shadow var(--motion-fast);
-  /* WebKitGTK paint-skip for off-screen grid tiles (psysonic pattern); if tiles blank/flash on some GPUs, drop content-visibility here. */
+  /* WebKitGTK paint-skip for off-screen grid tiles; if tiles blank/flash on some GPUs, drop content-visibility here. */
   content-visibility: auto;
   contain-intrinsic-size: 0 220px;
   contain: layout paint;

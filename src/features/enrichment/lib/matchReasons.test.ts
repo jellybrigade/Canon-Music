@@ -5,7 +5,7 @@ import { formatShare, penaltyLabel, reasonLine } from "./matchReasons";
 const breakdown = (penalties: MatchBreakdown["penalties"]): MatchBreakdown => ({ score: 0.8, penalties, tracks: null });
 
 describe("reasonLine", () => {
-  it("names what cost the score, costliest first, like beets", () => {
+  it("names what cost the score, costliest first", () => {
     expect(
       reasonLine(
         breakdown([
