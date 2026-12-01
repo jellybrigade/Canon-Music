@@ -15,6 +15,7 @@ import {
   sqlNormExpression,
   tagMatchKey,
 } from "./canonicalize";
+import { tagWeightSql } from "./fileGenreWeight";
 import { getManualGenreMappings } from "./manualMappings";
 import { bucketize } from "./tagBuckets";
 
@@ -150,7 +151,7 @@ const inFlightPromises = new Map<string, Promise<NormalizedTags>>();
 export interface GenreResolutionInput {
   tree: CanonTree;
   userGenres: { canonical_id: string; name: string }[];
-  entries: { name: string; source: TagSource }[];
+  entries: { name: string; source: TagSource; weight?: number }[];
   manualMap: ReadonlyMap<string, string>;
   excludedIds: Set<string>;
 }
@@ -177,7 +178,7 @@ export function resolveGenreTags({ tree, userGenres, entries, manualMap, exclude
 
   for (const entry of entries) {
     const manualId = manualMap.get(tagMatchKey(entry.name));
-    const confidence = SOURCE_CONFIDENCE[entry.source];
+    const confidence = SOURCE_CONFIDENCE[entry.source] * (entry.weight ?? 1);
 
     if (manualId === "__ignored__") continue;
 
@@ -247,12 +248,15 @@ async function _doNormalizeAlbum(albumId: string): Promise<NormalizedTags> {
   const tree = await getCanonTree();
   const skipYearGenres = await getSkipYearGenres();
 
-  type TagRow = { raw_value: string };
+  // File genres in the files' order: summed over the album's tracks, so a genre first on most of them leads.
+  type TagRow = { raw_value: string; weight: number };
   const fileTagRows = await db.select<TagRow[]>(
-    `SELECT DISTINCT tt.raw_value
+    `SELECT tt.raw_value, MAX(${tagWeightSql("tt")}) AS weight
      FROM track_tags tt
      JOIN tracks t ON t.id = tt.track_id
-     WHERE t.album_id = ? AND tt.kind = 'genre' AND tt.source != 'lastfm-track'`,
+     WHERE t.album_id = ? AND tt.kind = 'genre' AND tt.source != 'lastfm-track'
+     GROUP BY tt.raw_value
+     ORDER BY SUM(CASE WHEN tt.source = 'server' THEN ${tagWeightSql("tt")} ELSE 0 END) DESC, tt.raw_value`,
     [albumId],
   );
 
@@ -338,11 +342,12 @@ async function _doNormalizeAlbum(albumId: string): Promise<NormalizedTags> {
   const isGenreCandidate = (raw: string) =>
     !(skipYearGenres && isYearLikeGenre(raw)) && !isArtistNameTag(raw, artistNames);
 
-  type RawEntry = { name: string; source: TagSource };
+  type RawEntry = { name: string; source: TagSource; weight?: number };
   const byKey = new Map<string, RawEntry>();
   for (const row of fileTagRows) {
     if (skipYearGenres && isYearLikeGenre(row.raw_value)) continue;
-    byKey.set(tagMatchKey(row.raw_value), { name: row.raw_value, source: "file" });
+    const key = tagMatchKey(row.raw_value);
+    if (!byKey.has(key)) byKey.set(key, { name: row.raw_value, source: "file", weight: row.weight });
   }
   for (const raw of lastfmRaw) {
     if (!isGenreCandidate(raw)) continue;

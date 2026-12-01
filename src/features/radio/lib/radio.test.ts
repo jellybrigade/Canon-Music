@@ -82,6 +82,17 @@ async function insertTag(
   );
 }
 
+/** A track's file genres, in the file's order. */
+async function insertFileGenres(db: FakeDatabase, trackId: string, canonicalIds: string[]): Promise<void> {
+  for (const [position, canonicalId] of canonicalIds.entries()) {
+    await db.execute(
+      `INSERT INTO track_tags (track_id, kind, raw_value, canonical_id, source, position)
+       VALUES (?, 'genre', ?, ?, 'server', ?)`,
+      [trackId, canonicalId, canonicalId, position],
+    );
+  }
+}
+
 async function insertAlbumGenre(
   db: FakeDatabase,
   albumId: string,
@@ -357,6 +368,87 @@ describe("getRadioCandidates", () => {
 
       expect(result.map((r) => r.id)).toEqual(["pure", "broad"]);
       expect(result[1]!.score).toBeCloseTo(0.4 * (1 / Math.sqrt(5)), 6);
+    });
+
+    describe("a file genre list", () => {
+      async function sameGenre(): Promise<Map<string, number>> {
+        const result = await getRadioCandidates({
+          seedTrackId: "seed",
+          mode: "same-genre",
+          excludeIds: new Set(),
+          artistSimilarity: new Map(),
+          trackSimilarity: new Map(),
+        });
+        return new Map(result.map((r) => [r.id, r.score]));
+      }
+
+      beforeEach(async () => {
+        const db = holder.db!;
+        await insertAlbum(db, "alb");
+        for (const genre of ["grunge", "rock", "punk", "metal", "pop"]) await insertTreeNode(db, genre);
+        await insertTrack(db, { id: "seed", albumId: "alb" });
+      });
+
+      it("scores a candidate whose first genre matches above one that lists it later", async () => {
+        const db = holder.db!;
+        await insertFileGenres(db, "seed", ["grunge"]);
+        await insertTrack(db, { id: "grunge-first", albumId: "alb" });
+        await insertFileGenres(db, "grunge-first", ["grunge", "rock"]);
+        await insertTrack(db, { id: "grunge-second", albumId: "alb" });
+        await insertFileGenres(db, "grunge-second", ["rock", "grunge"]);
+
+        const scores = await sameGenre();
+
+        expect(scores.get("grunge-first")).toBeCloseTo(0.4, 6);
+        expect(scores.get("grunge-second")).toBeCloseTo(0.4 * 0.75, 6);
+      });
+
+      it("seeds most on the seed's first genre", async () => {
+        const db = holder.db!;
+        await insertFileGenres(db, "seed", ["grunge", "rock"]);
+        await insertTrack(db, { id: "grunge-only", albumId: "alb" });
+        await insertFileGenres(db, "grunge-only", ["grunge"]);
+        await insertTrack(db, { id: "rock-only", albumId: "alb" });
+        await insertFileGenres(db, "rock-only", ["rock"]);
+
+        const scores = await sameGenre();
+
+        expect(scores.get("grunge-only")).toBeCloseTo(0.4, 6);
+        expect(scores.get("rock-only")).toBeCloseTo(0.4 * 0.75, 6);
+      });
+
+      it("counts a later file genre in full when another source names it too", async () => {
+        const db = holder.db!;
+        await insertFileGenres(db, "seed", ["grunge"]);
+        await insertTrack(db, { id: "agreed", albumId: "alb" });
+        await insertFileGenres(db, "agreed", ["rock", "grunge"]);
+        await db.execute(
+          "INSERT INTO track_tags (track_id, kind, raw_value, canonical_id, source) VALUES ('agreed', 'genre', 'grunge', 'grunge', 'lastfm')",
+        );
+        await insertTrack(db, { id: "file-only", albumId: "alb" });
+        await insertFileGenres(db, "file-only", ["rock", "grunge"]);
+
+        const scores = await sameGenre();
+
+        // agreed: 1 / sqrt(1 + 1), grunge lifted to full; file-only: 0.75 / sqrt(1 + 0.75).
+        expect(scores.get("agreed")).toBeCloseTo(0.4, 6);
+        expect(scores.get("file-only")).toBeCloseTo(0.4 * (0.75 / Math.sqrt(1.75)) * Math.sqrt(2), 6);
+      });
+
+      it("damps by the weight of the genres a candidate carries, not their count", async () => {
+        const db = holder.db!;
+        await insertFileGenres(db, "seed", ["grunge"]);
+        await insertTrack(db, { id: "pure", albumId: "alb" });
+        await insertFileGenres(db, "pure", ["grunge"]);
+        await insertTrack(db, { id: "listed", albumId: "alb" });
+        await insertFileGenres(db, "listed", ["grunge", "rock", "punk", "metal", "pop"]);
+
+        const scores = await sameGenre();
+
+        const listedWeight = 1 + 0.75 + 0.5625 + 0.421875 + 0.31640625;
+        expect(scores.get("pure")).toBeCloseTo(0.4, 6);
+        expect(scores.get("listed")).toBeCloseTo(0.4 / Math.sqrt(listedWeight), 6);
+      });
     });
 
     it("gives a featured credit its primary artist's similarity", async () => {

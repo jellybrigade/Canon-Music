@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import type Database from "@tauri-apps/plugin-sql";
 import { useMemo } from "react";
 import type { DisplayGenre, GenreGroups } from "../../components/AlbumGenreEditor";
 import { getDb } from "../../db";
@@ -30,23 +31,28 @@ export function trackGenres(
 
 export type RawSourcesByCanonicalId = Map<string, Array<{ raw_value: string; source: string }>>;
 
+type TrackTagGenreRow = { track_id: string; raw_value: string; canonical_id: string | null; source: string };
+
+/** Each track's genre rows, file genres first in the file's order. */
+export function readTrackTagGenreRows(db: Pick<Database, "select">, albumId: string): Promise<TrackTagGenreRow[]> {
+  return db.select<TrackTagGenreRow[]>(
+    `SELECT tt.track_id, tt.raw_value, tt.canonical_id, tt.source
+     FROM track_tags tt
+     JOIN tracks t ON tt.track_id = t.id
+     WHERE t.album_id = ? AND tt.kind = 'genre'
+     ORDER BY tt.track_id,
+              CASE tt.source WHEN 'server' THEN 0 WHEN 'lastfm-track' THEN 1 ELSE 2 END,
+              tt.position, tt.raw_value`,
+    [albumId],
+  );
+}
+
 export function useTrackTagGenres(albumId: string, genreMappings: GenreMappings | null) {
   const [skipYearGenres] = useBoolSetting("tags.skip_year_genres", true);
   // Decorative: unreadable, each track falls back to its own genre field in `trackGenres`.
   const { data: trackTagRows = [] } = useQuery({
     queryKey: QK.trackTagsAlbum(albumId),
-    queryFn: async () => {
-      const db = await getDb();
-      return db.select<{ track_id: string; raw_value: string; canonical_id: string | null; source: string }[]>(
-        `SELECT tt.track_id, tt.raw_value, tt.canonical_id, tt.source
-         FROM track_tags tt
-         JOIN tracks t ON tt.track_id = t.id
-         WHERE t.album_id = ? AND tt.kind = 'genre'
-         ORDER BY tt.track_id,
-                  CASE tt.source WHEN 'server' THEN 0 WHEN 'lastfm-track' THEN 1 ELSE 2 END`,
-        [albumId],
-      );
-    },
+    queryFn: async () => readTrackTagGenreRows(await getDb(), albumId),
     staleTime: Infinity,
   });
 
