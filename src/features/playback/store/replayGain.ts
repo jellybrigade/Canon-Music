@@ -1,5 +1,20 @@
 import type { CurrentTrack, ReplayGainMode } from "./playerTypes";
 
+export interface ReplayGainSettings {
+  replayGainMode: ReplayGainMode;
+  replayGainPreAmp: number;
+  replayGainFallbackGain: number;
+}
+
+export function replayGainFor(track: CurrentTrack | null | undefined, settings: ReplayGainSettings): number {
+  return computeReplayGainLinear(
+    track?.replayGain,
+    settings.replayGainMode,
+    settings.replayGainPreAmp,
+    settings.replayGainFallbackGain,
+  );
+}
+
 export function computeReplayGainLinear(
   rg: CurrentTrack["replayGain"],
   mode: ReplayGainMode,

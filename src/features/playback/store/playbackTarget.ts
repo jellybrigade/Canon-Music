@@ -12,6 +12,7 @@ import {
   getTransportInfo,
   setAvTransportUri,
 } from "../../../clients/dlna";
+import { setStreamFormat } from "../../../clients/navidromeUrls";
 import { errorMessage } from "../../../lib/errorMessage";
 import type { CurrentTrack } from "./playerTypes";
 
@@ -34,12 +35,14 @@ export class LoadSupersededError extends Error {
 }
 
 export interface PlaybackTarget {
-  load(url: string, track: CurrentTrack): Promise<void>;
+  // replayGain is a linear multiplier the local engine bakes into the track's own source.
+  load(url: string, track: CurrentTrack, replayGain: number): Promise<void>;
   pause(fadeMs?: number): void;
   resume(fadeMs?: number): void;
   stop(): void;
   seek(seconds: number): Promise<void>;
   setVolume(volume: number): Promise<void>;
+  setReplayGain(replayGain: number): Promise<void>;
   getPosition(): Promise<number>;
   supportsVolume: boolean;
   supportsGapless: boolean;
@@ -51,8 +54,8 @@ export class LocalTarget implements PlaybackTarget {
   readonly supportsVolume = true;
   readonly supportsGapless = true;
 
-  async load(url: string): Promise<void> {
-    await invoke("audio_play", { url });
+  async load(url: string, _track: CurrentTrack, replayGain: number): Promise<void> {
+    await invoke("audio_play", { url, replayGain });
   }
 
   pause(fadeMs = 150): void {
@@ -73,6 +76,10 @@ export class LocalTarget implements PlaybackTarget {
 
   async setVolume(volume: number): Promise<void> {
     await invoke("audio_volume", { volume: volume ** 2 });
+  }
+
+  async setReplayGain(replayGain: number): Promise<void> {
+    await invoke("audio_replay_gain", { replayGain });
   }
 
   async getPosition(): Promise<number> {
@@ -139,15 +146,8 @@ export class DlnaTarget implements PlaybackTarget {
   private rewriteUrl(url: string, maxBitrate: number): string {
     try {
       const u = new URL(url);
-      if (maxBitrate <= 0) {
-        // "Raw (original)" has to actually be raw. The URL arrives carrying whatever
-        // maxBitRate the local player asked for, and leaving it in place would keep the
-        // server transcoding for the renderer too.
-        u.searchParams.delete("maxBitRate");
-        u.searchParams.delete("format");
-      } else {
-        u.searchParams.set("maxBitRate", String(maxBitrate));
-      }
+      // The URL arrives carrying the local player's quality; the renderer gets its own.
+      setStreamFormat(u.searchParams, maxBitrate);
       return u.toString();
     } catch {
       return url;
@@ -257,6 +257,9 @@ export class DlnaTarget implements PlaybackTarget {
     if (!this.renderer.supportsVolume) return;
     await dlnaSetVolume(this.renderer.renderingControlUrl, volume);
   }
+
+  // A renderer plays the file as served; ReplayGain is local-engine only.
+  async setReplayGain(): Promise<void> {}
 
   async getPosition(): Promise<number> {
     // Interpolate between polls for smooth elapsed display.

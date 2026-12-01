@@ -5,13 +5,30 @@ import { errorMessage } from "../../../lib/errorMessage";
 import { LoadSupersededError } from "./playbackTarget";
 import type { PlayerPersistence } from "./playerPersistence";
 import { runtime } from "./playerRuntime";
-import { type CurrentTrack, type PlayerGet, type PlayerSet, plainError } from "./playerTypes";
+import { type AudioFormat, type CurrentTrack, type PlayerGet, type PlayerSet, plainError } from "./playerTypes";
 import type { PlayerWaveform } from "./playerWaveform";
 import { buildShuffleOrder, resolveTrack } from "./queueOrder";
-import { computeReplayGainLinear } from "./replayGain";
+import { replayGainFor } from "./replayGain";
 
 const BUFFER_DEADLINE_MS = 30000;
 const NO_SERVER_ERROR = plainError("Can't play yet: no server is connected");
+
+// Sent with audio-format and track-advanced.
+interface PlayingFormatPayload {
+  format: { sample_rate: number; channels: number; codec: string; output_rate: number } | null;
+  downloading: boolean;
+}
+
+function toAudioFormat(payload: PlayingFormatPayload): AudioFormat | null {
+  const { format } = payload;
+  if (!format) return null;
+  return {
+    sampleRate: format.sample_rate,
+    channels: format.channels,
+    codec: format.codec,
+    outputRate: format.output_rate,
+  };
+}
 
 export function createPlayerEngine(
   set: PlayerSet,
@@ -21,16 +38,29 @@ export function createPlayerEngine(
 ) {
   // Rust emits this immediately after sink.append(source): earliest, most accurate signal
   // that the fetch/probe wait is over. The ticker's position check below backstops paths with no format event.
-  void listen<{ sample_rate: number; channels: number; codec: string }>("audio-format", (event) => {
+  void listen<PlayingFormatPayload>("audio-format", (event) => {
     clearBufferDeadline();
-    set({
-      audioFormat: {
-        sampleRate: event.payload.sample_rate,
-        channels: event.payload.channels,
-        codec: event.payload.codec,
-      },
-      isBuffering: false,
-    });
+    set({ audioFormat: toAudioFormat(event.payload), isBuffering: false });
+    followPlayingDownload(event.payload.downloading);
+  });
+
+  // Fires only for the audible track's download, however it ended.
+  void listen("audio-downloaded", () => followPlayingDownload(false));
+
+  // A reload or retry of the held track can report it already downloaded, with no
+  // audio-downloaded to follow, so every report may release the hold.
+  function followPlayingDownload(downloading: boolean) {
+    runtime.playingTrackDownloading = downloading;
+    if (downloading) return;
+    const heldFor = runtime.waveformPreloadHeldFor;
+    runtime.waveformPreloadHeldFor = null;
+    if (heldFor !== null && get().currentTrack?.id === heldFor) void preloadWaveforms();
+  }
+
+  // The engine ran dry mid-track and plays silence until it has decoded enough to resume; its
+  // position holds meanwhile, so this is a wait, not a stall.
+  void listen<{ buffering: boolean }>("audio-buffering", (event) => {
+    set({ isBuffering: event.payload.buffering });
   });
 
   function clearBufferDeadline() {
@@ -75,7 +105,11 @@ export function createPlayerEngine(
 
   // Gapless transition: Rust reports that the current source finished and the queued next one started.
   // Advance queue state without calling audio_play, the audio is already playing.
-  void listen("track-advanced", () => {
+  void listen<PlayingFormatPayload>("track-advanced", (event) => {
+    set({ audioFormat: toAudioFormat(event.payload) });
+    // The outgoing track's hold is moot; the ticker restarts and preloads for the new one.
+    runtime.waveformPreloadHeldFor = null;
+    followPlayingDownload(event.payload.downloading);
     const enqueued = runtime.gaplessEnqueued;
     runtime.gaplessActive = false;
     runtime.gaplessEnqueued = null;
@@ -149,11 +183,13 @@ export function createPlayerEngine(
       isBuffering: false,
       waveformPeaks: null,
     });
-    const { volume, replayGainMode, replayGainPreAmp, replayGainFallbackGain, castDevice } = get();
-    runtime.currentReplayGainLinear = castDevice
-      ? 1.0
-      : computeReplayGainLinear(nextTrack.replayGain, replayGainMode, replayGainPreAmp, replayGainFallbackGain);
-    void runtime.activeTarget.setVolume(volume * Math.sqrt(runtime.currentReplayGainLinear));
+    // The handed-over track still downloads while it plays, so a break reports on its own URL.
+    runtime.cancelAudioError?.();
+    runtime.cancelAudioError = null;
+    if (!get().castDevice) void setupAudioErrorListener(streamUrlFor(nextTrack));
+    // The engine switched to the gain sent with the enqueue at the boundary; this catches a
+    // ReplayGain setting changed after the enqueue.
+    void runtime.activeTarget.setReplayGain(replayGainFor(nextTrack, get()));
     // A sleep timer set after the next source was already enqueued can't stop the transition;
     // honour it here instead (covers only a timer armed inside the gapless lead window).
     if (get().sleepTimerEndOfTrack) {
@@ -205,12 +241,17 @@ export function createPlayerEngine(
             const started = get().currentTrack;
             if (started && runtime.waveformPreloadedFor !== started.id) {
               runtime.waveformPreloadedFor = started.id;
-              void preloadWaveforms();
+              // Still downloading: the next tracks' downloads would share its bandwidth.
+              if (runtime.playingTrackDownloading && !get().castDevice) {
+                runtime.waveformPreloadHeldFor = started.id;
+              } else {
+                void preloadWaveforms();
+              }
             }
           }
-          const { isPlaying, isLoading, streamUrl, currentTrack, castDevice } = get();
+          const { isPlaying, isLoading, isBuffering, streamUrl, currentTrack, castDevice } = get();
           // Stall watchdog: only for local target (DLNA handles its own timing).
-          if (!castDevice && isPlaying && !isLoading && hasAdvanced) {
+          if (!castDevice && isPlaying && !isLoading && !isBuffering && hasAdvanced) {
             if (stallPos !== pos) {
               stallPos = pos;
               stallSince = Date.now();
@@ -218,7 +259,7 @@ export function createPlayerEngine(
               stallSince = null;
               if (streamUrl && currentTrack) {
                 void runtime.activeTarget
-                  .load(streamUrl, currentTrack)
+                  .load(streamUrl, currentTrack, replayGainFor(currentTrack, get()))
                   .then(() => {
                     if (get().streamUrl !== streamUrl) return;
                     // The stream is being fetched from scratch again, so the wait is real.
@@ -291,7 +332,10 @@ export function createPlayerEngine(
                       wraps: wrapping,
                       ...(wrapOrder ? { wrapOrder } : {}),
                     };
-                    void invoke<void>("audio_enqueue_next", { url: nextUrl }).catch(() => {
+                    void invoke<void>("audio_enqueue_next", {
+                      url: nextUrl,
+                      replayGain: replayGainFor(nextTrack, get()),
+                    }).catch(() => {
                       runtime.gaplessActive = false;
                       runtime.gaplessEnqueued = null;
                     });
@@ -361,7 +405,7 @@ export function createPlayerEngine(
           retryTimer = null;
           if (get().streamUrl !== url) return;
           try {
-            await invoke("audio_play", { url });
+            await invoke("audio_play", { url, replayGain: replayGainFor(get().currentTrack, get()) });
             if (get().streamUrl !== url) return;
             set({ isPlaying: true, isLoading: false, isBuffering: true, error: null });
             armBufferDeadline(url);
@@ -442,7 +486,7 @@ export function createPlayerEngine(
       const target = runtime.activeTarget;
       const isOvertaken = () => runtime.activeTarget !== target || get().currentTrack?.id !== track.id;
       try {
-        await target.load(url, track);
+        await target.load(url, track, replayGainFor(track, get()));
         if (isOvertaken()) return;
         const paused = runtime.pauseRequestedDuringLoad;
         runtime.pauseRequestedDuringLoad = false;
@@ -453,11 +497,6 @@ export function createPlayerEngine(
             ? { isPlaying: !paused, isLoading: false, isBuffering: false }
             : { isPlaying: !paused, isLoading: false },
         );
-        const { volume, replayGainMode, replayGainPreAmp, replayGainFallbackGain, castDevice } = get();
-        runtime.currentReplayGainLinear = castDevice
-          ? 1.0
-          : computeReplayGainLinear(track.replayGain, replayGainMode, replayGainPreAmp, replayGainFallbackGain);
-        void runtime.activeTarget.setVolume(volume * Math.sqrt(runtime.currentReplayGainLinear));
         // The user asked to pause while this track was still loading. Re-apply that against the
         // sink that now exists (the earlier pause raced the load and may have hit nothing), and
         // leave the elapsed ticker stopped until they resume.

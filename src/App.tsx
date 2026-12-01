@@ -251,10 +251,11 @@ export default function App() {
   const { remoteNotice, dismissRemoteNotice } = useRemoteNotice();
   const [autoCheckUpdates] = useBoolSetting("updates.auto_check", false);
   const [autoCheckIntervalMin] = useSetting("updates.auto_check_interval_min", "60");
-  const [streamMaxBitrate] = useSetting("stream.max_bitrate", "0");
+  const [streamMaxBitrate, , isStreamMaxBitrateLoaded] = useSetting("stream.max_bitrate", "0");
   useEffect(() => {
-    setStreamMaxBitrate(parseInt(streamMaxBitrate, 10));
-  }, [streamMaxBitrate]);
+    // Before the read lands the value is the default; the player's startup read set the real one.
+    if (isStreamMaxBitrateLoaded) setStreamMaxBitrate(parseInt(streamMaxBitrate, 10));
+  }, [streamMaxBitrate, isStreamMaxBitrateLoaded]);
   useEffect(() => {
     runBackgroundUpdateCheck(setPendingUpdate);
   }, []);

@@ -90,7 +90,7 @@ describe("buildAuthParams (through getStreamUrl)", () => {
 
   it("orders the params u, t, s, v, c, f, then the call-specific ones", () => {
     const url = nav.getStreamUrl(BASE, "alice", cred, "tr-1");
-    expect(url.slice(url.indexOf("?") + 1)).toBe("u=alice&t=tok&s=slt&v=1.16.1&c=canon&f=json&id=tr-1");
+    expect(url.slice(url.indexOf("?") + 1)).toBe("u=alice&t=tok&s=slt&v=1.16.1&c=canon&f=json&id=tr-1&format=raw");
   });
 });
 
@@ -123,10 +123,21 @@ describe("getStreamUrl", () => {
     expect(url).not.toContain("maxBitRate");
   });
 
-  it("appends maxBitRate after id once a bitrate is set", () => {
+  it("asks for the original file when no bitrate is set", () => {
+    // Without format=raw a server-side transcoding rule for the player would apply silently.
+    const query = params(nav.getStreamUrl(BASE, "alice", cred, "tr-1"));
+    expect(query.get("format")).toBe("raw");
+    expect(query.has("maxBitRate")).toBe(false);
+    expect(query.has("estimateContentLength")).toBe(false);
+  });
+
+  it("asks for mp3 at the cap, with an estimated length, once a bitrate is set", () => {
     nav.setStreamMaxBitrate(192);
-    const url = nav.getStreamUrl(BASE, "alice", cred, "tr-1");
-    expect(url.endsWith("&id=tr-1&maxBitRate=192")).toBe(true);
+    const query = params(nav.getStreamUrl(BASE, "alice", cred, "tr-1"));
+    expect(query.get("id")).toBe("tr-1");
+    expect(query.get("maxBitRate")).toBe("192");
+    expect(query.get("format")).toBe("mp3");
+    expect(query.get("estimateContentLength")).toBe("true");
   });
 
   it("reads the bitrate at call time, not at import time", () => {
@@ -164,7 +175,7 @@ describe("getStreamUrl", () => {
   it("emits an empty id when the track id is empty", () => {
     // Reachable: stripServerPrefix("srv1:") returns "".
     const url = nav.getStreamUrl(BASE, "alice", cred, "");
-    expect(url.endsWith("&id=")).toBe(true);
+    expect(url).toContain("&id=&");
     expect(params(url).get("id")).toBe("");
   });
 

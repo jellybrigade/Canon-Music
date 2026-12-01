@@ -24,6 +24,7 @@ import { LyricsTabPanel } from "./LyricsTabPanel";
 import { NowPlayingAbout } from "./NowPlayingAbout";
 import { NowPlayingArt } from "./NowPlayingArt";
 import { NowPlayingControls } from "./NowPlayingControls";
+import { NowPlayingFormat } from "./NowPlayingFormat";
 import { NowPlayingProgress } from "./NowPlayingProgress";
 import { PlaybackErrorActions } from "./PlaybackErrorActions";
 import { PlayPauseButton } from "./PlayPauseButton";
@@ -275,20 +276,7 @@ export function NowPlayingView({
               </div>
             )}
 
-            {audioFormat && (
-              <div className="now-playing-format">
-                {audioFormat.codec && `${audioFormat.codec} · `}
-                {audioFormat.sampleRate >= 1000
-                  ? `${(audioFormat.sampleRate / 1000).toFixed(1)} kHz`
-                  : `${audioFormat.sampleRate} Hz`}
-                {" · "}
-                {audioFormat.channels === 1
-                  ? "mono"
-                  : audioFormat.channels === 2
-                    ? "stereo"
-                    : `${audioFormat.channels}ch`}
-              </div>
-            )}
+            {audioFormat && <NowPlayingFormat format={audioFormat} />}
 
             <NowPlayingControls
               nextDisabled={nextDisabled}

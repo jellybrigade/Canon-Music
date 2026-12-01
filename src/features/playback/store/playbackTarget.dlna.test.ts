@@ -88,3 +88,34 @@ describe("DlnaTarget cover art", () => {
     expect(sentAlbumArtUri()).toBeNull();
   });
 });
+
+function sentStream(): { url: URL; mime: string } | null {
+  const setUri = soapBodies.find((body) => body.includes("SetAVTransportURI"));
+  if (!setUri) return null;
+  const didl = unescapeXml(setUri);
+  const match = /<res [^>]*protocolInfo="http-get:\*:([^:]*):\*">([^<]*)<\/res>/.exec(didl);
+  if (match?.[1] === undefined || match[2] === undefined) return null;
+  return { mime: match[1], url: new URL(unescapeXml(match[2])) };
+}
+
+describe("DlnaTarget stream format", () => {
+  it("casts a capped stream as mp3 and labels it audio/mpeg", async () => {
+    await castTrack(new DlnaTarget({ renderer, onTrackEnd: () => {}, readMaxBitrate: () => 320 }), track());
+
+    const sent = sentStream();
+    expect(sent?.url.searchParams.get("format")).toBe("mp3");
+    expect(sent?.url.searchParams.get("maxBitRate")).toBe("320");
+    expect(sent?.url.searchParams.get("estimateContentLength")).toBe("true");
+    expect(sent?.mime).toBe("audio/mpeg");
+  });
+
+  it("casts Raw as the original file, dropping the local cap, with no claimed type", async () => {
+    await castTrack(new DlnaTarget({ renderer, onTrackEnd: () => {}, readMaxBitrate: () => 0 }), track());
+
+    const sent = sentStream();
+    expect(sent?.url.searchParams.get("format")).toBe("raw");
+    expect(sent?.url.searchParams.has("maxBitRate")).toBe(false);
+    expect(sent?.url.searchParams.has("estimateContentLength")).toBe(false);
+    expect(sent?.mime).toBe("*");
+  });
+});

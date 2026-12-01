@@ -145,6 +145,20 @@ export function getArtistImageUrl(sourceUrl: string): string {
   return sourceUrl;
 }
 
+/** Names the format outright: without one, a server-side transcoding rule for the player
+ * applies silently, and a cap alone gets whatever codec the server defaults to. */
+export function setStreamFormat(params: URLSearchParams, maxBitrate: number): void {
+  if (maxBitrate > 0) {
+    params.set("format", "mp3");
+    params.set("maxBitRate", String(maxBitrate));
+    params.set("estimateContentLength", "true");
+  } else {
+    params.set("format", "raw");
+    params.delete("maxBitRate");
+    params.delete("estimateContentLength");
+  }
+}
+
 export function getStreamUrl(
   baseUrl: string,
   username: string,
@@ -153,9 +167,7 @@ export function getStreamUrl(
 ): string {
   const params = buildAuthParams(username, credential);
   params.set("id", trackId);
-  if (_streamMaxBitrate > 0) {
-    params.set("maxBitRate", String(_streamMaxBitrate));
-  }
+  setStreamFormat(params, _streamMaxBitrate);
   // Built at play time, so a stream follows whichever of the server's addresses last
   // answered an API call; with only the alternate URL reachable, the primary would never play.
   const server = normalizeUrl(baseUrl);

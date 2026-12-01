@@ -64,34 +64,17 @@ pub fn run() {
         );
     }
 
-    // Spawn a thread to own the output device so it stays alive for the process lifetime.
     // Non-fatal: if no audio device is available the app still opens, play commands
     // return an error instead of crashing.
     let output_lost = Arc::new(AtomicBool::new(false));
-    let output_lost_writer = Arc::clone(&output_lost);
-    let (tx, rx) = std::sync::mpsc::sync_channel(0);
-    std::thread::Builder::new()
-        .name("audio-output".into())
-        .spawn(move || match audio::open_output(output_lost_writer) {
-            Ok(output) => {
-                let config = output.config();
-                let lead = audio::output_lead(config.buffer_size(), config.sample_rate().get());
-                let _ = tx.send(Some((output.mixer().clone(), lead)));
-                loop {
-                    std::thread::park();
-                }
-            }
-            Err(e) => {
-                eprintln!("Audio output unavailable: {e}");
-                let _ = tx.send(None);
-            }
-        })
-        .expect("Failed to spawn audio thread");
-    let (mixer, output_lead) = rx.recv().unwrap_or(None).unzip();
+    let output = audio::output::open_output(&output_lost, None, None)
+        .inspect_err(|e| eprintln!("Audio output unavailable: {e}"))
+        .ok();
     let visualizer = Arc::new(audio::visualizer::VisualizerTap::default());
-    if let Some(lead) = output_lead {
-        visualizer.set_output_lead(lead);
+    if let Some(output) = &output {
+        visualizer.set_output_lead(output.lead());
     }
+    let output = Arc::new(Mutex::new(output));
 
     // Served via a registered `cover://` scheme handler instead of a loopback TCP server,
     // so the thread-storm/SIGKILL bug class in known-issues.md is structurally impossible here.
@@ -142,12 +125,13 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(AudioState {
-            mixer,
+            output,
             output_lost,
             sink: Arc::new(Mutex::new(None)),
             play_id: Arc::new(AtomicU64::new(0)),
             pos: Arc::new(Mutex::new(PosTracker { play_start: None, offset: 0.0, speed: 1.0 })),
             volume: Arc::new(Mutex::new(1.0_f32)),
+            replay_gain: Arc::new(audio::gain::SharedGain::new(1.0)),
             speed: Arc::new(Mutex::new(1.0_f32)),
             prefetch_cache: Arc::new(Mutex::new(HashMap::new())),
             fade_gen: Arc::new(AtomicU64::new(0)),
@@ -156,6 +140,9 @@ pub fn run() {
             gapless_started: Arc::new(AtomicU64::new(0)),
             gapless_handoff: Arc::new(Mutex::new(None)),
             visualizer,
+            rebuffering: Arc::new(AtomicBool::new(false)),
+            downloads: Arc::default(),
+            next_track: Arc::new(Mutex::new(None)),
         })
         .manage(TrayState { close_to_tray: AtomicBool::new(false) })
         .manage(quit::QuitState::default())
@@ -297,6 +284,7 @@ pub fn run() {
             audio::control::audio_stop,
             audio::control::audio_get_pos,
             audio::control::audio_volume,
+            audio::control::audio_replay_gain,
             audio::control::audio_set_speed,
             audio::control::audio_seek,
             audio::waveform::audio_extract_waveform,

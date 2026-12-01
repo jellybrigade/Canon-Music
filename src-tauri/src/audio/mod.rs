@@ -1,21 +1,22 @@
+pub(crate) mod buffered;
 pub mod control;
+pub(crate) mod gain;
+pub(crate) mod output;
 pub mod playback;
+pub(crate) mod playing;
 pub mod visualizer;
 pub mod waveform;
 
-use rodio::cpal::traits::{DeviceTrait, HostTrait};
-use rodio::cpal::{BufferSize, ErrorKind};
 use rodio::decoder::DecoderError;
-use rodio::mixer::Mixer;
-use rodio::{Decoder, DeviceSinkBuilder, DeviceSinkError, MixerDeviceSink, Player};
+use rodio::{Decoder, Player};
 use std::collections::HashMap;
 use std::io::{Read, Seek};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Combines Read + Seek + Send into a single object-safe trait so we can
-/// box either a Cursor (prefetch cache hit) or a StreamingBuffer (live fetch).
+/// box either a Cursor (prefetch cache hit) or a RangedStream (live fetch).
 pub(crate) trait AudioReader: Read + Seek + Send + Sync {}
 impl<T: Read + Seek + Send + Sync> AudioReader for T {}
 
@@ -33,76 +34,16 @@ pub(crate) fn http_client_long() -> reqwest::blocking::Client {
         .expect("failed to build HTTP client")
 }
 
-// Headroom against underruns while the machine is busy (the ALSA plugin's default was too small).
-// Pause, volume and seek reach the speakers this much later, which a music player can afford.
-const OUTPUT_BUFFER_MS: u32 = 100;
-
-fn output_buffer_frames(sample_rate: u32) -> u32 {
-    (sample_rate * OUTPUT_BUFFER_MS / 1000).max(1)
-}
-
-/// How far the speakers trail what the player has pulled: the buffer the stream actually got,
-/// which differs from `OUTPUT_BUFFER_MS` when the explicit-buffer open fell back.
-pub(crate) fn output_lead(buffer_size: &BufferSize, sample_rate: u32) -> Duration {
-    match buffer_size {
-        BufferSize::Fixed(frames) if sample_rate > 0 => {
-            Duration::from_secs_f64(f64::from(*frames) / f64::from(sample_rate))
-        }
-        _ => Duration::from_millis(u64::from(OUTPUT_BUFFER_MS)),
-    }
-}
-
-/// Errors after which the output stream produces no more sound; the rest are glitches it survives.
-fn output_error_is_fatal(kind: ErrorKind) -> bool {
-    !matches!(
-        kind,
-        ErrorKind::Xrun | ErrorKind::DeviceChanged | ErrorKind::RealtimeDenied
-    )
-}
-
-/// Opens the default output with an explicit buffer; failing that, the device's other configs.
-/// A fatal stream error sets `output_lost`, since rodio's players never drain once it dies.
-pub(crate) fn open_output(
-    output_lost: Arc<AtomicBool>,
-) -> Result<MixerDeviceSink, DeviceSinkError> {
-    let on_error = move |e: rodio::cpal::Error| {
-        eprintln!("Audio output error: {e}");
-        if output_error_is_fatal(e.kind()) {
-            output_lost.store(true, Ordering::Release);
-        }
-    };
-    let device = rodio::cpal::default_host()
-        .default_output_device()
-        .ok_or(DeviceSinkError::NoDevice)?;
-    let with_explicit_buffer = || {
-        let config = device
-            .default_output_config()
-            .map_err(DeviceSinkError::DefaultSinkConfigError)?;
-        DeviceSinkBuilder::default()
-            .with_device(device.clone())
-            .with_supported_config(&config)
-            .with_buffer_size(BufferSize::Fixed(output_buffer_frames(
-                config.sample_rate(),
-            )))
-            .with_error_callback(on_error.clone())
-            .open_stream()
-    };
-    with_explicit_buffer().or_else(|e| {
-        eprintln!(
-            "Audio output with explicit buffer failed ({e}); trying the device's other configs"
-        );
-        DeviceSinkBuilder::from_device(device.clone())?
-            .with_error_callback(on_error.clone())
-            .open_sink_or_fallback()
-    })
-}
-
 /// rodio's plain `Decoder::new` marks the reader unseekable, so every backward seek fails.
+/// Coarse: a seek lands on the nearest packet instead of decoding up to the exact sample.
 pub(crate) fn open_decoder<R>(reader: R, byte_len: Option<u64>) -> Result<Decoder<R>, DecoderError>
 where
     R: Read + Seek + Send + Sync + 'static,
 {
-    let builder = Decoder::builder().with_data(reader).with_seekable(true);
+    let builder = Decoder::builder()
+        .with_data(reader)
+        .with_seekable(true)
+        .with_coarse_seek(true);
     match byte_len {
         Some(len) => builder.with_byte_len(len).build(),
         None => builder.build(),
@@ -125,16 +66,19 @@ impl PosTracker {
 }
 
 pub(crate) struct AudioState {
-    pub(crate) mixer: Option<Mixer>,
+    // None when no output device opened; reopened at each track's sample rate.
+    pub(crate) output: output::SharedOutput,
     // Set by the output stream's error callback once it can no longer play anything.
     pub(crate) output_lost: Arc<AtomicBool>,
     pub(crate) sink: Arc<Mutex<Option<Arc<Player>>>>,
     pub(crate) play_id: Arc<AtomicU64>,
     pub(crate) pos: Arc<Mutex<PosTracker>>,
+    // The user's volume only; ReplayGain lives in each source (`gain::with_replay_gain`).
     pub(crate) volume: Arc<Mutex<f32>>,
+    pub(crate) replay_gain: Arc<gain::SharedGain>,
     pub(crate) speed: Arc<Mutex<f32>>,
-    // URL → pre-fetched bytes. Populated by audio_prefetch; consumed (and cleared) by audio_play.
-    pub(crate) prefetch_cache: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    // URL → pre-fetched track. Populated by audio_prefetch; consumed (and cleared) by audio_play.
+    pub(crate) prefetch_cache: Arc<Mutex<HashMap<String, playback::Prefetched>>>,
     // Bumped on every pause/resume to cancel in-flight fade threads.
     pub(crate) fade_gen: Arc<AtomicU64>,
     // True from audio_pause until the next resume/play/stop. The pause fade thread checks this
@@ -148,51 +92,32 @@ pub(crate) struct AudioState {
     // State of the latest queued gapless source, so audio_withdraw_next can skip it before it plays.
     pub(crate) gapless_handoff: Arc<Mutex<Option<Arc<AtomicU8>>>>,
     pub(crate) visualizer: Arc<visualizer::VisualizerTap>,
+    // True while the playing source has run dry and plays silence until its decoder catches up.
+    pub(crate) rebuffering: Arc<AtomicBool>,
+    // Which download feeds the audible track, so the frontend learns when it finishes.
+    pub(crate) downloads: Arc<playing::PlayingDownload>,
+    // The queued gapless track's format and download, reported when playback reaches it.
+    pub(crate) next_track: Arc<Mutex<Option<playing::NextTrack>>>,
 }
 
+/// A silent 8 kHz mono 16-bit WAV.
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn output_buffer_holds_the_same_time_at_any_sample_rate() {
-        assert_eq!(output_buffer_frames(44_100), 4_410);
-        assert_eq!(output_buffer_frames(48_000), 4_800);
-        assert_eq!(output_buffer_frames(96_000), 9_600);
-    }
-
-    #[test]
-    fn only_a_dead_stream_counts_as_a_lost_output() {
-        assert!(output_error_is_fatal(ErrorKind::DeviceNotAvailable));
-        assert!(output_error_is_fatal(ErrorKind::HostUnavailable));
-        assert!(output_error_is_fatal(ErrorKind::StreamInvalidated));
-        assert!(!output_error_is_fatal(ErrorKind::Xrun));
-        assert!(!output_error_is_fatal(ErrorKind::DeviceChanged));
-        assert!(!output_error_is_fatal(ErrorKind::RealtimeDenied));
-    }
-
-    #[test]
-    fn the_lead_is_the_buffer_the_stream_got() {
-        assert_eq!(
-            output_lead(&BufferSize::Fixed(2_205), 44_100),
-            Duration::from_millis(50)
-        );
-        assert_eq!(
-            output_lead(&BufferSize::Fixed(4_800), 48_000),
-            Duration::from_millis(100)
-        );
-        assert_eq!(
-            output_lead(&BufferSize::Default, 44_100),
-            Duration::from_millis(100)
-        );
-        assert_eq!(
-            output_lead(&BufferSize::Fixed(2_205), 0),
-            Duration::from_millis(100)
-        );
-    }
-
-    #[test]
-    fn output_buffer_is_never_zero() {
-        assert_eq!(output_buffer_frames(0), 1);
-    }
+pub(crate) fn test_wav(seconds: u32) -> Vec<u8> {
+    const RATE: u32 = 8_000;
+    let data_len = RATE * seconds * 2;
+    let mut bytes = Vec::with_capacity(44 + data_len as usize);
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&RATE.to_le_bytes());
+    bytes.extend_from_slice(&(RATE * 2).to_le_bytes());
+    bytes.extend_from_slice(&2u16.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&data_len.to_le_bytes());
+    bytes.resize(44 + data_len as usize, 0);
+    bytes
 }

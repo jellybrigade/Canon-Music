@@ -12,6 +12,12 @@ pub fn audio_get_pos(state: tauri::State<'_, AudioState>) -> f64 {
         .current()
 }
 
+/// A ReplayGain setting changed: the playing source follows within `gain::GAIN_REFRESH`.
+#[tauri::command]
+pub fn audio_replay_gain(state: tauri::State<'_, AudioState>, replay_gain: f32) {
+    state.replay_gain.set(replay_gain);
+}
+
 #[tauri::command]
 pub fn audio_volume(state: tauri::State<'_, AudioState>, volume: f32) {
     // Cancel any in-flight seek fade so it doesn't overwrite this new volume.
@@ -62,20 +68,28 @@ pub fn audio_seek(state: tauri::State<'_, AudioState>, seconds: f64) {
             sink.set_volume(target_vol);
             return;
         };
+        // Written before the seek: a seek the decoder fails corrects the position from its own
+        // thread, and that correction must land after this write, not under it.
+        let before = {
+            let mut pos = state.pos.lock().unwrap_or_else(|e| e.into_inner());
+            let before = (pos.offset, pos.play_start);
+            pos.offset = seconds;
+            // Only restart the wall clock if it was already running. Seeking while paused used
+            // to re-arm it, so PosTracker::current() climbed in real time against silent audio
+            // and the frontend eventually treated the phantom position as the end of the track.
+            if pos.play_start.is_some() {
+                pos.play_start = Some(Instant::now());
+            }
+            before
+        };
         if let Err(e) = sink.try_seek(duration) {
             eprintln!("audio_seek error: {e}");
+            let mut pos = state.pos.lock().unwrap_or_else(|e| e.into_inner());
+            (pos.offset, pos.play_start) = before;
+            drop(pos);
             sink.set_volume(target_vol);
             return;
         }
-        let mut pos = state.pos.lock().unwrap_or_else(|e| e.into_inner());
-        pos.offset = seconds;
-        // Only restart the wall clock if it was already running. Seeking while paused used to
-        // re-arm it, so PosTracker::current() climbed in real time against silent audio and the
-        // frontend eventually treated the phantom position as the end of the track.
-        if pos.play_start.is_some() {
-            pos.play_start = Some(Instant::now());
-        }
-        drop(pos);
 
         // Ramp volume back up over 80 ms to mask any DC-offset click at the seek boundary.
         // Check gen AFTER each sleep so a concurrent seek that fires mid-sleep is seen
@@ -206,6 +220,9 @@ pub fn audio_stop(state: tauri::State<'_, AudioState>) {
     if let Some(sink) = old_sink {
         sink.stop();
     }
+    state.rebuffering.store(false, Ordering::Release);
+    state.downloads.clear();
+    *state.next_track.lock().unwrap_or_else(|e| e.into_inner()) = None;
     state
         .prefetch_cache
         .lock()

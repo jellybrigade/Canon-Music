@@ -33,10 +33,12 @@ interface PlayerRuntime {
   // Ticker restarts on every resume, so without this a pause/resume re-runs the whole
   // preload pass.
   waveformPreloadedFor: string | null;
+  // Rust says whether the audible track still downloads; the preload pass waits for it, held
+  // for the track it was due for.
+  playingTrackDownloading: boolean;
+  waveformPreloadHeldFor: string | null;
   // Ticker drops a getPosition() result if this changed mid-await.
   seekGen: number;
-  // Kept outside the store so setVolume reads it without a selector.
-  currentReplayGainLinear: number;
   preMuteVolume: number;
   volumePersistTimer: ReturnType<typeof setTimeout> | null;
   // playTrack's completion handler unconditionally sets isPlaying, which would otherwise
@@ -59,8 +61,9 @@ export const runtime: PlayerRuntime = {
   navDebounceTimer: null,
   queuePersistTimer: null,
   waveformPreloadedFor: null,
+  playingTrackDownloading: false,
+  waveformPreloadHeldFor: null,
   seekGen: 0,
-  currentReplayGainLinear: 1.0,
   preMuteVolume: 1.0,
   volumePersistTimer: null,
   pauseRequestedDuringLoad: false,

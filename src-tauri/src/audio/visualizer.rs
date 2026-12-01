@@ -1,4 +1,5 @@
-use super::{AudioState, OUTPUT_BUFFER_MS};
+use super::output::OUTPUT_BUFFER_MS;
+use super::AudioState;
 use realfft::num_complex::Complex;
 use realfft::{RealFftPlanner, RealToComplex};
 use rodio::source::SeekError;

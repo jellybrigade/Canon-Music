@@ -109,6 +109,14 @@ export interface QueueSnapshot {
   currentTrack: CurrentTrack | null;
 }
 
+// outputRate differs from sampleRate when the device couldn't open at the track's rate.
+export interface AudioFormat {
+  sampleRate: number;
+  channels: number;
+  codec: string;
+  outputRate: number;
+}
+
 export interface PlayerState {
   currentTrack: CurrentTrack | null;
   streamUrl: string | null;
@@ -154,7 +162,7 @@ export interface PlayerState {
   consumeOnSkip: boolean;
   gapless: boolean;
   radioOnQueueEnd: boolean;
-  audioFormat: { sampleRate: number; channels: number; codec: string } | null;
+  audioFormat: AudioFormat | null;
 
   replayGainMode: ReplayGainMode;
   replayGainPreAmp: number;
