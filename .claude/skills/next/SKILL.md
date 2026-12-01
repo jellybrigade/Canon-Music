@@ -21,7 +21,7 @@ Paths are relative to the repo root, never this skill's dir.
 
 ## 2. Verify bugs
 
-Bug items only (skip for features): one `caveman:cavecrew-investigator` answers separately (a) does the symptom exist today (check `git log`, `git tag --contains`), (b) is the stated cause the real cause. Wrong cause: rewrite the item, tell the user, proceed. Not found or already fixed: delete it from donow and what-to-do, report evidence, take the next item (already fixed but unreleased: say `/release` is the work).
+Bug items only (skip for features): one `pi-research` run (Bash, background), never an investigator/Explore/general-purpose agent or hand greps, answers separately (a) does the symptom exist today (check `git log`, `git tag --contains`), (b) is the stated cause the real cause. feature-dev-bound item: the same run also covers phase 2's mapping questions. `code-explorer` only as the fallback named in section 5. Wrong cause: rewrite the item, tell the user, proceed. Not found or already fixed: delete it from donow and what-to-do, report evidence, take the next item (already fixed but unreleased: say `/release` is the work).
 
 ## 3. Choose the track
 
