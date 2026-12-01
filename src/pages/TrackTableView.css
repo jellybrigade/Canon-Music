@@ -21,3 +21,49 @@
 .track-table-row--selected {
   background-color: var(--tint-3);
 }
+
+/* ── Active filter chips ── */
+.track-filter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2xs);
+  margin-left: var(--space-xs);
+}
+
+.track-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2xs);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md-lg);
+  padding: var(--space-3xs) var(--space-2xs) var(--space-3xs) var(--space-xs);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.track-filter-chip-remove {
+  display: inline-flex;
+  align-items: center;
+  background: none;
+  border: none;
+  box-shadow: none;
+  padding: var(--space-3xs);
+  border-radius: var(--radius-sm);
+  color: var(--text-tertiary);
+  cursor: pointer;
+  transition: color var(--motion-fast);
+}
+
+.track-filter-chip-remove:hover {
+  color: var(--text-primary);
+}
+
+.track-filter-chip-remove:active {
+  color: var(--text-secondary);
+}
+
+.track-filter-chip-remove:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}

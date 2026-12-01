@@ -67,13 +67,7 @@ export const TrackRow = memo(function TrackRow({
       onKeyDown={(e) => e.key === "Enter" && onPlay(track)}
     >
       <span className="artist-track-num">
-        {isCurrentlyPlaying ? (
-          <Play size={11} className="artist-track-playing-indicator" />
-        ) : rank >= 0 ? (
-          rank + 1
-        ) : (
-          <span className="artist-track-heart">♥</span>
-        )}
+        {isCurrentlyPlaying ? <Play size={11} className="artist-track-playing-indicator" /> : rank + 1}
       </span>
       {artUrl ? (
         <CoverImg className="artist-track-art" src={artUrl} alt="" loading="lazy" decoding="async" />

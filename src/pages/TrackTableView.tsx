@@ -1,5 +1,5 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Heart, Play, SlidersHorizontal } from "lucide-react";
+import { Heart, Play, SlidersHorizontal, X } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCoverArtUrl } from "../clients/navidromeUrls";
 import { usePlayerStore } from "../features/playback/store/player";
@@ -30,6 +30,7 @@ import {
 import { type SortDirection, type SortValue, sortRows } from "../lib/trackSort";
 import { SortHeaderButton } from "../ui/SortIndicator";
 import { useClickOutside } from "../ui/useClickOutside";
+import { filterTracks, type TrackTableFilter } from "./trackTableFilter";
 
 const ROW_HEIGHT = 40;
 const SKELETON_ROWS = 14;
@@ -77,6 +78,8 @@ interface Props {
   onRetry: () => void;
   onSelectAlbum?: (albumId: string) => void;
   onSelectArtist?: (artistName: string) => void;
+  filter?: TrackTableFilter;
+  onClearFilter?: (part: "loved" | "artist") => void;
 }
 
 interface TrackRowProps {
@@ -172,6 +175,24 @@ const TrackRow = memo(function TrackRow({
   );
 });
 
+const NO_FILTER: TrackTableFilter = { lovedOnly: false, artist: null };
+
+function emptyFilterTitle({ lovedOnly, artist }: TrackTableFilter): string {
+  const subject = lovedOnly ? "No loved tracks" : "No tracks";
+  return artist ? `${subject} by ${artist.name}` : subject;
+}
+
+function FilterChip({ label, onRemove }: { label: string; onRemove: () => void }) {
+  return (
+    <span className="track-filter-chip">
+      {label}
+      <button className="track-filter-chip-remove" aria-label={`Remove filter ${label}`} onClick={onRemove}>
+        <X size={11} />
+      </button>
+    </span>
+  );
+}
+
 export function TrackTableView({
   serverWithCredential,
   tracks,
@@ -180,6 +201,8 @@ export function TrackTableView({
   onRetry,
   onSelectAlbum,
   onSelectArtist,
+  filter = NO_FILTER,
+  onClearFilter,
 }: Props) {
   const { server, credential } = serverWithCredential;
   const genreMappings = useGenreMappings();
@@ -223,9 +246,13 @@ export function TrackTableView({
 
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; track: AllTrackRow } | null>(null);
 
+  const filtered = useMemo(
+    () => (tracks ? filterTracks(tracks, filter, lovedTrackIds) : undefined),
+    [tracks, filter, lovedTrackIds],
+  );
   const sorted = useMemo(
-    () => (tracks ? sortRows(tracks, VALUE_OF[sortField], sortDir) : []),
-    [tracks, sortField, sortDir],
+    () => (filtered ? sortRows(filtered, VALUE_OF[sortField], sortDir) : []),
+    [filtered, sortField, sortDir],
   );
 
   function directionOf(field: SortField): SortDirection | null {
@@ -352,7 +379,11 @@ export function TrackTableView({
     overscan: 10,
   });
 
-  useScrollMemory(scrollRef, `tracks:${sortField}:${sortDir}`, sorted.length > 0);
+  useScrollMemory(
+    scrollRef,
+    `tracks:${sortField}:${sortDir}:${filter.lovedOnly ? "loved" : "all"}:${filter.artist?.name ?? ""}`,
+    sorted.length > 0,
+  );
 
   // Right-clicking a row that is part of a multi-row selection acts on the whole
   // selection; right-clicking anywhere else acts on that one row and leaves the
@@ -391,8 +422,18 @@ export function TrackTableView({
         </h1>
         {tracks && (
           <span style={{ fontSize: "0.75rem", color: "var(--text-tertiary)", marginLeft: "0.5rem" }}>
-            {tracks.length.toLocaleString()}
+            {filtered && filtered.length !== tracks.length
+              ? `${filtered.length.toLocaleString()} of ${tracks.length.toLocaleString()}`
+              : tracks.length.toLocaleString()}
           </span>
+        )}
+        {(filter.lovedOnly || filter.artist) && (
+          <div className="track-filter-chips">
+            {filter.lovedOnly && <FilterChip label="Loved" onRemove={() => onClearFilter?.("loved")} />}
+            {filter.artist && (
+              <FilterChip label={`Artist: ${filter.artist.name}`} onRemove={() => onClearFilter?.("artist")} />
+            )}
+          </div>
         )}
       </header>
 
@@ -512,6 +553,11 @@ export function TrackTableView({
             <button className="empty-state-action" onClick={onRetry}>
               Try again
             </button>
+          </div>
+        ) : sorted.length === 0 && tracks && tracks.length > 0 ? (
+          <div className="empty-state">
+            <p className="empty-state-title">{emptyFilterTitle(filter)}</p>
+            <p className="empty-state-hint">Remove a filter above to see more tracks.</p>
           </div>
         ) : sorted.length === 0 ? (
           <div className="empty-state">

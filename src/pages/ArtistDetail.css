@@ -278,8 +278,10 @@
   min-width: 0;
 }
 
-.artist-track-heart {
-  color: #e85a7a;
+.artist-favorites-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
 }
 
 /* ── Bio ── */

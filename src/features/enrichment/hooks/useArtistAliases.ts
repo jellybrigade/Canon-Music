@@ -63,8 +63,9 @@ export function useArtistCanonicalOf(aliasName: string) {
   });
 }
 
-export function useAliasesOfCanonical(canonicalName: string) {
+export function useAliasesOfCanonical(canonicalName: string, options?: { enabled?: boolean }) {
   return useQuery({
+    enabled: options?.enabled,
     queryKey: [...QK.artistAliases(), "of", canonicalName],
     queryFn: async (): Promise<string[]> => {
       const db = await getDb();
