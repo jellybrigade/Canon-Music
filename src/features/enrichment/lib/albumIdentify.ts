@@ -14,6 +14,7 @@ import { errorMessage } from "../../../lib/errorMessage";
 import {
   type LocalAlbum,
   type MatchBreakdown,
+  namesMatchAtLeast,
   pickClearWinner,
   type RankedCandidate,
   rankCandidates,
@@ -36,6 +37,8 @@ export interface AutoIdentifyResult {
 
 export const AUTO_CONFIRM_THRESHOLD = 0.9;
 const MIN_SCORE_GAP = 0.1;
+// Artist and title must each reach this alone to be auto-confirmed, whatever the score says.
+const AUTO_CONFIRM_NAME_FLOOR = 0.75;
 /** Releases of a matched group looked up for one whose track count fits; each is a MusicBrainz request. */
 const MAX_RELEASES_TRIED = 3;
 /** Under this name score no tracklist is worth its MusicBrainz requests. */
@@ -278,11 +281,13 @@ export async function autoIdentifyAlbum({
       };
     }
 
-    const winner = pickClearWinner(ranked, { minScore: AUTO_CONFIRM_THRESHOLD, minGap: MIN_SCORE_GAP });
+    const clearWinner = pickClearWinner(ranked, { minScore: AUTO_CONFIRM_THRESHOLD, minGap: MIN_SCORE_GAP });
+    const winner =
+      clearWinner && namesMatchAtLeast(clearWinner.candidate, local, AUTO_CONFIRM_NAME_FLOOR) ? clearWinner : null;
     // Once tracks were compared, a candidate whose tracks weren't has not earned a match by name alone.
     if (!winner || (resolved.size > 0 && !resolved.has(winner.candidate.id))) {
       return {
-        decision: winner || top.score < AUTO_CONFIRM_THRESHOLD ? "needs_review" : "ambiguous",
+        decision: clearWinner || top.score < AUTO_CONFIRM_THRESHOLD ? "needs_review" : "ambiguous",
         score: top.score,
         top: top.candidate,
         detail: null,

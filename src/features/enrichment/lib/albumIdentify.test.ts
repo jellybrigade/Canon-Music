@@ -264,6 +264,36 @@ describe("autoIdentifyAlbum track comparison", () => {
     expect(lookupRelease).not.toHaveBeenCalled();
   });
 
+  it("confirms no other artist's release however long the tracklist it shares", async () => {
+    const titles = Array.from({ length: 12 }, (_, i) => `Song ${i + 1}`);
+    const localTwelve = tracklist(...titles).map((t) => ({
+      title: t.title,
+      durationSeconds: t.lengthSeconds,
+      trackNumber: t.position,
+      discNumber: null,
+    }));
+    tracklists.otherArtist = tracklist(...titles);
+    vi.mocked(searchReleaseGroups).mockResolvedValue([
+      { ...group("otherArtist", 100), artistName: "Other Artist", artistMbid: "other-mbid" },
+    ]);
+    serveGroups();
+    vi.mocked(lookupRelease).mockImplementation(async (id) => ({
+      ...release(id, "otherArtist"),
+      trackCount: 12,
+      tracks: tracklists.otherArtist ?? null,
+    }));
+
+    const result = await autoIdentifyAlbum({
+      artist: "Some Artist",
+      album: "Fresh Album",
+      trackCount: 12,
+      year: 2026,
+      tracks: localTwelve,
+    });
+
+    expect(result.decision).toBe("needs_review");
+  });
+
   it("confirms no candidate whose tracks it didn't compare", async () => {
     vi.mocked(searchReleaseGroups).mockResolvedValue([
       group("wrong", 100),

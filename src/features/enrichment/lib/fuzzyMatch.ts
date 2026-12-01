@@ -203,11 +203,19 @@ function compareWithRelease(local: LocalAlbum, releaseTracks: readonly MbRelease
     : null;
 }
 
+function artistScoreOf(c: MbReleaseGroupCandidate, local: LocalAlbum): number {
+  return local.confirmedArtistMbid && c.artistMbid === local.confirmedArtistMbid
+    ? 1
+    : artistSimilarity(c.artistName, local.artist);
+}
+
+/** Whether artist and title each match on their own: a long identical tracklist can outweigh both in the score. */
+export function namesMatchAtLeast(c: MbReleaseGroupCandidate, local: LocalAlbum, floor: number): boolean {
+  return artistScoreOf(c, local) >= floor && titleSimilarity(local.title, c.title) >= floor;
+}
+
 function entriesFor(c: MbReleaseGroupCandidate, local: LocalAlbum, tracks: TrackComparison | null): Entry[] {
-  const artistScore =
-    local.confirmedArtistMbid && c.artistMbid === local.confirmedArtistMbid
-      ? 1
-      : artistSimilarity(c.artistName, local.artist);
+  const artistScore = artistScoreOf(c, local);
   const titleScore = titleSimilarity(local.title, c.title);
   const versions = missingVersions(c, local.title);
   return [
