@@ -80,7 +80,7 @@
 }
 
 .identify-hint--error {
-  color: #e05555;
+  color: var(--danger);
 }
 
 /* ── Field ── */
@@ -101,7 +101,7 @@
 }
 
 .identify-field > input:focus {
-  border-color: var(--accent, #7c6fff);
+  border-color: var(--accent);
 }
 
 .identify-field > input::placeholder {
@@ -153,7 +153,7 @@
 }
 
 .identify-status--error {
-  color: #e05555;
+  color: var(--danger);
 }
 
 /* ── Facts grid ── */
@@ -218,9 +218,33 @@
   background: var(--tint-3);
 }
 
-.identify-candidate--selected {
-  border-color: var(--accent, #7c6fff);
-  background: rgba(124, 111, 255, 0.1);
+.identify-candidate:active {
+  background: var(--tint-4);
+}
+
+.identify-candidate:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.identify-candidate--selected,
+.identify-candidate--selected:hover {
+  border-color: var(--accent);
+  background: var(--accent-subtle);
+}
+
+/* While a choice saves, the others step back so it stays the one in view. */
+.identify-candidate:disabled {
+  cursor: default;
+}
+
+.identify-candidate:disabled:not(.identify-candidate--selected) {
+  opacity: var(--opacity-50);
+}
+
+.identify-candidate:disabled:not(.identify-candidate--selected):hover,
+.identify-candidate:disabled:not(.identify-candidate--selected):active {
+  background: var(--tint-1);
 }
 
 .identify-candidate-header {
@@ -256,6 +280,11 @@
 .identify-candidate-browse:hover {
   color: var(--text-primary, #fff);
   background: var(--tint-3);
+}
+
+.identify-candidate-browse:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .identify-candidate-meta {
@@ -327,4 +356,41 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2xs) var(--space-sm);
+}
+
+.identify-candidate-item {
+  display: flex;
+  flex-direction: column;
+}
+
+.identify-candidate-reason {
+  font-size: var(--text-2xs);
+  color: var(--text-tertiary);
+}
+
+.identify-candidate-why {
+  flex-shrink: 0;
+  font-size: var(--text-2xs);
+  color: var(--text-secondary);
+  padding: 0 var(--space-2xs);
+  border-radius: var(--radius-sm);
+  text-decoration: underline;
+}
+
+.identify-candidate-why:hover {
+  color: var(--text-primary);
+  background: var(--tint-3);
+}
+
+.identify-candidate-why:active {
+  background: var(--tint-4);
+}
+
+.identify-candidate-why[aria-expanded="true"] {
+  color: var(--text-primary);
+}
+
+.identify-candidate-why:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }

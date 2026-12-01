@@ -585,3 +585,49 @@ describe("TrackTableView row controls", () => {
     expect(JSON.parse(localStorage.getItem("canon-track-table-cols")!).year).toBe(true);
   });
 });
+
+describe("TrackTableView filter", () => {
+  const nas1 = track({ id: "srv-a:n1", title: "N1", artist: "Nas" });
+  const nas2 = track({ id: "srv-a:n2", title: "N2", artist: "Nas" });
+  const other = track({ id: "srv-a:o1", title: "O1", artist: "Other" });
+  const all = [nas1, nas2, other];
+
+  it("lists only the loved tracks of the artist and says how many of the library", () => {
+    lovedTrackIds.add("srv-a:n1");
+    lovedTrackIds.add("srv-a:o1");
+    renderTable({
+      tracks: all,
+      filter: { lovedOnly: true, artist: { name: "Nas", names: ["Nas"] } },
+      onClearFilter: vi.fn(),
+    });
+    expect(rowTitles()).toEqual(["N1"]);
+    expect(screen.getByText("1 of 3")).toBeTruthy();
+  });
+
+  it("clears one part of the filter from its chip", () => {
+    const onClearFilter = vi.fn();
+    renderTable({
+      tracks: all,
+      filter: { lovedOnly: true, artist: { name: "Nas", names: ["Nas"] } },
+      onClearFilter,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Remove filter Loved" }));
+    expect(onClearFilter).toHaveBeenCalledWith("loved");
+    fireEvent.click(screen.getByRole("button", { name: "Remove filter Artist: Nas" }));
+    expect(onClearFilter).toHaveBeenCalledWith("artist");
+  });
+
+  it("names the filter when nothing matches", () => {
+    renderTable({
+      tracks: all,
+      filter: { lovedOnly: true, artist: { name: "Nas", names: ["Nas"] } },
+      onClearFilter: vi.fn(),
+    });
+    expect(screen.getByText("No loved tracks by Nas")).toBeTruthy();
+  });
+
+  it("shows no chips without a filter", () => {
+    renderTable({ tracks: all });
+    expect(screen.queryByRole("button", { name: /Remove filter/ })).toBeNull();
+  });
+});

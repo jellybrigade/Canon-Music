@@ -1068,6 +1068,19 @@ export const migrations: Migration[] = [
         ON track_tags(LOWER(REPLACE(REPLACE(TRIM(raw_value), '-', ' '), '_', ' ')), kind);
     `,
   },
+  {
+    // A file genre's place in the file's list (0 = first). The single genre read so far was the
+    // first; forgetting the watermark makes the next sync read every track's full list once.
+    version: 77,
+    sql: `
+      ALTER TABLE track_tags ADD COLUMN position INTEGER;
+      UPDATE track_tags SET position = 0
+        WHERE source = 'server'
+          AND raw_value = (SELECT t.genre FROM tracks t WHERE t.id = track_tags.track_id);
+      UPDATE servers SET last_scan_at = NULL, server_version = NULL, song_count = NULL;
+      UPDATE albums SET tracks_read_scan = NULL;
+    `,
+  },
 ];
 
 /** Each statement of a block on its own; a trigger's body holds its own `;`, so it runs to its `END`. */

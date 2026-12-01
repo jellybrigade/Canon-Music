@@ -15,7 +15,7 @@ import {
   MusicBrainzError,
   searchReleaseGroups,
 } from "../../../clients/musicbrainz";
-import { AUTO_IDENTIFY_RETRY_SECONDS, autoIdentifyAlbum, needsAutoIdentify } from "./albumIdentify";
+import { autoIdentifyAlbum, isAlbumUnidentified, pickClosestRelease } from "./albumIdentify";
 
 function releaseGroup(id: string, primaryType: string): MbReleaseGroupCandidate {
   return {
@@ -43,6 +43,7 @@ function release(id: string, releaseGroupId: string): MbReleaseDetail {
     genres: [],
     tags: [],
     trackCount: 2,
+    tracks: null,
   };
 }
 
@@ -136,32 +137,204 @@ describe("autoIdentifyAlbum", () => {
   });
 });
 
-describe("needsAutoIdentify", () => {
-  const now = 10_000_000;
-  const row = (over: Partial<Parameters<typeof needsAutoIdentify>[0] & object>) => ({
-    mb_release_group_id: null,
-    confirmed_at: null,
-    looked_up_at: now,
-    ...over,
+describe("autoIdentifyAlbum release lookups", () => {
+  it("reports a busy MusicBrainz on the matched group's release instead of confirming the group alone", async () => {
+    vi.mocked(searchReleaseGroups).mockResolvedValue([releaseGroup("album", "Album")]);
+    vi.mocked(lookupReleaseGroup).mockResolvedValue({
+      ...releaseGroup("album", "Album"),
+      genres: [],
+      tags: [],
+      releases: [{ id: "release", title: "Fresh Album", date: "2026-09-01", country: null }],
+    });
+    vi.mocked(lookupRelease).mockRejectedValue(new MusicBrainzError("release/release", 503));
+
+    const result = await autoIdentifyAlbum({ artist: "Some Artist", album: "Fresh Album", trackCount: 2, year: 2026 });
+
+    expect(result.decision).toBe("error");
   });
 
-  it("looks up an album with no identity row", () => {
-    expect(needsAutoIdentify(null, now)).toBe(true);
+  it("skips a release MusicBrainz doesn't know and takes the next", async () => {
+    vi.mocked(searchReleaseGroups).mockResolvedValue([releaseGroup("album", "Album")]);
+    vi.mocked(lookupReleaseGroup).mockResolvedValue({
+      ...releaseGroup("album", "Album"),
+      genres: [],
+      tags: [],
+      releases: [
+        { id: "gone", title: "Fresh Album", date: "2026-09-01", country: null },
+        { id: "release", title: "Fresh Album", date: null, country: null },
+      ],
+    });
+    vi.mocked(lookupRelease)
+      .mockRejectedValueOnce(new MusicBrainzError("release/gone", 404))
+      .mockResolvedValueOnce(release("release", "album"));
+
+    const result = await autoIdentifyAlbum({ artist: "Some Artist", album: "Fresh Album", trackCount: 2, year: 2026 });
+
+    expect(result.decision).toBe("auto_confirmed");
+    expect(result.release?.id).toBe("release");
   });
 
-  it("leaves a recent failed lookup alone", () => {
-    expect(needsAutoIdentify(row({ looked_up_at: now - 60 }), now)).toBe(false);
+  it("reads the artist's confirmed MBID only when it has to search", async () => {
+    vi.mocked(lookupRelease).mockResolvedValue(release("tagged", "album"));
+    vi.mocked(lookupReleaseGroup).mockResolvedValue({
+      ...releaseGroup("album", "Album"),
+      genres: [],
+      tags: [],
+      releases: [],
+    });
+    const readConfirmedArtistMbid = vi.fn(async () => null);
+
+    await autoIdentifyAlbum({
+      artist: "Some Artist",
+      album: "Fresh Album",
+      taggedReleaseMbid: "tagged",
+      readConfirmedArtistMbid,
+    });
+
+    expect(readConfirmedArtistMbid).not.toHaveBeenCalled();
+  });
+});
+
+describe("autoIdentifyAlbum track comparison", () => {
+  const localTracks = [
+    { title: "Opening", durationSeconds: 200, trackNumber: 1, discNumber: null },
+    { title: "Closing", durationSeconds: 300, trackNumber: 2, discNumber: null },
+  ];
+  const tracklist = (...titles: string[]) =>
+    titles.map((title, i) => ({ disc: 1, position: i + 1, title, lengthSeconds: i === 1 ? 300 : 200 }));
+  const tracklists: Record<string, ReturnType<typeof tracklist>> = {
+    album: tracklist("Opening", "Closing"),
+    deluxe: tracklist("Opening", "Closing", "Bonus One", "Bonus Two", "Bonus Three"),
+    reissue: tracklist("Opening", "Closing"),
+    wrong: tracklist("Nothing Alike", "Different Song"),
+    alsoWrong: tracklist("Unrelated", "Another One"),
+  };
+  const group = (id: string, mbScore: number, title = "Fresh Album") => ({
+    ...releaseGroup(id, "Album"),
+    title,
+    score: mbScore,
+  });
+  const identify = () =>
+    autoIdentifyAlbum({ artist: "Some Artist", album: "Fresh Album", trackCount: 2, year: 2026, tracks: localTracks });
+
+  function serveGroups() {
+    vi.mocked(lookupReleaseGroup).mockImplementation(async (id) => ({
+      ...releaseGroup(id, "Album"),
+      genres: [],
+      tags: [],
+      releases: [{ id: `${id}-release`, title: "Fresh Album", date: "2026-09-01", country: null }],
+    }));
+    vi.mocked(lookupRelease).mockImplementation(async (id) => {
+      const groupId = id.replace(/-release$/, "");
+      return { ...release(id, groupId), tracks: tracklists[groupId] ?? null };
+    });
+  }
+
+  it("confirms the edition whose tracks match over a same-named one MusicBrainz ranks higher", async () => {
+    vi.mocked(searchReleaseGroups).mockResolvedValue([group("deluxe", 100), group("album", 90)]);
+    serveGroups();
+
+    const result = await identify();
+
+    expect(result.decision).toBe("auto_confirmed");
+    expect(result.detail?.id).toBe("album");
+    expect(result.release?.id).toBe("album-release");
+    expect(result.score).toBe(1);
+    // The winner's group and release were already read to compare its tracks.
+    expect(lookupReleaseGroup).toHaveBeenCalledTimes(2);
+    expect(lookupRelease).toHaveBeenCalledTimes(2);
   });
 
-  it("retries a failed lookup once it is old enough", () => {
-    expect(needsAutoIdentify(row({ looked_up_at: now - AUTO_IDENTIFY_RETRY_SECONDS }), now)).toBe(true);
+  it("saves nothing when a tracklist it needs can't be read", async () => {
+    vi.mocked(searchReleaseGroups).mockResolvedValue([group("deluxe", 100), group("album", 90)]);
+    serveGroups();
+    vi.mocked(lookupRelease).mockRejectedValue(new MusicBrainzError("release/album-release", 503));
+
+    expect((await identify()).decision).toBe("error");
   });
 
-  it("never retries a matched album", () => {
-    expect(needsAutoIdentify(row({ mb_release_group_id: "rg", looked_up_at: 0 }), now)).toBe(false);
+  it("asks for no tracklist when no name matches well", async () => {
+    vi.mocked(searchReleaseGroups).mockResolvedValue([group("album", 100, "Something Else Entirely")]);
+    serveGroups();
+
+    const result = await identify();
+
+    expect(result.decision).toBe("needs_review");
+    expect(lookupReleaseGroup).not.toHaveBeenCalled();
+    expect(lookupRelease).not.toHaveBeenCalled();
   });
 
-  it("never retries an album the user confirmed as unmatched", () => {
-    expect(needsAutoIdentify(row({ confirmed_at: 1, looked_up_at: 0 }), now)).toBe(false);
+  it("confirms no other artist's release however long the tracklist it shares", async () => {
+    const titles = Array.from({ length: 12 }, (_, i) => `Song ${i + 1}`);
+    const localTwelve = tracklist(...titles).map((t) => ({
+      title: t.title,
+      durationSeconds: t.lengthSeconds,
+      trackNumber: t.position,
+      discNumber: null,
+    }));
+    tracklists.otherArtist = tracklist(...titles);
+    vi.mocked(searchReleaseGroups).mockResolvedValue([
+      { ...group("otherArtist", 100), artistName: "Other Artist", artistMbid: "other-mbid" },
+    ]);
+    serveGroups();
+    vi.mocked(lookupRelease).mockImplementation(async (id) => ({
+      ...release(id, "otherArtist"),
+      trackCount: 12,
+      tracks: tracklists.otherArtist ?? null,
+    }));
+
+    const result = await autoIdentifyAlbum({
+      artist: "Some Artist",
+      album: "Fresh Album",
+      trackCount: 12,
+      year: 2026,
+      tracks: localTwelve,
+    });
+
+    expect(result.decision).toBe("needs_review");
+  });
+
+  it("confirms no candidate whose tracks it didn't compare", async () => {
+    vi.mocked(searchReleaseGroups).mockResolvedValue([
+      group("wrong", 100),
+      group("alsoWrong", 95),
+      group("reissue", 90, "Fresh Album (Remastered)"),
+    ]);
+    serveGroups();
+
+    const result = await identify();
+
+    expect(result.decision).toBe("needs_review");
+    expect(result.top?.id).toBe("reissue");
+  });
+});
+
+describe("pickClosestRelease", () => {
+  const withTracks = (id: string, trackCount: number | null) => ({ ...release(id, "rg"), trackCount });
+
+  it("takes the first release within one track of the local count", () => {
+    const releases = [withTracks("deluxe", 20), withTracks("plain", 11), withTracks("other", 10)];
+    expect(pickClosestRelease(releases, 10)?.id).toBe("plain");
+  });
+
+  it("falls back to the closest when none fits", () => {
+    const releases = [withTracks("deluxe", 30), withTracks("expanded", 14), withTracks("live", 25)];
+    expect(pickClosestRelease(releases, 10)?.id).toBe("expanded");
+  });
+
+  it("answers null for no releases", () => {
+    expect(pickClosestRelease([], 10)).toBeNull();
+  });
+});
+
+describe("isAlbumUnidentified", () => {
+  it("is true with no row and for a failed lookup, however recent", () => {
+    expect(isAlbumUnidentified(null)).toBe(true);
+    expect(isAlbumUnidentified({ mb_release_group_id: null, confirmed_at: null })).toBe(true);
+  });
+
+  it("is false for a matched album and one the user confirmed as unmatched", () => {
+    expect(isAlbumUnidentified({ mb_release_group_id: "rg", confirmed_at: null })).toBe(false);
+    expect(isAlbumUnidentified({ mb_release_group_id: null, confirmed_at: 1 })).toBe(false);
   });
 });

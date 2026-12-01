@@ -122,6 +122,8 @@ export interface NavidromeTrack {
   artistId?: string;
   albumId: string;
   genre?: string;
+  /** OpenSubsonic: every genre the file lists, in its order; `genre` is the first. */
+  genres?: { name: string }[];
   track?: number;
   discNumber?: number;
   year?: number;

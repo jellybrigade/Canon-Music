@@ -11,7 +11,7 @@ import { type CurrentTrack, type PlayerState, plainError, type RadioMode } from 
 import { createPlayerWaveform } from "./playerWaveform";
 import { createQueueActions } from "./queueActions";
 import { buildShuffleOrder, resolveTrack } from "./queueOrder";
-import { computeReplayGainLinear } from "./replayGain";
+import { replayGainFor } from "./replayGain";
 import { withdrawGaplessHandOffIfNotNext } from "./withdrawGaplessHandOff";
 
 const PREV_RESTART_THRESHOLD_S = 3;
@@ -99,7 +99,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
         // Restore local playback at the parked position.
         if (currentTrack && streamUrl) {
           try {
-            await runtime.activeTarget.load(streamUrl, currentTrack);
+            await runtime.activeTarget.load(streamUrl, currentTrack, replayGainFor(currentTrack, get()));
             if (elapsed > 0) await runtime.activeTarget.seek(elapsed);
             if (isPlaying) startElapsedTimer();
             // load() starts audio on every target. Writing isPlaying: false without telling
@@ -122,7 +122,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
         if (currentTrack && streamUrl) {
           try {
             set({ isLoading: true, isBuffering: true });
-            await runtime.activeTarget.load(streamUrl, currentTrack);
+            await runtime.activeTarget.load(streamUrl, currentTrack, replayGainFor(currentTrack, get()));
             if (elapsed > 0) await runtime.activeTarget.seek(elapsed);
             if (isPlaying) startElapsedTimer();
             // avPlay ran inside load(), so a player that was paused has to be paused again
@@ -421,11 +421,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     setVolume: async (rawVolume: number) => {
       set({ volume: rawVolume });
       if (rawVolume > 0) runtime.preMuteVolume = rawVolume;
-      const { replayGainMode, replayGainPreAmp, replayGainFallbackGain, currentTrack, castDevice } = get();
-      runtime.currentReplayGainLinear = castDevice
-        ? 1.0
-        : computeReplayGainLinear(currentTrack?.replayGain, replayGainMode, replayGainPreAmp, replayGainFallbackGain);
-      await runtime.activeTarget.setVolume(rawVolume * Math.sqrt(runtime.currentReplayGainLinear));
+      await runtime.activeTarget.setVolume(rawVolume);
       persistVolume(rawVolume);
     },
 

@@ -91,7 +91,6 @@ export default function App() {
   useAppActivityTracking();
   useQuitHandshake();
   useRadio();
-  useBackgroundNormalizer();
 
   const loadSettings = usePlayerStore((s) => s.loadSettings);
   const currentTrack = usePlayerStore((s) => s.currentTrack);
@@ -152,6 +151,7 @@ export default function App() {
   const { data: servers, isLoading: serversLoading, error: serversError, refetch: refetchServers } = useServers();
   const server = servers?.[0];
   const { data: serverWithCred, error: credError, refetch: refetchCredential } = useServerWithCredential(server?.id);
+  useBackgroundNormalizer(serversLoading ? undefined : (server?.id ?? null));
   // Derived, not `isPending`: the query is `enabled: !!server?.id`, so a disabled query stays
   // `pending` forever and can't tell "keychain read running" from "no server to read for".
   const credPending = !!server && !serverWithCred && !credError;
@@ -251,10 +251,11 @@ export default function App() {
   const { remoteNotice, dismissRemoteNotice } = useRemoteNotice();
   const [autoCheckUpdates] = useBoolSetting("updates.auto_check", false);
   const [autoCheckIntervalMin] = useSetting("updates.auto_check_interval_min", "60");
-  const [streamMaxBitrate] = useSetting("stream.max_bitrate", "0");
+  const [streamMaxBitrate, , isStreamMaxBitrateLoaded] = useSetting("stream.max_bitrate", "0");
   useEffect(() => {
-    setStreamMaxBitrate(parseInt(streamMaxBitrate, 10));
-  }, [streamMaxBitrate]);
+    // Before the read lands the value is the default; the player's startup read set the real one.
+    if (isStreamMaxBitrateLoaded) setStreamMaxBitrate(parseInt(streamMaxBitrate, 10));
+  }, [streamMaxBitrate, isStreamMaxBitrateLoaded]);
   useEffect(() => {
     runBackgroundUpdateCheck(setPendingUpdate);
   }, []);

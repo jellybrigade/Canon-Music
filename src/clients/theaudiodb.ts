@@ -1,4 +1,4 @@
-import { normalizeForMatch } from "../features/enrichment/lib/fuzzyMatch";
+import { normalizeForMatch } from "../features/enrichment/lib/titleSimilarity";
 import { boundedNativeFetch } from "./boundedFetch";
 
 // TheAudioDB's free public key; the older key 2 was retired and answers 404 to every query.

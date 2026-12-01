@@ -10,7 +10,7 @@ export interface GenreRow {
   album_count: number;
 }
 
-// Rusqlite read path (psysonic pattern), mirroring useAlbums/useArtists/useAllTracks;
+// Rusqlite read path, mirroring useAlbums/useArtists/useAllTracks;
 // caches rows on the session store keyed by tick so repeat mounts reuse one fetch.
 
 // Only shows direct (leaf) canon-tree genres, raw: ids excluded. `enabled` lets the

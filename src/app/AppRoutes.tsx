@@ -20,6 +20,7 @@ import { useArtistBrowseSessionStore } from "../store/artistBrowseSessionStore";
 import type { AlbumRow, AlbumSort, ArtistRow } from "../types/library";
 import type { Server } from "../types/server";
 import { AlbumDetailRoute, ArtistDetailRoute, PlaylistDetailRoute } from "./DetailRoutes";
+import { TracksRoute } from "./TracksRoute";
 
 const ArtistGridLazy = lazy(() => import("../pages/ArtistGrid").then((m) => ({ default: m.ArtistGrid })));
 const PlaylistList = lazy(() =>
@@ -35,7 +36,6 @@ const UnidentifiedView = lazy(() =>
 const HomeView = lazy(() => import("../pages/HomeView").then((m) => ({ default: m.HomeView })));
 const GenreView = lazy(() => import("../pages/GenreView").then((m) => ({ default: m.GenreView })));
 const YearsView = lazy(() => import("../pages/YearsView").then((m) => ({ default: m.YearsView })));
-const TrackTableView = lazy(() => import("../pages/TrackTableView").then((m) => ({ default: m.TrackTableView })));
 const NowPlayingView = lazy(() =>
   import("../features/playback/components/NowPlayingView").then((m) => ({ default: m.NowPlayingView })),
 );
@@ -455,7 +455,7 @@ export function AppRoutes(props: AppViewProps) {
         element={
           <Suspense fallback={null}>
             {serverWithCred ? (
-              <TrackTableView
+              <TracksRoute
                 serverWithCredential={serverWithCred}
                 tracks={allTracks}
                 isLoading={allTracksLoading}

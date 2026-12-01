@@ -1,26 +1,45 @@
+use super::buffered::{BufferedSource, OnFailedSeek};
+use super::gain::{with_replay_gain, SharedGain};
+use super::output::follow_track_rate;
+use super::playing::{AudioFormat, DownloadTicket, NextTrack, PlayingDownload, PlayingFormat};
 use super::visualizer::Tapped;
-use super::{http_client, http_client_long, open_decoder, AudioReader, AudioState};
-use crate::stream_classify::{classify_stream_response, StreamVerdict, STREAM_HEAD_BYTES};
-use crate::streaming::{AnyWriter, FileBackedStreamingBuffer, StreamingBuffer};
+use super::{http_client, open_decoder, AudioReader, AudioState, PosTracker};
+use crate::stream_classify::{
+    classify_stream_response, StreamFailure, StreamVerdict, STREAM_HEAD_BYTES,
+};
+use crate::streaming::{
+    range_answer, run_download, DownloadEnd, RangeBody, RangeTransport, RangedStream, RangedWriter,
+    RetryPolicy,
+};
 use rodio::source::EmptyCallback;
 use rodio::{Player, Source};
 use std::io::{Cursor, Read};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
+
+const READY_POLL: Duration = Duration::from_millis(10);
+// Tracks larger than this, or of unknown length, download to a spill file instead of RAM.
+const SPILL_THRESHOLD: u64 = 64 * 1024 * 1024;
+// A dropped download resumes where it broke; this many failures in a row (about 7 s) end it.
+const STREAM_RETRY: RetryPolicy = RetryPolicy {
+    attempts: 4,
+    backoff: Duration::from_millis(500),
+};
+
+type IsCurrent = Arc<dyn Fn() -> bool + Send + Sync>;
 
 #[tauri::command]
 pub async fn audio_play(
     app: tauri::AppHandle,
     state: tauri::State<'_, AudioState>,
     url: String,
+    replay_gain: f32,
 ) -> Result<(), String> {
-    let mixer = state
-        .mixer
-        .as_ref()
-        .ok_or("No audio output device available")?
-        .clone();
+    // No output yet is not final: the play thread opens one, or reports the output lost.
+    let output_arc = Arc::clone(&state.output);
 
     // Bump play_id BEFORE stopping old sink so the watcher thread sees the new id
     // before the poll loop exits, preventing a spurious track-ended event.
@@ -34,6 +53,7 @@ pub async fn audio_play(
             old.stop();
         }
     }
+    state.rebuffering.store(false, Ordering::Release);
 
     {
         let mut pos = state.pos.lock().unwrap_or_else(|e| e.into_inner());
@@ -45,11 +65,19 @@ pub async fn audio_play(
     let sink_arc = Arc::clone(&state.sink);
     let pos_arc = Arc::clone(&state.pos);
     let volume_arc = Arc::clone(&state.volume);
+    // Set before the decode starts, so a setting changed while this track loads applies to it.
+    state.replay_gain.set(replay_gain);
+    let replay_gain_arc = Arc::clone(&state.replay_gain);
     let speed_arc = Arc::clone(&state.speed);
     let gapless_queued_arc = Arc::clone(&state.gapless_queued);
     let gapless_started_arc = Arc::clone(&state.gapless_started);
     let output_lost_arc = Arc::clone(&state.output_lost);
     let visualizer_arc = Arc::clone(&state.visualizer);
+    let rebuffering_arc = Arc::clone(&state.rebuffering);
+    let pause_pending_arc = Arc::clone(&state.pause_pending);
+    let downloads_arc = Arc::clone(&state.downloads);
+    let next_track_arc = Arc::clone(&state.next_track);
+    state.downloads.clear();
 
     // Reset gapless state — any pending enqueue is now stale.
     state.gapless_queued.store(false, Ordering::Relaxed);
@@ -57,8 +85,9 @@ pub async fn audio_play(
         .gapless_handoff
         .lock()
         .unwrap_or_else(|e| e.into_inner()) = None;
+    *state.next_track.lock().unwrap_or_else(|e| e.into_inner()) = None;
 
-    let cached_bytes = {
+    let cached = {
         let mut cache = state
             .prefetch_cache
             .lock()
@@ -69,197 +98,49 @@ pub async fn audio_play(
     };
 
     // Decode on a blocking thread so audio_play returns immediately. Pre-fetched bytes use
-    // an in-memory Cursor; otherwise a StreamingBuffer lets decoding start on the first ~64KB,
-    // and tracks >64 MiB spill to stream-spill/ instead of accumulating in RAM.
+    // an in-memory Cursor; otherwise the decoder reads the download as it arrives.
     std::thread::spawn(move || {
-        let spill_dir = app
-            .path()
-            .app_data_dir()
-            .ok()
-            .map(|d| d.join("stream-spill"));
+        let is_current: IsCurrent = {
+            let play_id = Arc::clone(&play_id_arc);
+            Arc::new(move || play_id.load(Ordering::Relaxed) == this_id)
+        };
 
-        let (reader, byte_len, codec): (Box<dyn AudioReader>, Option<u64>, String) = if let Some(
-            bytes,
-        ) =
-            cached_bytes
-        {
-            let byte_len = bytes.len() as u64;
-            (Box::new(Cursor::new(bytes)), Some(byte_len), String::new())
+        let (reader, byte_len, codec, download) = if let Some(prefetched) = cached {
+            let (reader, byte_len, codec) = prefetched.into_parts();
+            (reader, Some(byte_len), codec, None)
         } else {
-            let response = match http_client().get(&url).send() {
-                Ok(r) => r,
-                Err(e) => {
-                    eprintln!("audio_play fetch error: {e}");
-                    app.emit(
-                        "audio-error",
-                        serde_json::json!({
-                            "url": url,
-                            "message": "Could not reach the server",
-                            "detail": e.to_string(),
-                            "retryable": true,
-                        }),
-                    )
-                    .ok();
-                    return;
-                }
+            let on_truncated = {
+                let app = app.clone();
+                let url = url.clone();
+                move || emit_stream_failure(&app, &url, &connection_dropped(None))
             };
-            let status = response.status().as_u16();
-            let ct = response
-                .headers()
-                .get("content-type")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("")
-                .to_string();
-            let content_length = response.content_length();
-
-            // reqwest treats 404/500 as success, and Subsonic errors ride a 200 with a JSON
-            // body, so status/content-type alone can't keep an error page out of the decoder
-            // (it surfaced as a bogus "unrecognised format"); read the head and classify it.
-            let mut response = response;
-            let mut head: Vec<u8> = Vec::new();
-            {
-                let mut chunk = vec![0u8; 8192];
-                while head.len() < STREAM_HEAD_BYTES {
-                    if play_id_arc.load(Ordering::Relaxed) != this_id {
-                        return;
-                    }
-                    match response.read(&mut chunk) {
-                        Ok(0) => break,
-                        Ok(n) => head.extend_from_slice(&chunk[..n]),
-                        Err(e) => {
-                            eprintln!("audio_play stream read error: {e}");
-                            app.emit(
-                                "audio-error",
-                                serde_json::json!({
-                                    "url": url,
-                                    "message": "The connection dropped while the track was downloading",
-                                    "detail": e.to_string(),
-                                    "retryable": true,
-                                }),
-                            )
-                            .ok();
-                            return;
-                        }
-                    }
+            let ticket = downloads_arc.start();
+            match open_stream(
+                &url,
+                spill_dir(&app).as_deref(),
+                Arc::clone(&is_current),
+                on_truncated,
+                on_download_end(&app, &downloads_arc, &ticket),
+            ) {
+                // Content-Length is the server's claim about the body, not a measurement; a
+                // wrong length would skew the decoder's duration and seek estimates.
+                Ok(stream) => (stream.reader, None, stream.codec, Some(ticket)),
+                Err(OpenError::Superseded) => return,
+                Err(OpenError::Failed(failure)) => {
+                    eprintln!("audio_play stream failed: {}", failure.message);
+                    emit_stream_failure(&app, &url, &failure);
+                    return;
                 }
             }
-
-            let codec = match classify_stream_response(status, &ct, &head) {
-                StreamVerdict::Audio { codec } => codec,
-                StreamVerdict::Failure(failure) => {
-                    eprintln!("audio_play rejected stream: {}", failure.message);
-                    app.emit(
-                        "audio-error",
-                        serde_json::json!({
-                            "url": url,
-                            "message": failure.message,
-                            "detail": failure.detail,
-                            "retryable": failure.retryable,
-                            // Code 70 means the server no longer knows this id, which the
-                            // frontend answers by re-resolving the album rather than retrying.
-                            "subsonicCode": failure.subsonic_code,
-                        }),
-                    )
-                    .ok();
-                    return;
-                }
-            };
-
-            const SPILL_THRESHOLD: u64 = 64 * 1024 * 1024;
-            // Unknown Content-Length (chunked transfer) defaults to spill so large
-            // streams don't accumulate unbounded in RAM.
-            let use_spill = content_length.is_none_or(|cl| cl > SPILL_THRESHOLD);
-
-            let (reader_box, writer): (Box<dyn AudioReader>, AnyWriter) = if use_spill {
-                if let Some(ref dir) = spill_dir {
-                    match FileBackedStreamingBuffer::new(dir, this_id, content_length) {
-                        Ok((buf, w)) => (Box::new(buf), AnyWriter::File(w)),
-                        Err(e) => {
-                            eprintln!("stream-spill init failed ({e}); using RAM buffer");
-                            let (buf, w) = StreamingBuffer::new(content_length);
-                            (Box::new(buf), AnyWriter::Ram(w))
-                        }
-                    }
-                } else {
-                    let (buf, w) = StreamingBuffer::new(content_length);
-                    (Box::new(buf), AnyWriter::Ram(w))
-                }
-            } else {
-                let (buf, w) = StreamingBuffer::new(content_length);
-                (Box::new(buf), AnyWriter::Ram(w))
-            };
-
-            // Stream HTTP chunks into the buffer on a dedicated thread. The head read above
-            // is already off the socket, so it is handed to the writer first or the decoder
-            // starts mid-file.
-            let play_id_dl = Arc::clone(&play_id_arc);
-            let app_dl = app.clone();
-            let url_dl = url.clone();
-            std::thread::spawn(move || {
-                let mut chunk = vec![0u8; 65536];
-                let mut writer = writer;
-                let mut received: u64 = head.len() as u64;
-                if !head.is_empty() && !writer.write_chunk(&head) {
-                    writer.finish();
-                    return;
-                }
-                // A read error or a body short of Content-Length is a truncated track; ending the
-                // writer normally would hand the decoder a clean EOF and it would auto-advance
-                // past a dead server silently, with no error anywhere.
-                let mut truncated = false;
-                loop {
-                    if play_id_dl.load(Ordering::Relaxed) != this_id {
-                        break;
-                    }
-                    match response.read(&mut chunk) {
-                        Ok(0) => {
-                            truncated = content_length.is_some_and(|len| received < len);
-                            break;
-                        }
-                        Ok(n) => {
-                            received += n as u64;
-                            if !writer.write_chunk(&chunk[..n]) {
-                                break;
-                            }
-                        }
-                        Err(e) => {
-                            eprintln!("audio_play stream read error: {e}");
-                            truncated = true;
-                            break;
-                        }
-                    }
-                }
-                // Cancellation is not a failure: a skip or a stop bumps play_id and exits the
-                // loop the same way, and must not raise an error at the user.
-                if truncated && play_id_dl.load(Ordering::Relaxed) == this_id {
-                    writer.fail();
-                    app_dl
-                        .emit(
-                            "audio-error",
-                            serde_json::json!({
-                                "url": url_dl,
-                                "message": "The connection dropped while the track was downloading",
-                                "retryable": true,
-                            }),
-                        )
-                        .ok();
-                } else {
-                    writer.finish();
-                }
-            });
-
-            // Content-Length is the server's claim about the body, not a measurement; a wrong
-            // length would skew the decoder's duration and seek estimates, so it gets none.
-            (reader_box, None, codec)
         };
 
         // Check before blocking on format probing; common fast-path for rapid skips.
-        if play_id_arc.load(Ordering::Relaxed) != this_id {
+        if !is_current() {
             return;
         }
 
         // Building the decoder blocks (via Condvar) until enough bytes arrive for format probing.
-        let source = match open_decoder(reader, byte_len) {
+        let decoder = match open_decoder(reader, byte_len) {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("audio_play decode error: {e}");
@@ -275,26 +156,75 @@ pub async fn audio_play(
         };
 
         // A newer play arrived during format probing — discard.
-        if play_id_arc.load(Ordering::Relaxed) != this_id {
+        if !is_current() {
             return;
         }
 
-        let channels = source.channels();
-        let sample_rate = source.sample_rate();
-
-        // A player on a dead stream never drains, so without this the frontend sits in a
-        // silent "playing" with no track-ended and no error.
-        if output_lost_arc.load(Ordering::Acquire) {
-            emit_output_lost(&app, &url);
-            return;
+        let channels = decoder.channels();
+        let sample_rate = decoder.sample_rate();
+        let source = match BufferedSource::spawn(
+            decoder,
+            Arc::clone(&rebuffering_arc),
+            follow_failed_seek(Arc::clone(&pos_arc)),
+        ) {
+            Ok(source) => source,
+            Err(e) => {
+                eprintln!("audio_play decoder thread failed: {e}");
+                emit_stream_failure(
+                    &app,
+                    &url,
+                    &StreamFailure {
+                        message: "Canon could not start decoding this track".into(),
+                        detail: Some(e.to_string()),
+                        retryable: true,
+                        subsonic_code: None,
+                    },
+                );
+                return;
+            }
+        };
+        while !source.is_ready() {
+            if !is_current() {
+                return;
+            }
+            std::thread::sleep(READY_POLL);
         }
-        let sink = Arc::new(Player::connect_new(&mixer));
+
+        let (sink, output_rate) = {
+            // Reopening and connecting under one lock: an outdated play can't reopen the output
+            // under the player of the track that replaced it.
+            let mut output = output_arc.lock().unwrap_or_else(|e| e.into_inner());
+            if !is_current() {
+                return;
+            }
+            let opened = follow_track_rate(
+                &mut output,
+                &output_lost_arc,
+                sample_rate.get(),
+                &visualizer_arc,
+            );
+            // A player on a dead stream never drains, so without this the frontend sits in a
+            // silent "playing" with no track-ended and no error.
+            match output.as_ref() {
+                Some(output) if opened && !output_lost_arc.load(Ordering::Acquire) => (
+                    Arc::new(Player::connect_new(output.mixer())),
+                    output.shape().rate(),
+                ),
+                _ => {
+                    emit_output_lost(&app, &url);
+                    return;
+                }
+            }
+        };
         let current_volume = *volume_arc.lock().unwrap_or_else(|e| e.into_inner());
         let current_speed = *speed_arc.lock().unwrap_or_else(|e| e.into_inner());
         sink.set_volume(current_volume);
         sink.set_speed(current_speed);
 
-        sink.append(Tapped::new(source, visualizer_arc));
+        sink.append(Tapped::new(
+            with_replay_gain(source, replay_gain, replay_gain_arc),
+            visualizer_arc,
+        ));
 
         {
             let mut pos = pos_arc.lock().unwrap_or_else(|e| e.into_inner());
@@ -303,15 +233,22 @@ pub async fn audio_play(
             pos.play_start = Some(Instant::now());
         }
 
-        app.emit(
-            "audio-format",
-            serde_json::json!({
-                "sample_rate": sample_rate,
-                "channels": channels,
-                "codec": codec
-            }),
-        )
-        .ok();
+        let format = AudioFormat {
+            sample_rate: sample_rate.get(),
+            channels: channels.get(),
+            codec,
+            output_rate,
+        };
+        downloads_arc.now_playing(download.as_deref(), |downloading| {
+            app.emit(
+                "audio-format",
+                PlayingFormat {
+                    format: Some(format),
+                    downloading,
+                },
+            )
+            .ok();
+        });
 
         // Poll-based watcher: checks every 100ms so it can't hang if sink never empties.
         let play_id_watcher = Arc::clone(&play_id_arc);
@@ -321,6 +258,8 @@ pub async fn audio_play(
         let pos_watcher = Arc::clone(&pos_arc);
         let app_watcher = app.clone();
         std::thread::spawn(move || {
+            let mut reported_rebuffering = false;
+            let mut held = false;
             loop {
                 std::thread::sleep(Duration::from_millis(100));
                 if play_id_watcher.load(Ordering::Relaxed) != this_id {
@@ -337,7 +276,35 @@ pub async fn audio_play(
                         pos.offset = 0.0;
                         pos.play_start = Some(Instant::now());
                     }
-                    app_watcher.emit("track-advanced", ()).ok();
+                    let next = next_track_arc
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .take();
+                    report_hand_off(next, &downloads_arc, |payload| {
+                        app_watcher.emit("track-advanced", payload).ok();
+                    });
+                }
+                let rebuffering = rebuffering_arc.load(Ordering::Acquire);
+                {
+                    let may_run =
+                        !sink_watcher.is_paused() && !pause_pending_arc.load(Ordering::Relaxed);
+                    let mut pos = pos_watcher.lock().unwrap_or_else(|e| e.into_inner());
+                    hold_position_while_rebuffering(
+                        &mut pos,
+                        &mut held,
+                        rebuffering,
+                        may_run,
+                        Instant::now(),
+                    );
+                }
+                if rebuffering != reported_rebuffering {
+                    reported_rebuffering = rebuffering;
+                    app_watcher
+                        .emit(
+                            "audio-buffering",
+                            serde_json::json!({ "buffering": rebuffering }),
+                        )
+                        .ok();
                 }
                 if sink_watcher.empty() {
                     break;
@@ -354,6 +321,248 @@ pub async fn audio_play(
     Ok(())
 }
 
+/// Stops the reported position while the output plays rebuffering silence, and restarts it
+/// once sound resumes, unless the user paused in between.
+fn hold_position_while_rebuffering(
+    pos: &mut PosTracker,
+    held: &mut bool,
+    rebuffering: bool,
+    may_run: bool,
+    now: Instant,
+) {
+    if rebuffering {
+        if let Some(started) = pos.play_start.take() {
+            pos.offset += now.duration_since(started).as_secs_f64() * f64::from(pos.speed);
+            *held = true;
+        }
+    } else if *held {
+        *held = false;
+        if may_run && pos.play_start.is_none() {
+            pos.play_start = Some(now);
+        }
+    }
+}
+
+/// A seek the decoder could not make leaves the audio where it was, so the position follows it.
+/// `audio_seek` writes its target before seeking, so this lands after it, never under it.
+fn follow_failed_seek(pos: Arc<Mutex<PosTracker>>) -> OnFailedSeek {
+    Box::new(move |resume_at, is_latest| {
+        let mut pos = pos.lock().unwrap_or_else(|e| e.into_inner());
+        if is_latest() {
+            pos.offset = resume_at.as_secs_f64();
+            if pos.play_start.is_some() {
+                pos.play_start = Some(Instant::now());
+            }
+        }
+    })
+}
+
+fn spill_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
+    app.path()
+        .app_data_dir()
+        .ok()
+        .map(|d| d.join("stream-spill"))
+}
+
+fn connection_dropped(detail: Option<String>) -> StreamFailure {
+    StreamFailure {
+        message: "The connection dropped while the track was downloading".into(),
+        detail,
+        retryable: true,
+        subsonic_code: None,
+    }
+}
+
+fn emit_stream_failure(app: &tauri::AppHandle, url: &str, failure: &StreamFailure) {
+    app.emit(
+        "audio-error",
+        serde_json::json!({
+            "url": url,
+            "message": failure.message,
+            "detail": failure.detail,
+            "retryable": failure.retryable,
+            // Code 70 means the server no longer knows this id, which the frontend answers by
+            // re-resolving the album rather than retrying.
+            "subsonicCode": failure.subsonic_code,
+        }),
+    )
+    .ok();
+}
+
+/// Tells the frontend when the audible track's download ends, however it ends.
+fn on_download_end(
+    app: &tauri::AppHandle,
+    downloads: &Arc<PlayingDownload>,
+    ticket: &Arc<DownloadTicket>,
+) -> impl FnOnce() + Send + 'static {
+    let app = app.clone();
+    let downloads = Arc::clone(downloads);
+    let ticket = Arc::clone(ticket);
+    move || {
+        downloads.finished(&ticket, || {
+            app.emit("audio-downloaded", ()).ok();
+        })
+    }
+}
+
+/// The `track-advanced` payload: the queued track is audible now, with its own format.
+fn report_hand_off(
+    next: Option<NextTrack>,
+    downloads: &PlayingDownload,
+    emit: impl FnOnce(PlayingFormat),
+) {
+    let (format, download) = match next {
+        Some(next) => (Some(next.format), next.download),
+        None => (None, None),
+    };
+    downloads.now_playing(download.as_deref(), |downloading| {
+        emit(PlayingFormat {
+            format,
+            downloading,
+        })
+    });
+}
+
+struct OpenedStream {
+    reader: Box<dyn AudioReader>,
+    codec: String,
+}
+
+enum OpenError {
+    Superseded,
+    Failed(StreamFailure),
+}
+
+/// Opens `url` once the answer is audio and downloads the rest on its own thread, resuming after drops.
+/// `on_truncated` runs on a permanent failure while current; `on_end` after it on every end.
+fn open_stream(
+    url: &str,
+    spill_dir: Option<&Path>,
+    is_current: IsCurrent,
+    on_truncated: impl FnOnce() + Send + 'static,
+    on_end: impl FnOnce() + Send + 'static,
+) -> Result<OpenedStream, OpenError> {
+    let mut response = http_client().get(url).send().map_err(|e| {
+        OpenError::Failed(StreamFailure {
+            message: "Could not reach the server".into(),
+            // The URL carries the login.
+            detail: Some(e.without_url().to_string()),
+            retryable: true,
+            subsonic_code: None,
+        })
+    })?;
+    let status = response.status().as_u16();
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let content_length = response.content_length();
+
+    // reqwest treats 404/500 as success, and Subsonic errors ride a 200 with a JSON body, so
+    // status/content-type alone can't keep an error page out of the decoder (it surfaced as a
+    // bogus "unrecognised format"); read the head and classify it.
+    let mut head: Vec<u8> = Vec::new();
+    let mut chunk = vec![0u8; 8192];
+    while head.len() < STREAM_HEAD_BYTES {
+        if !is_current() {
+            return Err(OpenError::Superseded);
+        }
+        match response.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => head.extend_from_slice(&chunk[..n]),
+            Err(e) => return Err(OpenError::Failed(connection_dropped(Some(e.to_string())))),
+        }
+    }
+    let codec = match classify_stream_response(status, &content_type, &head) {
+        StreamVerdict::Audio { codec } => codec,
+        StreamVerdict::Failure(failure) => return Err(OpenError::Failed(failure)),
+    };
+
+    let (reader, writer) = stream_buffer(spill_dir, content_length);
+    let first = RangeBody {
+        start: 0,
+        total: content_length,
+        honours_ranges: true,
+        // The head is already off the socket; without it first, the decoder starts mid-file.
+        body: Box::new(Cursor::new(head).chain(response)),
+    };
+    let mut transport = HttpRanges {
+        client: http_client(),
+        url: url.to_string(),
+    };
+    std::thread::spawn(move || {
+        let end = run_download(
+            first,
+            writer,
+            &mut transport,
+            is_current.as_ref(),
+            STREAM_RETRY,
+        );
+        // Stopping is not a failure: a skip ends the download the same way.
+        if end == DownloadEnd::Failed && is_current() {
+            on_truncated();
+        }
+        on_end();
+    });
+    Ok(OpenedStream {
+        reader: Box::new(reader),
+        codec,
+    })
+}
+
+fn stream_buffer(
+    spill_dir: Option<&Path>,
+    content_length: Option<u64>,
+) -> (RangedStream, RangedWriter) {
+    // Unknown Content-Length (chunked transfer) spills so large streams don't fill RAM.
+    let use_spill = content_length.is_none_or(|cl| cl > SPILL_THRESHOLD);
+    if let Some(dir) = spill_dir.filter(|_| use_spill) {
+        match RangedStream::spilled(dir, content_length) {
+            Ok(pair) => return pair,
+            Err(e) => eprintln!("stream-spill init failed ({e}); using RAM buffer"),
+        }
+    }
+    RangedStream::in_ram(content_length)
+}
+
+/// Requests the track from a byte offset on, for a resume or a seek past the download.
+struct HttpRanges {
+    client: reqwest::blocking::Client,
+    url: String,
+}
+
+impl RangeTransport for HttpRanges {
+    fn open_from(&mut self, offset: u64, known_total: Option<u64>) -> Result<RangeBody, String> {
+        let response = self
+            .client
+            .get(&self.url)
+            .header(reqwest::header::RANGE, format!("bytes={offset}-"))
+            .send()
+            // The URL carries the login.
+            .map_err(|e| e.without_url().to_string())?;
+        let content_range = response
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let (start, total, honours_ranges) = range_answer(
+            response.status().as_u16(),
+            content_range.as_deref(),
+            response.content_length(),
+            offset,
+            known_total,
+        )?;
+        Ok(RangeBody {
+            start,
+            total,
+            honours_ranges,
+            body: Box::new(response),
+        })
+    }
+}
+
 /// Called by JS at ~80% of the current track; appends the next source to the active
 /// sink so rodio transitions without silence.
 #[tauri::command]
@@ -361,6 +570,7 @@ pub async fn audio_enqueue_next(
     app: tauri::AppHandle,
     state: tauri::State<'_, AudioState>,
     url: String,
+    replay_gain: f32,
 ) -> Result<(), String> {
     // Atomically claim the gapless slot — guards against two concurrent calls both
     // seeing false and both appending a source (TOCTOU).
@@ -379,6 +589,13 @@ pub async fn audio_enqueue_next(
     let snap_id = play_id_arc.load(Ordering::Relaxed);
     let cache_arc = Arc::clone(&state.prefetch_cache);
     let visualizer_arc = Arc::clone(&state.visualizer);
+    let replay_gain_arc = Arc::clone(&state.replay_gain);
+    let rebuffering_arc = Arc::clone(&state.rebuffering);
+    let pos_arc = Arc::clone(&state.pos);
+    let output_arc = Arc::clone(&state.output);
+    let output_lost_arc = Arc::clone(&state.output_lost);
+    let downloads_arc = Arc::clone(&state.downloads);
+    let next_track_arc = Arc::clone(&state.next_track);
     let handoff = Arc::new(AtomicU8::new(HANDOFF_PENDING));
     *state
         .gapless_handoff
@@ -398,7 +615,14 @@ pub async fn audio_enqueue_next(
                 app.emit("gapless-cancelled", ()).ok();
             }
         };
-        let is_withdrawn = || handoff.load(Ordering::Acquire) == HANDOFF_WITHDRAWN;
+        let is_current: IsCurrent = {
+            let play_id = Arc::clone(&play_id_arc);
+            let handoff = Arc::clone(&handoff);
+            Arc::new(move || {
+                play_id.load(Ordering::Relaxed) == snap_id
+                    && handoff.load(Ordering::Acquire) != HANDOFF_WITHDRAWN
+            })
+        };
 
         let cached = {
             cache_arc
@@ -406,54 +630,54 @@ pub async fn audio_enqueue_next(
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&url)
         };
-        let bytes = if let Some(b) = cached {
-            b
+        let (reader, byte_len, codec, download) = if let Some(prefetched) = cached {
+            let (reader, byte_len, codec) = prefetched.into_parts();
+            (reader, Some(byte_len), codec, None)
         } else {
-            let response = match http_client_long().get(&url).send() {
-                Ok(r) => r,
-                Err(e) => {
-                    eprintln!("audio_enqueue_next fetch error: {e}");
+            let on_truncated = {
+                let handoff = Arc::clone(&handoff);
+                let gapless_queued = Arc::clone(&gapless_queued);
+                let app = app.clone();
+                let url = url.clone();
+                move || match broken_gapless_download(&handoff, &gapless_queued) {
+                    BrokenGapless::TakenBack => {
+                        app.emit("gapless-cancelled", ()).ok();
+                    }
+                    BrokenGapless::Playing => {
+                        emit_stream_failure(&app, &url, &connection_dropped(None));
+                    }
+                    BrokenGapless::Withdrawn => {}
+                }
+            };
+            let ticket = downloads_arc.start();
+            match open_stream(
+                &url,
+                spill_dir(&app).as_deref(),
+                Arc::clone(&is_current),
+                on_truncated,
+                on_download_end(&app, &downloads_arc, &ticket),
+            ) {
+                Ok(stream) => (stream.reader, None, stream.codec, Some(ticket)),
+                Err(OpenError::Superseded) => {
                     cancel(&gapless_queued, &app);
                     return;
                 }
-            };
-            if is_withdrawn() {
-                return;
-            }
-            let status = response.status().as_u16();
-            let ct = response
-                .headers()
-                .get("content-type")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("")
-                .to_string();
-            let fetched = match response.bytes() {
-                Ok(b) => b.to_vec(),
-                Err(e) => {
-                    eprintln!("audio_enqueue_next fetch error: {e}");
+                // Silent here on purpose: the gapless path is speculative, and the same track
+                // is about to go through audio_play, which reports the cause properly.
+                Err(OpenError::Failed(failure)) => {
+                    eprintln!("audio_enqueue_next stream failed: {}", failure.message);
                     cancel(&gapless_queued, &app);
                     return;
                 }
-            };
-            // Silent here on purpose: the gapless path is speculative, and the same track is
-            // about to go through audio_play, which reports the cause properly.
-            let head = &fetched[..fetched.len().min(STREAM_HEAD_BYTES)];
-            if let StreamVerdict::Failure(failure) = classify_stream_response(status, &ct, head) {
-                eprintln!("audio_enqueue_next rejected stream: {}", failure.message);
-                cancel(&gapless_queued, &app);
-                return;
             }
-            fetched
         };
 
-        // Abort if a newer explicit play started while we were downloading.
-        if play_id_arc.load(Ordering::Relaxed) != snap_id || is_withdrawn() {
+        if !is_current() {
             cancel(&gapless_queued, &app);
             return;
         }
 
-        let byte_len = bytes.len() as u64;
-        let source = match open_decoder(Cursor::new(bytes), Some(byte_len)) {
+        let decoder = match open_decoder(reader, byte_len) {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("audio_enqueue_next decode error: {e}");
@@ -461,10 +685,45 @@ pub async fn audio_enqueue_next(
                 return;
             }
         };
+        // A track at another rate needs the output reopened, which only a fresh play does; a
+        // dead output never reaches the queued source, so that hand-off is given back too.
+        let output_rate = output_arc
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .filter(|output| output.shape().takes(decoder.sample_rate().get()))
+            .map(|output| output.shape().rate());
+        let Some(output_rate) = output_rate.filter(|_| !output_lost_arc.load(Ordering::Acquire))
+        else {
+            cancel(&gapless_queued, &app);
+            return;
+        };
+        let format = AudioFormat {
+            sample_rate: decoder.sample_rate().get(),
+            channels: decoder.channels().get(),
+            codec,
+            output_rate,
+        };
+        let source =
+            match BufferedSource::spawn(decoder, rebuffering_arc, follow_failed_seek(pos_arc)) {
+                Ok(source) => source,
+                Err(e) => {
+                    eprintln!("audio_enqueue_next decoder thread failed: {e}");
+                    cancel(&gapless_queued, &app);
+                    return;
+                }
+            };
+        while !source.is_ready() {
+            if !is_current() {
+                cancel(&gapless_queued, &app);
+                return;
+            }
+            std::thread::sleep(READY_POLL);
+        }
 
         // Final play_id check before appending — guards against the decode
         // completing just as the user skips to a different track.
-        if play_id_arc.load(Ordering::Relaxed) != snap_id || is_withdrawn() {
+        if !is_current() {
             cancel(&gapless_queued, &app);
             return;
         }
@@ -478,12 +737,17 @@ pub async fn audio_enqueue_next(
                 cancel(&gapless_queued, &app);
                 return;
             }
+            let source = with_replay_gain(source, replay_gain, Arc::clone(&replay_gain_arc));
             append_gapless(
                 &sink,
                 Tapped::new(source, visualizer_arc),
-                gapless_started,
-                snap_id,
-                handoff,
+                HandOff {
+                    started: gapless_started,
+                    play_id: snap_id,
+                    state: handoff,
+                    replay_gain: (replay_gain, replay_gain_arc),
+                    next: (NextTrack { format, download }, next_track_arc),
+                },
             );
             // Flag stays true — set in compare_exchange above; watcher clears it on transition.
         } else {
@@ -526,18 +790,31 @@ const HANDOFF_PENDING: u8 = 0;
 const HANDOFF_STARTED: u8 = 1;
 const HANDOFF_WITHDRAWN: u8 = 2;
 
+struct HandOff {
+    started: Arc<AtomicU64>,
+    play_id: u64,
+    state: Arc<AtomicU8>,
+    // The queued track's gain, written to the shared gain where it starts.
+    replay_gain: (f32, Arc<SharedGain>),
+    // What the watcher reports about the queued track once playback reaches it.
+    next: (NextTrack, Arc<Mutex<Option<NextTrack>>>),
+}
+
 /// Appends `source` behind a zero-length marker that records `play_id` in `started` at the
 /// sample where playback reaches it, so the watcher cannot miss a hand-off between polls.
 /// rodio can't remove an appended source, so a withdrawn `handoff` makes it end at its first sample.
-fn append_gapless<S>(
-    sink: &Player,
-    source: S,
-    started: Arc<AtomicU64>,
-    play_id: u64,
-    handoff: Arc<AtomicU8>,
-) where
+fn append_gapless<S>(sink: &Player, source: S, hand_off: HandOff)
+where
     S: Source + Send + 'static,
 {
+    let HandOff {
+        started,
+        play_id,
+        state: handoff,
+        replay_gain: (gain, shared_gain),
+        next: (next, next_slot),
+    } = hand_off;
+    *next_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(next);
     let marker_handoff = Arc::clone(&handoff);
     sink.append(EmptyCallback::new(Box::new(move || {
         let reached = marker_handoff
@@ -549,6 +826,7 @@ fn append_gapless<S>(
             )
             .is_ok();
         if reached {
+            shared_gain.set(gain);
             started.store(play_id, Ordering::Release);
         }
     })));
@@ -585,10 +863,53 @@ fn release_gapless_slot(handoff: &AtomicU8, queued: &AtomicBool) -> bool {
     true
 }
 
+#[derive(Debug, PartialEq)]
+enum BrokenGapless {
+    TakenBack,
+    Playing,
+    Withdrawn,
+}
+
+/// A download that breaks before playback reaches the track takes the hand-off back, so
+/// audio_play fetches it again; after the hand-off the track is playing and fails like a live one.
+fn broken_gapless_download(handoff: &AtomicU8, queued: &AtomicBool) -> BrokenGapless {
+    if release_gapless_slot(handoff, queued) {
+        BrokenGapless::TakenBack
+    } else if handoff.load(Ordering::Acquire) == HANDOFF_STARTED {
+        BrokenGapless::Playing
+    } else {
+        BrokenGapless::Withdrawn
+    }
+}
+
 fn take_gapless_start(started: &AtomicU64, play_id: u64) -> bool {
     started
         .compare_exchange(play_id, 0, Ordering::AcqRel, Ordering::Relaxed)
         .is_ok()
+}
+
+/// A whole track fetched ahead, with the codec its answer named.
+pub(crate) struct Prefetched {
+    bytes: Vec<u8>,
+    codec: String,
+}
+
+impl Prefetched {
+    /// A cache hit skips every check the live path makes, so an error envelope stored here
+    /// would reach the decoder, and survive the retry, since the URL is the cache key.
+    fn checked(status: u16, content_type: &str, bytes: Vec<u8>) -> Result<Self, StreamFailure> {
+        let head = &bytes[..bytes.len().min(STREAM_HEAD_BYTES)];
+        match classify_stream_response(status, content_type, head) {
+            StreamVerdict::Audio { codec } => Ok(Self { bytes, codec }),
+            StreamVerdict::Failure(failure) => Err(failure),
+        }
+    }
+
+    /// The decoder's reader, the byte length and the codec.
+    fn into_parts(self) -> (Box<dyn AudioReader>, u64, String) {
+        let byte_len = self.bytes.len() as u64;
+        (Box::new(Cursor::new(self.bytes)), byte_len, self.codec)
+    }
 }
 
 // Full track buffers, not thumbnails — cap far below MAX_COVER_CACHE_ENTRIES to bound RSS growth
@@ -623,22 +944,21 @@ pub async fn audio_prefetch(
                 return;
             }
         };
-        // A cache hit in audio_play skips every check the live path makes, so an error
-        // envelope stored here would reach the decoder exactly as it did before that path
-        // was guarded - and it would survive the retry, since the URL is the cache key.
-        let head = &bytes[..bytes.len().min(STREAM_HEAD_BYTES)];
-        if let StreamVerdict::Failure(failure) = classify_stream_response(status, &ct, head) {
-            eprintln!(
-                "audio_prefetch discarded a non-audio response: {}",
-                failure.message
-            );
-            return;
-        }
+        let prefetched = match Prefetched::checked(status, &ct, bytes) {
+            Ok(prefetched) => prefetched,
+            Err(failure) => {
+                eprintln!(
+                    "audio_prefetch discarded a non-audio response: {}",
+                    failure.message
+                );
+                return;
+            }
+        };
         let mut cache = cache_arc.lock().unwrap_or_else(|e| e.into_inner());
         if cache.len() >= MAX_PREFETCH_CACHE_ENTRIES {
             cache.clear();
         }
-        cache.insert(url, bytes);
+        cache.insert(url, prefetched);
     });
     Ok(())
 }
@@ -657,35 +977,199 @@ mod tests {
         Arc::new(AtomicU8::new(HANDOFF_PENDING))
     }
 
+    fn hand_off(started: &Arc<AtomicU64>, play_id: u64, state: Arc<AtomicU8>) -> HandOff {
+        HandOff {
+            started: Arc::clone(started),
+            play_id,
+            state,
+            replay_gain: (1.0, Arc::new(SharedGain::new(1.0))),
+            next: (next_track(None), Arc::new(Mutex::new(None))),
+        }
+    }
+
+    fn format(codec: &str, sample_rate: u32, output_rate: u32) -> AudioFormat {
+        AudioFormat {
+            sample_rate,
+            channels: 2,
+            codec: codec.into(),
+            output_rate,
+        }
+    }
+
+    fn next_track(download: Option<Arc<DownloadTicket>>) -> NextTrack {
+        NextTrack {
+            format: format("FLAC", 44_100, 48_000),
+            download,
+        }
+    }
+
+    fn reported(next: Option<NextTrack>, downloads: &PlayingDownload) -> PlayingFormat {
+        let mut payload = None;
+        report_hand_off(next, downloads, |p| payload = Some(p));
+        payload.expect("a hand-off always reports")
+    }
+
+    #[test]
+    fn the_hand_off_reports_the_queued_track_s_own_format() {
+        let (sink, mut output) = Player::new();
+        let started = Arc::new(AtomicU64::new(0));
+        let slot = Arc::new(Mutex::new(None));
+        let downloads = PlayingDownload::default();
+        let download = downloads.start();
+        sink.append(tone(4));
+        append_gapless(
+            &sink,
+            tone(4),
+            HandOff {
+                next: (next_track(Some(Arc::clone(&download))), Arc::clone(&slot)),
+                ..hand_off(&started, 7, pending())
+            },
+        );
+        pull(&mut output, 5);
+        assert!(take_gapless_start(&started, 7));
+
+        let next = slot.lock().unwrap().take();
+        assert_eq!(
+            reported(next, &downloads),
+            PlayingFormat {
+                format: Some(format("FLAC", 44_100, 48_000)),
+                downloading: true,
+            }
+        );
+        let mut downloaded = false;
+        downloads.finished(&download, || downloaded = true);
+        assert!(downloaded);
+    }
+
+    #[test]
+    fn a_queued_track_already_downloaded_is_not_reported_downloading() {
+        let downloads = PlayingDownload::default();
+        let download = downloads.start();
+        downloads.finished(&download, || {});
+
+        assert!(!reported(Some(next_track(Some(download))), &downloads).downloading);
+        assert!(!reported(Some(next_track(None)), &downloads).downloading);
+    }
+
+    #[test]
+    fn a_prefetched_track_keeps_the_codec_its_answer_named() {
+        let prefetched = Prefetched::checked(200, "audio/flac", crate::audio::test_wav(1))
+            .unwrap_or_else(|_| panic!("audio is kept"));
+        let (_, byte_len, codec) = prefetched.into_parts();
+        assert_eq!(codec, "FLAC");
+        assert_eq!(byte_len, crate::audio::test_wav(1).len() as u64);
+    }
+
+    #[test]
+    fn a_prefetched_error_page_is_not_kept() {
+        let body =
+            br#"{"subsonic-response":{"status":"failed","error":{"code":70,"message":"x"}}}"#;
+        assert!(Prefetched::checked(200, "application/json", body.to_vec()).is_err());
+    }
+
     fn pull(output: &mut impl Iterator<Item = f32>, samples: usize) {
         for _ in 0..samples {
             output.next();
         }
     }
 
-    fn wav(seconds: u32) -> Vec<u8> {
-        const RATE: u32 = 8_000;
-        let data_len = RATE * seconds * 2;
-        let mut bytes = Vec::with_capacity(44 + data_len as usize);
-        bytes.extend_from_slice(b"RIFF");
-        bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
-        bytes.extend_from_slice(b"WAVEfmt ");
-        bytes.extend_from_slice(&16u32.to_le_bytes());
-        bytes.extend_from_slice(&1u16.to_le_bytes());
-        bytes.extend_from_slice(&1u16.to_le_bytes());
-        bytes.extend_from_slice(&RATE.to_le_bytes());
-        bytes.extend_from_slice(&(RATE * 2).to_le_bytes());
-        bytes.extend_from_slice(&2u16.to_le_bytes());
-        bytes.extend_from_slice(&16u16.to_le_bytes());
-        bytes.extend_from_slice(b"data");
-        bytes.extend_from_slice(&data_len.to_le_bytes());
-        bytes.resize(44 + data_len as usize, 0);
-        bytes
+    #[test]
+    fn a_gapless_download_broken_after_the_hand_off_fails_like_a_live_track() {
+        let queued = AtomicBool::new(true);
+        let started = AtomicU8::new(HANDOFF_STARTED);
+        assert_eq!(
+            broken_gapless_download(&started, &queued),
+            BrokenGapless::Playing
+        );
+
+        let pending = AtomicU8::new(HANDOFF_PENDING);
+        assert_eq!(
+            broken_gapless_download(&pending, &queued),
+            BrokenGapless::TakenBack
+        );
+        assert!(!queued.load(Ordering::Acquire));
+
+        let withdrawn = AtomicU8::new(HANDOFF_WITHDRAWN);
+        assert_eq!(
+            broken_gapless_download(&withdrawn, &queued),
+            BrokenGapless::Withdrawn
+        );
+    }
+
+    #[test]
+    fn a_failed_seek_moves_the_position_to_where_the_audio_plays_on() {
+        let pos = Arc::new(Mutex::new(tracker(90.0, Some(Instant::now()))));
+        let report = follow_failed_seek(Arc::clone(&pos));
+
+        report(Duration::from_secs(12), &|| true);
+        let after = pos.lock().unwrap();
+        assert_eq!(after.offset, 12.0);
+        assert!(after.play_start.is_some());
+        drop(after);
+
+        report(Duration::from_secs(3), &|| false);
+        assert_eq!(
+            pos.lock().unwrap().offset,
+            12.0,
+            "a newer seek was overwritten"
+        );
+    }
+
+    fn tracker(offset: f64, started: Option<Instant>) -> PosTracker {
+        PosTracker {
+            play_start: started,
+            offset,
+            speed: 1.0,
+        }
+    }
+
+    #[test]
+    fn the_position_holds_while_rebuffering_and_runs_again_after() {
+        let start = Instant::now();
+        let mut pos = tracker(10.0, Some(start));
+        let mut held = false;
+
+        hold_position_while_rebuffering(
+            &mut pos,
+            &mut held,
+            true,
+            true,
+            start + Duration::from_secs(2),
+        );
+        assert_eq!(pos.offset, 12.0);
+        assert!(pos.play_start.is_none());
+
+        let resumed = start + Duration::from_secs(5);
+        hold_position_while_rebuffering(&mut pos, &mut held, false, true, resumed);
+        assert_eq!(pos.offset, 12.0);
+        assert_eq!(pos.play_start, Some(resumed));
+        assert!(!held);
+    }
+
+    #[test]
+    fn a_pause_during_rebuffering_keeps_the_position_stopped_after_it() {
+        let start = Instant::now();
+        let mut pos = tracker(0.0, Some(start));
+        let mut held = false;
+        hold_position_while_rebuffering(&mut pos, &mut held, true, true, start);
+
+        hold_position_while_rebuffering(&mut pos, &mut held, false, false, start);
+        assert!(pos.play_start.is_none());
+        assert!(!held);
+    }
+
+    #[test]
+    fn a_position_never_held_is_left_to_pause_and_resume() {
+        let mut pos = tracker(3.0, None);
+        let mut held = false;
+
+        hold_position_while_rebuffering(&mut pos, &mut held, false, true, Instant::now());
+        assert!(pos.play_start.is_none());
     }
 
     #[test]
     fn decoder_seeks_backwards_in_a_fully_fetched_track() {
-        let bytes = wav(2);
+        let bytes = crate::audio::test_wav(2);
         let len = bytes.len() as u64;
         let mut decoder = open_decoder(Cursor::new(bytes), Some(len)).unwrap();
 
@@ -695,7 +1179,7 @@ mod tests {
 
     #[test]
     fn decoder_seeks_backwards_in_a_track_of_unknown_length() {
-        let mut decoder = open_decoder(Cursor::new(wav(2)), None).unwrap();
+        let mut decoder = open_decoder(Cursor::new(crate::audio::test_wav(2)), None).unwrap();
 
         decoder.try_seek(Duration::from_millis(1_500)).unwrap();
         decoder.try_seek(Duration::from_millis(200)).unwrap();
@@ -708,7 +1192,7 @@ mod tests {
         sink.append(tone(4));
         let len_before = sink.len();
 
-        append_gapless(&sink, tone(4), Arc::clone(&started), 7, pending());
+        append_gapless(&sink, tone(4), hand_off(&started, 7, pending()));
         pull(&mut output, 5);
 
         assert_eq!(sink.len(), len_before);
@@ -716,11 +1200,43 @@ mod tests {
     }
 
     #[test]
+    fn the_queued_track_s_gain_takes_over_at_its_first_sample() {
+        let (sink, mut output) = Player::new();
+        let started = Arc::new(AtomicU64::new(0));
+        let shared = Arc::new(SharedGain::new(1.0));
+        sink.append(tone(4));
+        let mut queued = hand_off(&started, 7, pending());
+        queued.replay_gain = (0.5, Arc::clone(&shared));
+        append_gapless(&sink, tone(4), queued);
+
+        pull(&mut output, 3);
+        assert_eq!(shared.get(), 1.0);
+        pull(&mut output, 2);
+        assert_eq!(shared.get(), 0.5);
+    }
+
+    #[test]
+    fn a_withdrawn_track_never_sets_its_gain() {
+        let (sink, mut output) = Player::new();
+        let started = Arc::new(AtomicU64::new(0));
+        let shared = Arc::new(SharedGain::new(1.0));
+        let handoff = pending();
+        sink.append(tone(4));
+        let mut queued = hand_off(&started, 7, Arc::clone(&handoff));
+        queued.replay_gain = (0.5, Arc::clone(&shared));
+        append_gapless(&sink, tone(4), queued);
+
+        assert!(withdraw_handoff(&handoff));
+        pull(&mut output, 10);
+        assert_eq!(shared.get(), 1.0);
+    }
+
+    #[test]
     fn reports_each_hand_off_exactly_once() {
         let (sink, mut output) = Player::new();
         let started = Arc::new(AtomicU64::new(0));
         sink.append(tone(4));
-        append_gapless(&sink, tone(4), Arc::clone(&started), 7, pending());
+        append_gapless(&sink, tone(4), hand_off(&started, 7, pending()));
         pull(&mut output, 5);
 
         assert!(take_gapless_start(&started, 7));
@@ -732,7 +1248,7 @@ mod tests {
         let (sink, mut output) = Player::new();
         let started = Arc::new(AtomicU64::new(0));
         sink.append(tone(4));
-        append_gapless(&sink, tone(4), Arc::clone(&started), 7, pending());
+        append_gapless(&sink, tone(4), hand_off(&started, 7, pending()));
 
         pull(&mut output, 3);
         assert!(!take_gapless_start(&started, 7));
@@ -746,7 +1262,7 @@ mod tests {
         let (sink, mut output) = Player::new();
         let started = Arc::new(AtomicU64::new(0));
         sink.append(tone(2_000));
-        append_gapless(&sink, tone(2_000), Arc::clone(&started), 5, pending());
+        append_gapless(&sink, tone(2_000), hand_off(&started, 5, pending()));
         pull(&mut output, 500);
 
         sink.stop();
@@ -764,9 +1280,7 @@ mod tests {
         append_gapless(
             &sink,
             tone(4_000),
-            Arc::clone(&started),
-            7,
-            Arc::clone(&handoff),
+            hand_off(&started, 7, Arc::clone(&handoff)),
         );
 
         assert!(withdraw_handoff(&handoff));
@@ -805,9 +1319,7 @@ mod tests {
         append_gapless(
             &sink,
             tone(4_000),
-            Arc::clone(&started),
-            7,
-            Arc::clone(&handoff),
+            hand_off(&started, 7, Arc::clone(&handoff)),
         );
         pull(&mut output, 5);
 

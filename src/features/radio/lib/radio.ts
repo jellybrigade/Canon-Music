@@ -2,6 +2,7 @@ import { getDb } from "../../../db";
 import { selectRandomSample } from "../../../db/randomSample";
 import type { RadioMode } from "../../playback/store/playerTypes";
 import { getCanonTree } from "../../tags/lib/canonicalize";
+import { tagWeightSql } from "../../tags/lib/fileGenreWeight";
 import { creditedArtistKeys } from "./artistCredit";
 
 export interface RadioCandidate {
@@ -196,16 +197,18 @@ async function getCuratedCandidates(
   const db = await getDb();
   const tree = await getCanonTree();
 
-  type TagRow = { canonical_id: string; kind: string };
+  type TagRow = { canonical_id: string; kind: string; weight: number };
   const trackTags = await db.select<TagRow[]>(
-    "SELECT DISTINCT canonical_id, kind FROM track_tags WHERE track_id = ? AND canonical_id IS NOT NULL",
+    `SELECT canonical_id, kind, MAX(${tagWeightSql("track_tags")}) AS weight FROM track_tags
+     WHERE track_id = ? AND canonical_id IS NOT NULL
+     GROUP BY canonical_id, kind`,
     [seedTrackId],
   );
   const trackGenreCount = trackTags.filter((tag) => tag.kind === "genre").length;
   const albumTags =
     seed.albumId && trackGenreCount < THIN_SEED_GENRE_COUNT
       ? await db.select<TagRow[]>(
-          `SELECT canonical_id, 'album' AS kind FROM album_genres
+          `SELECT canonical_id, 'album' AS kind, 1.0 AS weight FROM album_genres
            WHERE album_id = ? AND relation = 'direct' AND canonical_id NOT LIKE 'raw:%'
            ORDER BY canonical_id`,
           [seed.albumId],
@@ -220,7 +223,7 @@ async function getCuratedCandidates(
 
   const combinedWeights = new Map<string, number>();
   for (const tag of seedTags) {
-    const baseWeight = SEED_TAG_WEIGHT[tag.kind] ?? 1.0;
+    const baseWeight = (SEED_TAG_WEIGHT[tag.kind] ?? 1.0) * tag.weight;
     const aw = buildAncestorWeights(tag.canonical_id, tree.byId);
     for (const [nodeId, w] of aw) {
       const existing = combinedWeights.get(nodeId) ?? 0;
@@ -233,8 +236,8 @@ async function getCuratedCandidates(
   const weightRows = Array.from(combinedWeights.entries());
   const weightValues = weightRows.map(() => "(?, ?)").join(", ");
 
-  // tag_count is every genre the candidate carries, matched or not, so a track tagged Jazz among
-  // ten other genres scores below a pure jazz track instead of level with it.
+  // tag_count weighs every genre the candidate carries, matched or not, so a track tagged Jazz among
+  // ten other genres scores below a pure jazz track instead of level with it. A later file genre weighs less.
   type ScoredRow = TrackRow & { sum_score: number; tag_count: number };
 
   const rows = await db.select<ScoredRow[]>(
@@ -242,12 +245,16 @@ async function getCuratedCandidates(
        VALUES ${weightValues}
      )
      SELECT ${TRACK_PROJECTION},
-            SUM(sw.weight * CASE tt.kind WHEN 'mood' THEN ${MOOD_WEIGHT} ELSE 1.0 END) AS sum_score,
-            (SELECT COUNT(DISTINCT all_tags.canonical_id) FROM track_tags all_tags
-             WHERE all_tags.track_id = t.id AND all_tags.canonical_id IS NOT NULL) AS tag_count
+            SUM(sw.weight * tt.weight * CASE tt.kind WHEN 'mood' THEN ${MOOD_WEIGHT} ELSE 1.0 END) AS sum_score,
+            (SELECT SUM(carried.weight) FROM (
+               SELECT MAX(${tagWeightSql("all_tags")}) AS weight FROM track_tags all_tags
+               WHERE all_tags.track_id = t.id AND all_tags.canonical_id IS NOT NULL
+               GROUP BY all_tags.canonical_id) carried) AS tag_count
      FROM tracks t
-     -- One row per source and spelling is stored; each tag counts once.
-     JOIN (SELECT DISTINCT track_id, canonical_id, kind FROM track_tags) tt ON tt.track_id = t.id
+     -- One row per source and spelling is stored; each tag counts once, at its highest weight.
+     JOIN (SELECT track_id, canonical_id, kind, MAX(${tagWeightSql("weighed")}) AS weight
+           FROM track_tags weighed WHERE canonical_id IS NOT NULL
+           GROUP BY track_id, canonical_id, kind) tt ON tt.track_id = t.id
      JOIN seed_weights sw ON sw.canonical_id = tt.canonical_id
      JOIN albums a ON t.album_id = a.id
      WHERE t.server_id = ? AND t.id != ?

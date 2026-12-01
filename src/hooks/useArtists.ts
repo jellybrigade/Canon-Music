@@ -7,7 +7,7 @@ import type { ArtistRow } from "../types/library";
 
 export type { ArtistRow } from "../types/library";
 
-// Rusqlite read path (psysonic pattern), mirroring useAlbums.ts; writes/migrations stay on tauri-plugin-sql.
+// Rusqlite read path, mirroring useAlbums.ts; writes/migrations stay on tauri-plugin-sql.
 // `enabled` false skips the fetch without clearing `data`, so returning to the route paints instantly.
 export function useArtists(enabled: boolean = true) {
   const refreshTick = useArtistBrowseSessionStore((s) => s.refreshTick);

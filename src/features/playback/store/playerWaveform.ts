@@ -1,18 +1,29 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getDb } from "../../../db";
-import { WAVEFORM_BAR_COUNT, WAVEFORM_STUB_PEAK, waveformStreamUrl } from "../lib/waveformDisplay";
-import { runtime, waveformInFlight } from "./playerRuntime";
+import { partialWaveformPeaks, waveformStreamUrl } from "../lib/waveformDisplay";
+import { endWaveformRun, waveformInFlight, waveformPartials } from "./playerRuntime";
 import type { PlayerGet, PlayerSet } from "./playerTypes";
 import { resolveTrack } from "./queueOrder";
 
 export function createPlayerWaveform(set: PlayerSet, get: PlayerGet) {
-  // Single global listener for preloaded (not-yet-current) waveforms: caches the result and
-  // clears the in-flight marker. Registering one listener here instead of one per preloaded
-  // track means a failed extraction, which never emits, can't leave a listener behind.
+  // One listener per event for every extraction, whoever started it: a track that starts
+  // playing mid-extraction must still get the chunks sent before it was current.
+  void listen<{ track_id: string; offset: number; peaks: number[] }>("waveform_chunk", (event) => {
+    const { track_id: trackId, offset, peaks } = event.payload;
+    if (!waveformInFlight.has(trackId)) return;
+    const rawPeaks = waveformPartials.get(trackId) ?? [];
+    peaks.forEach((peak, i) => {
+      rawPeaks[offset + i] = peak;
+    });
+    waveformPartials.set(trackId, rawPeaks);
+    if (get().currentTrack?.id === trackId) set({ waveformPeaks: partialWaveformPeaks(rawPeaks) });
+  });
+
   void listen<{ track_id: string; peaks: number[] }>("waveform_complete", async (event) => {
     const { track_id: trackId, peaks } = event.payload;
-    if (!waveformInFlight.delete(trackId)) return;
+    if (get().currentTrack?.id === trackId) set({ waveformPeaks: peaks });
+    if (!endWaveformRun(trackId)) return;
     try {
       const db = await getDb();
       await db.execute("INSERT OR REPLACE INTO waveform_cache (track_id, peaks_json, created_at) VALUES (?, ?, ?)", [
@@ -21,7 +32,7 @@ export function createPlayerWaveform(set: PlayerSet, get: PlayerGet) {
         Math.floor(Date.now() / 1000),
       ]);
     } catch (e) {
-      console.error("Failed to cache preloaded waveform:", e);
+      console.error("Failed to cache waveform:", e);
     }
   });
 
@@ -53,7 +64,7 @@ export function createPlayerWaveform(set: PlayerSet, get: PlayerGet) {
 
         const waveformUrl = waveformStreamUrl(streamUrlFor(track));
 
-        // Result is cached by the global waveform_complete listener registered above.
+        // Result is cached by the waveform_complete listener registered above.
         waveformInFlight.add(track.id);
         void invoke("audio_extract_waveform", {
           trackId: track.id,
@@ -61,7 +72,7 @@ export function createPlayerWaveform(set: PlayerSet, get: PlayerGet) {
           durationSecs: track.duration ?? 0,
         }).catch(() => {
           // Extraction failed, so no waveform_complete will arrive to clear the marker.
-          waveformInFlight.delete(track.id);
+          endWaveformRun(track.id);
         });
       }
     } catch (e) {
@@ -70,10 +81,6 @@ export function createPlayerWaveform(set: PlayerSet, get: PlayerGet) {
   }
 
   async function fetchWaveform(trackId: string, url: string) {
-    // Cancel any in-flight extraction from the previous track before registering new listeners
-    runtime.cancelWaveform?.();
-    runtime.cancelWaveform = null;
-
     try {
       const db = await getDb();
 
@@ -100,61 +107,24 @@ export function createPlayerWaveform(set: PlayerSet, get: PlayerGet) {
         await db.execute("DELETE FROM waveform_cache WHERE track_id = ?", [trackId]).catch(() => {});
       }
 
-      // Accumulate raw (un-normalized) chunks as they arrive, normalize for display
-      const rawPeaks = new Array<number>(WAVEFORM_BAR_COUNT).fill(0);
-      let runningMax = 0;
-      let filledCount = 0;
-
-      const unlistenChunk = await listen<{ track_id: string; offset: number; peaks: number[] }>(
-        "waveform_chunk",
-        (event) => {
-          if (event.payload.track_id !== trackId) return;
-          const { offset, peaks } = event.payload;
-          for (let i = 0; i < peaks.length; i++) {
-            const v = peaks[i] ?? 0;
-            rawPeaks[offset + i] = v;
-            if (v > runningMax) runningMax = v;
-          }
-          filledCount = Math.max(filledCount, offset + peaks.length);
-          if (get().currentTrack?.id !== trackId) return;
-          const scale = runningMax > 0 ? 1 / runningMax : 1;
-          // Show each bar at its actual position; unfilled bars get a stub so the load direction is clear.
-          const display = rawPeaks.map((v, i) => (i < filledCount ? v * scale : WAVEFORM_STUB_PEAK));
-          set({ waveformPeaks: display });
-        },
-      );
-
-      const unlistenComplete = await listen<{ track_id: string; peaks: number[] }>("waveform_complete", (event) => {
-        // Guard before unlisten: a stale event from a prior track must not kill the current track's listeners
-        if (event.payload.track_id !== trackId) return;
-        unlistenChunk();
-        unlistenComplete();
-        runtime.cancelWaveform = null;
-        if (get().currentTrack?.id === trackId) {
-          set({ waveformPeaks: event.payload.peaks });
-        }
-        // Caching is owned by the global waveform_complete listener.
-      });
-
-      // Hold references so a future track can cancel these listeners if it starts before waveform_complete fires
-      runtime.cancelWaveform = () => {
-        unlistenChunk();
-        unlistenComplete();
-      };
-
-      const waveformUrl = waveformStreamUrl(url);
-      // A preload pass may already be extracting this track; its events are broadcast, so the
-      // listeners above still receive them. Invoking again would corrupt the shared temp file.
-      if (!waveformInFlight.has(trackId)) {
-        waveformInFlight.add(trackId);
-        void invoke("audio_extract_waveform", {
-          trackId,
-          url: waveformUrl,
-          durationSecs: get().currentTrack?.duration ?? 0,
-        }).catch(() => {
-          waveformInFlight.delete(trackId);
-        });
+      if (get().currentTrack?.id !== trackId) return;
+      // An extraction already running (a prefetch, the backfill) shares the temp file, so it
+      // is joined rather than started again.
+      if (waveformInFlight.has(trackId)) {
+        const rawPeaks = waveformPartials.get(trackId);
+        if (rawPeaks) set({ waveformPeaks: partialWaveformPeaks(rawPeaks) });
+        return;
       }
+      // Track changes clear the peaks, so peaks here came from an extraction that finished during the cache read.
+      if (get().waveformPeaks) return;
+      waveformInFlight.add(trackId);
+      void invoke("audio_extract_waveform", {
+        trackId,
+        url: waveformStreamUrl(url),
+        durationSecs: get().currentTrack?.duration ?? 0,
+      }).catch(() => {
+        endWaveformRun(trackId);
+      });
     } catch (e) {
       console.error("Failed to fetch waveform:", e);
     }

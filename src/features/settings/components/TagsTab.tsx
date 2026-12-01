@@ -12,14 +12,9 @@ import { getDb } from "../../../db";
 import { useApiKeyField } from "../../../hooks/useApiKeyField";
 import { useBoolSetting, useSetting } from "../../../hooks/useSetting";
 import { QK } from "../../../lib/queryKeys";
-import {
-  ALBUM_SHAPE_COLUMNS,
-  mbReleaseFacts,
-  persistAlbumIdentity,
-  recordFailedLookup,
-} from "../../enrichment/hooks/useAlbumIdentity";
-import { autoIdentifyAlbum } from "../../enrichment/lib/albumIdentify";
 import { ARTIST_AUTO_SELECT_SETTING, DEFAULT_ARTIST_AUTO_SELECT_SCORE } from "../../enrichment/lib/artistAutoSelect";
+import { identifyUnidentifiedAlbum } from "../../enrichment/lib/identifyAndSaveAlbum";
+import { UNIDENTIFIED_PREDICATE } from "../../enrichment/lib/identityStore";
 import { useRapToHipHop } from "../../tags/hooks/useTagMappings";
 import { normalizeAlbum } from "../../tags/lib/tagNormalize";
 import { useTagsStore } from "../../tags/store/tags";
@@ -27,6 +22,8 @@ import { SettingRow } from "./SettingRow";
 
 interface Props {
   searchQuery: string;
+  /** The active server; its unidentified albums are identified before every album's tags refresh. */
+  serverId: string | undefined;
   hideTagBadge: boolean;
   setHideTagBadge: (v: boolean) => Promise<void>;
 }
@@ -43,7 +40,7 @@ function useLastRefreshed() {
   });
 }
 
-export function TagsTab({ searchQuery, hideTagBadge, setHideTagBadge }: Props) {
+export function TagsTab({ searchQuery, serverId, hideTagBadge, setHideTagBadge }: Props) {
   const queryClient = useQueryClient();
 
   const lastfmKeyField = useApiKeyField({
@@ -83,87 +80,50 @@ export function TagsTab({ searchQuery, hideTagBadge, setHideTagBadge }: Props) {
 
   const handleRefreshAll = useCallback(async () => {
     const db = await getDb();
-    type Row = {
-      id: string;
-      artist: string | null;
-      name: string;
-      year: number | null;
-      track_count: number;
-      duration_seconds: number;
-      mb_release_id: string | null;
-    };
-
-    const unmatched = await db.select<Row[]>(
-      `SELECT a.id, a.artist, a.name, a.year, a.mb_release_id, ${ALBUM_SHAPE_COLUMNS}
-       FROM albums a
-       WHERE NOT EXISTS (
-         SELECT 1 FROM album_identity ai
-         WHERE ai.album_id = a.id AND ai.confirmed_at IS NOT NULL
-       )
-       ORDER BY a.name, a.id`,
-    );
-    if (unmatched.length > 0) {
+    const unmatched = serverId
+      ? await db.select<{ id: string }[]>(
+          `SELECT a.id FROM albums a
+           LEFT JOIN album_identity ON album_identity.album_id = a.id
+           WHERE a.server_id = ? AND (album_identity.album_id IS NULL OR (${UNIDENTIFIED_PREDICATE}))
+           ORDER BY a.name, a.id`,
+          [serverId],
+        )
+      : [];
+    if (serverId && unmatched.length > 0) {
       setPullProgress({ done: 0, total: unmatched.length });
-      for (let i = 0; i < unmatched.length; i++) {
-        const album = unmatched[i]!;
+      let done = 0;
+      for (const { id } of unmatched) {
         try {
-          const result = await autoIdentifyAlbum({
-            artist: album.artist ?? "",
-            album: album.name,
-            trackCount: album.track_count,
-            durationSeconds: album.duration_seconds,
-            year: album.year,
-            taggedReleaseMbid: album.mb_release_id,
-          });
-          if (result.decision === "auto_confirmed" && result.detail) {
-            const now = Math.floor(Date.now() / 1000);
-            await persistAlbumIdentity({
-              albumId: album.id,
-              mbReleaseGroupId: result.detail.id,
-              mbReleaseId: result.release?.id ?? null,
-              mbArtistId: result.detail.artistMbid ?? null,
-              lastfmArtistName: null,
-              lastfmAlbumName: null,
-              lastfmMatchConfirmed: false,
-              combinedGenres: result.combinedGenres,
-              combinedTags: result.combinedTags,
-              ...mbReleaseFacts(result.release, result.detail),
-              autoMatched: true,
-              matchScore: Math.round(result.score * 100),
-              confirmedAt: now,
-            });
-          } else if (result.decision !== "error") {
-            await recordFailedLookup(db, {
-              albumId: album.id,
-              matchScore: Math.round(result.score * 100),
-              lookedUpAt: Math.floor(Date.now() / 1000),
-            });
-          }
+          await identifyUnidentifiedAlbum(db, { albumId: id, serverId });
         } catch (e) {
-          console.warn("MB sync failed for:", album.name, e);
+          console.warn(`MusicBrainz identify of album ${id} failed`, e);
         }
-        setPullProgress({ done: i + 1, total: unmatched.length });
+        done += 1;
+        setPullProgress({ done, total: unmatched.length });
       }
       await queryClient.invalidateQueries({ queryKey: QK.albumIdentityAll() });
+      await queryClient.invalidateQueries({ queryKey: QK.failedLookupAlbums() });
+      await queryClient.invalidateQueries({ queryKey: QK.failedLookupAlbumIds() });
     }
 
     type FullRow = { id: string; name: string };
-    const albums = await db.select<FullRow[]>("SELECT id, name FROM albums ORDER BY name");
+    const albums = await db.select<FullRow[]>("SELECT id, name FROM albums ORDER BY name, id");
     setPullProgress({ done: 0, total: albums.length });
-    for (let i = 0; i < albums.length; i++) {
-      const album = albums[i]!;
+    let normalized = 0;
+    for (const album of albums) {
       try {
         await normalizeAlbum(album.id);
       } catch (e) {
         console.warn("Last.fm sync failed for:", album.name, e);
       }
-      setPullProgress({ done: i + 1, total: albums.length });
+      normalized += 1;
+      setPullProgress({ done: normalized, total: albums.length });
     }
 
     await queryClient.invalidateQueries({ queryKey: QK.normalizedTagsAll() });
     void refetchLastRefreshed();
     setPullProgress(null);
-  }, [refetchLastRefreshed, queryClient, setPullProgress]);
+  }, [serverId, refetchLastRefreshed, queryClient, setPullProgress]);
 
   const fl = searchQuery.toLowerCase().trim();
   const show = (...labels: string[]) => !fl || labels.some((l) => l.toLowerCase().includes(fl));

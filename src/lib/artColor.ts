@@ -20,7 +20,6 @@ const OKLAB_MIN_L = 0.55;
 
 // OKLab color math, perceptually uniform, so the L floor is consistent across
 // all hues (blues/greens don't need as much lifting as HSL-based floor did).
-// Ported from ratune/src/color.rs.
 
 function srgbToLinear(x: number): number {
   return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;

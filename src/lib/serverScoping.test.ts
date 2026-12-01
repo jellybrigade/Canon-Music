@@ -92,7 +92,7 @@ function unscopedArtistReads(path: string, text: string): UnscopedRead[] {
  * here is a decision about that specific consequence, not a way to quiet the sweep.
  */
 const LIBRARY_WIDE_BY_DESIGN = new Set<string>([
-  "features/enrichment/hooks/useAlbumIdentity.ts",
+  "features/enrichment/lib/identityStore.ts",
   "features/enrichment/hooks/useEnrichArtist.ts",
 ]);
 

@@ -1,8 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
+import type Database from "@tauri-apps/plugin-sql";
 import { useMemo } from "react";
 import type { DisplayGenre, GenreGroups } from "../../components/AlbumGenreEditor";
 import { getDb } from "../../db";
-import { rawGenreId } from "../../features/tags/lib/canonicalize";
+import { rawGenreId, tagMatchKey } from "../../features/tags/lib/canonicalize";
 import { isYearLikeGenre, type NormalizedTags, type TagSource } from "../../features/tags/lib/tagNormalize";
 import { applyGenreMappings, type GenreMappings, mappedGenreName } from "../../hooks/useGenreDisplay";
 import { useBoolSetting } from "../../hooks/useSetting";
@@ -30,23 +31,28 @@ export function trackGenres(
 
 export type RawSourcesByCanonicalId = Map<string, Array<{ raw_value: string; source: string }>>;
 
+type TrackTagGenreRow = { track_id: string; raw_value: string; canonical_id: string | null; source: string };
+
+/** Each track's genre rows, file genres first in the file's order. */
+export function readTrackTagGenreRows(db: Pick<Database, "select">, albumId: string): Promise<TrackTagGenreRow[]> {
+  return db.select<TrackTagGenreRow[]>(
+    `SELECT tt.track_id, tt.raw_value, tt.canonical_id, tt.source
+     FROM track_tags tt
+     JOIN tracks t ON tt.track_id = t.id
+     WHERE t.album_id = ? AND tt.kind = 'genre'
+     ORDER BY tt.track_id,
+              CASE tt.source WHEN 'server' THEN 0 WHEN 'lastfm-track' THEN 1 ELSE 2 END,
+              tt.position, tt.raw_value`,
+    [albumId],
+  );
+}
+
 export function useTrackTagGenres(albumId: string, genreMappings: GenreMappings | null) {
   const [skipYearGenres] = useBoolSetting("tags.skip_year_genres", true);
   // Decorative: unreadable, each track falls back to its own genre field in `trackGenres`.
   const { data: trackTagRows = [] } = useQuery({
     queryKey: QK.trackTagsAlbum(albumId),
-    queryFn: async () => {
-      const db = await getDb();
-      return db.select<{ track_id: string; raw_value: string; canonical_id: string | null; source: string }[]>(
-        `SELECT tt.track_id, tt.raw_value, tt.canonical_id, tt.source
-         FROM track_tags tt
-         JOIN tracks t ON tt.track_id = t.id
-         WHERE t.album_id = ? AND tt.kind = 'genre'
-         ORDER BY tt.track_id,
-                  CASE tt.source WHEN 'server' THEN 0 WHEN 'lastfm-track' THEN 1 ELSE 2 END`,
-        [albumId],
-      );
-    },
+    queryFn: async () => readTrackTagGenreRows(await getDb(), albumId),
     staleTime: Infinity,
   });
 
@@ -118,35 +124,39 @@ export function useUnmatchedGenreCount(albumId: string): number {
 
 export function buildDisplayGenres(
   normalizedTags: NormalizedTags | null | undefined,
-  tracks: TrackRow[] | undefined,
+  tracks: Pick<TrackRow, "genre">[] | undefined,
   genreMappings: GenreMappings | null,
 ): DisplayGenre[] {
   let raw: DisplayGenre[];
-  if (normalizedTags?.genres.length) {
+  if (normalizedTags) {
     raw = normalizedTags.genres;
   } else if (tracks) {
-    const seen = new Set<string>();
-    raw = [];
-    for (const t of tracks) {
-      if (t.genre && !seen.has(t.genre)) {
-        seen.add(t.genre);
-        raw.push({ id: null, name: t.genre });
-      }
-    }
+    raw = tracks.flatMap((t) => (t.genre ? [{ id: null, name: t.genre }] : []));
   } else {
     return [];
   }
-  // Drop unmapped tags (id=null) that have no decision yet (undecided unmatched),
-  // are ignored, or whose mapped name is already shown as a canonical chip.
-  const shownNames = new Set(raw.filter((g) => g.id !== null).map((g) => g.name));
-  return raw.filter((g) => {
-    if (g.id !== null) return true;
-    const mapped = mappedGenreName(g.name, genreMappings);
-    if (mapped === undefined) return false; // no decision yet, hide from band
-    if (mapped === null) return false; // ignored
-    if (shownNames.has(mapped)) return false; // already shown as canonical
-    return true;
-  });
+  // Any chip already in the header, scenes and descriptors included, by spelling group.
+  const shownKeys = new Set(
+    normalizedTags
+      ? [...normalizedTags.genres, ...normalizedTags.scenes, ...normalizedTags.descriptors]
+          .filter((tag) => tag.id !== null)
+          .map((tag) => tagMatchKey(tag.name))
+      : [],
+  );
+  const result: DisplayGenre[] = [];
+  for (const genre of raw) {
+    if (genre.id !== null) {
+      result.push(genre);
+      continue;
+    }
+    const mapped = mappedGenreName(genre.name, genreMappings);
+    if (mapped == null) continue; // undefined = no decision yet, null = ignored
+    const key = tagMatchKey(mapped);
+    if (shownKeys.has(key)) continue;
+    shownKeys.add(key);
+    result.push(genre);
+  }
+  return result;
 }
 
 type GenreGroupKey = Exclude<keyof GenreGroups, "multiSource">;

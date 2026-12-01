@@ -6,17 +6,21 @@ import {
   type MbReleaseDetail,
   type MbReleaseGroupCandidate,
   type MbReleaseGroupDetail,
+  type MbReleaseTrack,
   MusicBrainzError,
   searchReleaseGroups,
 } from "../../../clients/musicbrainz";
 import { errorMessage } from "../../../lib/errorMessage";
 import {
   type LocalAlbum,
+  type MatchBreakdown,
+  namesMatchAtLeast,
   pickClearWinner,
   type RankedCandidate,
   rankCandidates,
-  stripTrailingBrackets,
 } from "./fuzzyMatch";
+import { stripTrailingBrackets } from "./titleSimilarity";
+import type { LocalTrack } from "./trackComparison";
 
 export type AutoDecision = "auto_confirmed" | "not_found" | "ambiguous" | "needs_review" | "error";
 
@@ -31,18 +35,24 @@ export interface AutoIdentifyResult {
   error: string | null;
 }
 
-const AUTO_CONFIRM_THRESHOLD = 0.9;
+export const AUTO_CONFIRM_THRESHOLD = 0.9;
 const MIN_SCORE_GAP = 0.1;
-export const AUTO_IDENTIFY_RETRY_SECONDS = 7 * 24 * 60 * 60;
+// Artist and title must each reach this alone to be auto-confirmed, whatever the score says.
+const AUTO_CONFIRM_NAME_FLOOR = 0.75;
+/** Releases of a matched group looked up for one whose track count fits; each is a MusicBrainz request. */
+const MAX_RELEASES_TRIED = 3;
+/** Under this name score no tracklist is worth its MusicBrainz requests. */
+const TRACK_CHECK_MIN_SCORE = 0.7;
+/** Candidates whose tracks automatic identify compares; each costs two to four MusicBrainz requests. */
+const AUTO_TRACK_CHECKS = 2;
+/** Candidates whose tracks the Identify dialog compares, one after another. */
+export const DIALOG_TRACK_CHECKS = 4;
 
-/** Never looked up, or an automatic lookup that found nothing long enough ago that MusicBrainz may have it now. */
-export function needsAutoIdentify(
-  identity: { mb_release_group_id: string | null; confirmed_at: number | null; looked_up_at: number | null } | null,
-  nowSeconds: number,
+/** No release group and no confirmation yet: automatic identify should try, on every chance it gets. */
+export function isAlbumUnidentified(
+  identity: { mb_release_group_id: string | null; confirmed_at: number | null } | null,
 ): boolean {
-  if (identity === null) return true;
-  if (identity.mb_release_group_id !== null || identity.confirmed_at !== null) return false;
-  return nowSeconds - (identity.looked_up_at ?? 0) >= AUTO_IDENTIFY_RETRY_SECONDS;
+  return identity === null || (identity.mb_release_group_id === null && identity.confirmed_at === null);
 }
 
 // MusicBrainz doesn't know the id (stale, merged or malformed tag); anything else is a failed lookup, not an answer.
@@ -67,6 +77,47 @@ export async function lookupTaggedRelease(releaseMbid: string): Promise<TaggedRe
   }
 }
 
+function trackCountDiff(release: MbReleaseDetail, trackCount: number): number {
+  // Unknown on either side can't tell editions apart, so it counts as a fit.
+  if (trackCount <= 0 || !release.trackCount) return 0;
+  return Math.abs(release.trackCount - trackCount);
+}
+
+/** The first release within one track of the local count, else the closest; `null` for none. */
+export function pickClosestRelease(releases: MbReleaseDetail[], trackCount: number): MbReleaseDetail | null {
+  let closest: MbReleaseDetail | null = null;
+  for (const release of releases) {
+    if (trackCountDiff(release, trackCount) <= 1) return release;
+    if (closest === null || trackCountDiff(release, trackCount) < trackCountDiff(closest, trackCount)) {
+      closest = release;
+    }
+  }
+  return closest;
+}
+
+/** A release group and its release closest to the local track count; the dated one first, a few more on a mismatch.
+ *  Only an unknown release is skipped: any other failure rejects, so a busy server never yields a group-only match. */
+export async function resolveReleaseGroup(
+  releaseGroupId: string,
+  trackCount: number,
+): Promise<{ detail: MbReleaseGroupDetail; release: MbReleaseDetail | null }> {
+  const detail = await lookupReleaseGroup(releaseGroupId);
+  const releaseIds = [detail.releases.find((r) => r.date)?.id, ...detail.releases.map((r) => r.id)].filter(
+    (id, i, arr): id is string => id != null && arr.indexOf(id) === i,
+  );
+  const tried: MbReleaseDetail[] = [];
+  for (const releaseId of releaseIds.slice(0, MAX_RELEASES_TRIED)) {
+    try {
+      const release = await lookupRelease(releaseId);
+      tried.push(release);
+      if (trackCountDiff(release, trackCount) <= 1) break;
+    } catch (e) {
+      if (!isUnknownId(e)) throw e;
+    }
+  }
+  return { detail, release: pickClosestRelease(tried, trackCount) };
+}
+
 /**
  * MusicBrainz search ranked against the local album, shared by album open and Identify. Mix/edition
  * suffixes ("BRAT (Dolby Atmos Mix)") can hide the plain release, so a top score under `confidentScore`
@@ -80,6 +131,74 @@ export async function searchRankedReleaseGroups(local: LocalAlbum, confidentScor
   const seen = new Set(candidates.map((c) => c.id));
   const strippedCandidates = await searchReleaseGroups(local.artist, stripped);
   return rankCandidates(candidates.concat(strippedCandidates.filter((c) => !seen.has(c.id))), local);
+}
+
+export interface AlbumCandidate {
+  candidate: MbReleaseGroupCandidate;
+  score: number;
+  /** What the score cost; `null` for the tagged release, taken as it is. */
+  breakdown: MatchBreakdown | null;
+  /** Set for the release the files are tagged with, already looked up, so confirming it asks MusicBrainz nothing more. */
+  tagged: TaggedRelease | null;
+}
+
+function taggedCandidate(tagged: TaggedRelease): AlbumCandidate {
+  const { detail } = tagged;
+  return {
+    candidate: {
+      id: detail.id,
+      title: detail.title,
+      firstReleaseDate: detail.firstReleaseDate,
+      primaryType: detail.primaryType,
+      secondaryTypes: [],
+      artistName: detail.artistName,
+      artistMbid: detail.artistMbid,
+      score: null,
+    },
+    score: 1,
+    breakdown: null,
+    tagged,
+  };
+}
+
+/** The Identify dialog's one list: the tagged release first (when MusicBrainz knows it), then the ranked search without it. */
+export async function listAlbumCandidates(
+  local: LocalAlbum,
+  taggedReleaseMbid: string | null,
+): Promise<AlbumCandidate[]> {
+  const tagged = taggedReleaseMbid ? await lookupTaggedRelease(taggedReleaseMbid) : null;
+  const ranked = await searchRankedReleaseGroups(local, AUTO_CONFIRM_THRESHOLD);
+  const searched = ranked
+    .filter((r) => r.candidate.id !== tagged?.detail.id)
+    .map((r): AlbumCandidate => ({ candidate: r.candidate, score: r.score, breakdown: r.breakdown, tagged: null }));
+  return tagged ? [taggedCandidate(tagged), ...searched] : searched;
+}
+
+export interface ResolvedGroup {
+  detail: MbReleaseGroupDetail;
+  release: MbReleaseDetail | null;
+}
+
+/** Each resolved group's tracklist by group id, leaving out groups whose release MusicBrainz lists no tracks for. */
+export function tracklistsOf(
+  resolved: ReadonlyMap<string, ResolvedGroup>,
+): ReadonlyMap<string, readonly MbReleaseTrack[]> {
+  const tracklists = new Map<string, readonly MbReleaseTrack[]>();
+  for (const [id, { release }] of resolved) if (release?.tracks) tracklists.set(id, release.tracks);
+  return tracklists;
+}
+
+/** The top candidates' groups and releases, read one at a time to compare tracks; rejects when one can't be read. */
+async function resolveTopGroups(
+  ranked: RankedCandidate[],
+  { tracks = [], trackCount = 0 }: LocalAlbum,
+): Promise<Map<string, ResolvedGroup>> {
+  const resolved = new Map<string, ResolvedGroup>();
+  if (tracks.length === 0 || (ranked[0]?.score ?? 0) < TRACK_CHECK_MIN_SCORE) return resolved;
+  for (const { candidate } of ranked.slice(0, AUTO_TRACK_CHECKS)) {
+    resolved.set(candidate.id, await resolveReleaseGroup(candidate.id, trackCount));
+  }
+  return resolved;
 }
 
 export function autoIdentifyFailure(e: unknown): AutoIdentifyResult {
@@ -101,8 +220,9 @@ export async function autoIdentifyAlbum({
   trackCount = 0,
   durationSeconds = 0,
   year = null,
-  confirmedArtistMbid = null,
+  readConfirmedArtistMbid = async () => null,
   taggedReleaseMbid = null,
+  tracks = [],
 }: {
   artist: string;
   album: string;
@@ -111,10 +231,13 @@ export async function autoIdentifyAlbum({
   durationSeconds?: number;
   /** Known local release year, disambiguates same-titled releases from different years. */
   year?: number | null;
-  /** MBID already confirmed for this artist elsewhere, disambiguates same-titled releases by different artists. */
-  confirmedArtistMbid?: string | null;
-  /** MusicBrainz release from the files' tags (Picard), taken over any search. */
+  /** MBID already confirmed for this artist elsewhere, disambiguates same-titled releases by different artists.
+   *  Read only when the album needs a search. */
+  readConfirmedArtistMbid?: () => Promise<string | null>;
+  /** MusicBrainz release from the files' tags, taken over any search. */
   taggedReleaseMbid?: string | null;
+  /** The album's tracks, compared with the best candidates' tracklists. */
+  tracks?: readonly LocalTrack[];
 }): Promise<AutoIdentifyResult> {
   try {
     const tagged = taggedReleaseMbid ? await lookupTaggedRelease(taggedReleaseMbid) : null;
@@ -131,8 +254,18 @@ export async function autoIdentifyAlbum({
       };
     }
 
-    const local: LocalAlbum = { artist, title: album, year, confirmedArtistMbid, trackCount, durationSeconds };
-    const ranked = await searchRankedReleaseGroups(local, AUTO_CONFIRM_THRESHOLD);
+    const confirmedArtistMbid = await readConfirmedArtistMbid();
+    const local: LocalAlbum = { artist, title: album, year, confirmedArtistMbid, trackCount, durationSeconds, tracks };
+    const byName = await searchRankedReleaseGroups(local, AUTO_CONFIRM_THRESHOLD);
+    const resolved = await resolveTopGroups(byName, local);
+    const ranked =
+      resolved.size > 0
+        ? rankCandidates(
+            byName.map((r) => r.candidate),
+            local,
+            tracklistsOf(resolved),
+          )
+        : byName;
 
     const top = ranked[0];
     if (!top) {
@@ -148,9 +281,13 @@ export async function autoIdentifyAlbum({
       };
     }
 
-    if (!pickClearWinner(ranked, { minScore: AUTO_CONFIRM_THRESHOLD, minGap: MIN_SCORE_GAP })) {
+    const clearWinner = pickClearWinner(ranked, { minScore: AUTO_CONFIRM_THRESHOLD, minGap: MIN_SCORE_GAP });
+    const winner =
+      clearWinner && namesMatchAtLeast(clearWinner.candidate, local, AUTO_CONFIRM_NAME_FLOOR) ? clearWinner : null;
+    // Once tracks were compared, a candidate whose tracks weren't has not earned a match by name alone.
+    if (!winner || (resolved.size > 0 && !resolved.has(winner.candidate.id))) {
       return {
-        decision: top.score < AUTO_CONFIRM_THRESHOLD ? "needs_review" : "ambiguous",
+        decision: clearWinner || top.score < AUTO_CONFIRM_THRESHOLD ? "needs_review" : "ambiguous",
         score: top.score,
         top: top.candidate,
         detail: null,
@@ -161,26 +298,8 @@ export async function autoIdentifyAlbum({
       };
     }
 
-    const rgDetail = await lookupReleaseGroup(top.candidate.id);
-
-    // Dated release is the likely canonical pressing, but bonus/live/reissue editions
-    // share the same dated entry with different tracklists; try a couple more on mismatch.
-    const orderedReleaseIds = [rgDetail.releases.find((r) => r.date)?.id, ...rgDetail.releases.map((r) => r.id)].filter(
-      (id, i, arr): id is string => id != null && arr.indexOf(id) === i,
-    );
-
-    let releaseDetail: MbReleaseDetail | null = null;
-    for (const candidateReleaseId of orderedReleaseIds.slice(0, 3)) {
-      try {
-        const detail = await lookupRelease(candidateReleaseId);
-        releaseDetail = detail;
-        if (trackCount <= 0 || !detail.trackCount || Math.abs(detail.trackCount - trackCount) <= 1) {
-          break;
-        }
-      } catch {
-        // Non-fatal: try the next release, or fall through with RG data alone
-      }
-    }
+    const { detail: rgDetail, release: releaseDetail } =
+      resolved.get(top.candidate.id) ?? (await resolveReleaseGroup(top.candidate.id, trackCount));
 
     const combinedGenres = combineGenres(rgDetail.genres, releaseDetail?.genres ?? []);
     const combinedTags = combineGenres(rgDetail.tags, releaseDetail?.tags ?? []);

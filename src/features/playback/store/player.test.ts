@@ -49,6 +49,14 @@ function deferred<T>(): { promise: Promise<T>; resolve: (v: T) => void } {
   return { promise, resolve };
 }
 
+// The payload Rust sends with audio-format and track-advanced.
+function playingFormat(format: Partial<Record<string, string | number>> = {}, downloading = false) {
+  return {
+    format: { sample_rate: 44100, channels: 2, codec: "flac", output_rate: 44100, ...format },
+    downloading,
+  };
+}
+
 function makeTrack(id: string): CurrentTrack {
   return { id, title: `Track ${id}`, artist: "Artist", duration: 200 };
 }
@@ -551,6 +559,35 @@ async function driveTickerToEnqueue() {
 }
 
 describe("player store - gapless hand-off", () => {
+  it("a gapless hand-off shows the new track's own format", async () => {
+    await setupPlayingQueue(2);
+    emitTauriEvent("audio-format", playingFormat());
+    await driveTickerToEnqueue();
+
+    emitTauriEvent("track-advanced", playingFormat({ codec: "MP3", sample_rate: 48000, output_rate: 48000 }));
+
+    expect(usePlayerStore.getState().audioFormat).toEqual({
+      codec: "MP3",
+      sampleRate: 48000,
+      channels: 2,
+      outputRate: 48000,
+    });
+  });
+
+  it("a handed-over track whose download breaks is retried like a played one", async () => {
+    await setupPlayingQueue(2);
+    await driveTickerToEnqueue();
+    emitTauriEvent("track-advanced", playingFormat());
+    const handedOverUrl = usePlayerStore.getState().streamUrl;
+    await vi.advanceTimersByTimeAsync(0);
+
+    emitTauriEvent("audio-error", { url: handedOverUrl, message: "connection dropped", retryable: true });
+    await vi.advanceTimersByTimeAsync(2000);
+
+    const plays = invoke.mock.calls.filter((c) => c[0] === "audio_play");
+    expect(plays[plays.length - 1]?.[1]).toMatchObject({ url: handedOverUrl });
+  });
+
   describe("canGapless false cases (bullet 5)", () => {
     it("castDevice set: no audio_enqueue_next, no setNext warm", async () => {
       await setupPlayingQueue(3);
@@ -639,7 +676,7 @@ describe("player store - gapless hand-off", () => {
       await driveTickerToEnqueue();
       emitTauriEvent("gapless-cancelled", undefined);
 
-      emitTauriEvent("track-advanced", undefined);
+      emitTauriEvent("track-advanced", playingFormat());
 
       // Plain queueIndex+1 recompute (no enqueued track to follow), not the follow-the-track path.
       expect(usePlayerStore.getState().queueIndex).toBe(1);
@@ -663,7 +700,7 @@ describe("player store - gapless hand-off", () => {
       usePlayerStore.setState({ sleepTimerEndOfTrack: true });
       onInvoke("audio_pause", () => Promise.resolve(undefined));
 
-      emitTauriEvent("track-advanced", undefined);
+      emitTauriEvent("track-advanced", playingFormat());
 
       const state = usePlayerStore.getState();
       expect(state.queueIndex).toBe(1);
@@ -684,7 +721,7 @@ describe("player store - gapless hand-off", () => {
       await setupPlayingQueue(2);
       await driveTickerToEnqueue();
 
-      emitTauriEvent("track-advanced", undefined);
+      emitTauriEvent("track-advanced", playingFormat());
 
       expect(usePlayerStore.getState().isPlaying).toBe(true);
     });
@@ -769,7 +806,7 @@ describe("player store - gapless hand-off", () => {
       await setupPlayingQueue(3);
       await driveTickerToEnqueue();
 
-      emitTauriEvent("track-advanced", undefined);
+      emitTauriEvent("track-advanced", playingFormat());
 
       expect(usePlayerStore.getState().queueIndex).toBe(1);
       expect(usePlayerStore.getState().currentTrack?.id).toBe("1");
@@ -781,7 +818,7 @@ describe("player store - gapless hand-off", () => {
 
       usePlayerStore.getState().playNext(makeTrack("new")); // inserts at position 1
 
-      emitTauriEvent("track-advanced", undefined);
+      emitTauriEvent("track-advanced", playingFormat());
 
       expect(usePlayerStore.getState().currentTrack?.id).toBe("1");
       expect(usePlayerStore.getState().queueIndex).toBe(2);
@@ -793,7 +830,7 @@ describe("player store - gapless hand-off", () => {
 
       usePlayerStore.getState().moveQueueItem(1, 3); // track "1" now sits at index 3
 
-      emitTauriEvent("track-advanced", undefined);
+      emitTauriEvent("track-advanced", playingFormat());
 
       expect(usePlayerStore.getState().currentTrack?.id).toBe("1");
       expect(usePlayerStore.getState().queueIndex).toBe(3);
@@ -805,7 +842,7 @@ describe("player store - gapless hand-off", () => {
 
       usePlayerStore.getState().moveQueueItem(1, 2);
 
-      emitTauriEvent("track-advanced", undefined);
+      emitTauriEvent("track-advanced", playingFormat());
 
       expect(usePlayerStore.getState().currentTrack?.id).toBe("1");
     });
@@ -818,7 +855,7 @@ describe("player store - gapless hand-off", () => {
 
       usePlayerStore.getState().toggleShuffle();
       random.mockRestore();
-      emitTauriEvent("track-advanced", undefined);
+      emitTauriEvent("track-advanced", playingFormat());
 
       const state = usePlayerStore.getState();
       expect(state.currentTrack?.id).toBe("1");
@@ -891,7 +928,7 @@ describe("player store - gapless hand-off", () => {
       await vi.advanceTimersByTimeAsync(200);
 
       const enqueueCall = invoke.mock.calls.find((c) => c[0] === "audio_enqueue_next");
-      expect(enqueueCall?.[1]).toEqual({ url: streamUrlFor(tracks[1]!) });
+      expect(enqueueCall?.[1]).toEqual({ url: streamUrlFor(tracks[1]!), replayGain: 1 });
     });
 
     it("repeat changed late without changing the successor: the next track is fetched once", async () => {
@@ -923,7 +960,7 @@ describe("player store - gapless hand-off", () => {
 
       await usePlayerStore.getState().removeFromQueue(1); // removes track "1" while it's already handed to the engine
 
-      emitTauriEvent("track-advanced", undefined);
+      emitTauriEvent("track-advanced", playingFormat());
 
       // Still audibly playing "1" even though it's gone from the queue array.
       expect(usePlayerStore.getState().currentTrack?.id).toBe("1");
@@ -936,7 +973,7 @@ describe("player store - gapless hand-off", () => {
 
       await usePlayerStore.getState().startRadioFrom("replace", { tracks: [], seed: makeTrack("0") });
 
-      emitTauriEvent("track-advanced", undefined);
+      emitTauriEvent("track-advanced", playingFormat());
 
       expect(usePlayerStore.getState().currentTrack?.id).toBe("1");
       expect(usePlayerStore.getState().queueIndex).toBe(0);
@@ -1057,7 +1094,7 @@ describe("player store - gapless hand-off", () => {
 
       await usePlayerStore.getState().removeFromQueue(0); // removes "0", unrelated, before the enqueued "2"
 
-      emitTauriEvent("track-advanced", undefined);
+      emitTauriEvent("track-advanced", playingFormat());
 
       expect(usePlayerStore.getState().currentTrack?.id).toBe("2");
       expect(usePlayerStore.getState().queueIndex).toBe(1);
@@ -1067,7 +1104,7 @@ describe("player store - gapless hand-off", () => {
       await setupPlayingQueue(3);
       usePlayerStore.setState({ gapless: false }); // never reaches the enqueue branch
 
-      emitTauriEvent("track-advanced", undefined);
+      emitTauriEvent("track-advanced", playingFormat());
 
       expect(usePlayerStore.getState().queueIndex).toBe(1);
       expect(usePlayerStore.getState().currentTrack?.id).toBe("1");
@@ -1080,7 +1117,7 @@ describe("player store - gapless hand-off", () => {
       usePlayerStore.setState({ repeat: "repeat-all" });
       await driveTickerToEnqueue();
 
-      emitTauriEvent("track-advanced", undefined);
+      emitTauriEvent("track-advanced", playingFormat());
 
       const state = usePlayerStore.getState();
       expect(state.queueIndex).toBe(0);
@@ -1097,7 +1134,7 @@ describe("player store - gapless hand-off", () => {
       runtime.gaplessEnqueued = { track: queue[0]!, position: 0, wraps: true, wrapOrder: [0, 2, 1] };
 
       usePlayerStore.getState().toggleShuffle();
-      emitTauriEvent("track-advanced", undefined);
+      emitTauriEvent("track-advanced", playingFormat());
 
       const state = usePlayerStore.getState();
       expect(state.isShuffled).toBe(false);
@@ -1112,7 +1149,7 @@ describe("player store - gapless hand-off", () => {
       await driveTickerToEnqueue();
 
       usePlayerStore.setState({ repeat: "off" });
-      emitTauriEvent("track-advanced", undefined);
+      emitTauriEvent("track-advanced", playingFormat());
 
       const state = usePlayerStore.getState();
       expect(state.currentTrack?.id).toBe("0");
@@ -1131,7 +1168,7 @@ describe("player store - gapless hand-off", () => {
       // wrapOrder.length (3) no longer matches queue.length (2) while the position still wraps.
       await usePlayerStore.getState().removeFromQueue(1);
 
-      emitTauriEvent("track-advanced", undefined);
+      emitTauriEvent("track-advanced", playingFormat());
       randomSpy.mockRestore();
 
       const state = usePlayerStore.getState();
@@ -1165,7 +1202,7 @@ describe("player store - gapless hand-off", () => {
       usePlayerStore.setState({ repeat: "repeat-all" });
       await driveTickerToEnqueue();
 
-      expect(() => emitTauriEvent("track-advanced", undefined)).not.toThrow();
+      expect(() => emitTauriEvent("track-advanced", playingFormat())).not.toThrow();
       expect(usePlayerStore.getState().currentTrack?.id).toBe("0");
       expect(usePlayerStore.getState().queueIndex).toBe(0);
     });
@@ -1272,7 +1309,7 @@ describe("player store - buffering vs loading", () => {
     // local target isBuffering is deliberately left alone here.
     expect(usePlayerStore.getState().isBuffering).toBe(true);
 
-    emitTauriEvent("audio-format", { sample_rate: 44100, channels: 2, codec: "flac" });
+    emitTauriEvent("audio-format", playingFormat());
     expect(usePlayerStore.getState().isBuffering).toBe(false);
   });
 
@@ -1306,7 +1343,7 @@ describe("player store - buffering vs loading", () => {
     onInvoke("audio_play", () => Promise.resolve(undefined));
     await usePlayerStore.getState().play(track);
 
-    emitTauriEvent("audio-format", { sample_rate: 44100, channels: 2, codec: "flac" });
+    emitTauriEvent("audio-format", playingFormat());
     await vi.advanceTimersByTimeAsync(30000);
 
     expect(usePlayerStore.getState().error).toBeNull();
@@ -1325,11 +1362,46 @@ describe("player store - buffering vs loading", () => {
     // tracks must not leave trackA's deadline running alongside trackB's.
     expect(vi.getTimerCount()).toBe(timersAfterA);
 
-    emitTauriEvent("audio-format", { sample_rate: 44100, channels: 2, codec: "flac" });
+    emitTauriEvent("audio-format", playingFormat());
     await vi.advanceTimersByTimeAsync(30000);
 
     expect(usePlayerStore.getState().error).toBeNull();
     expect(usePlayerStore.getState().currentTrack?.id).toBe("b");
+  });
+
+  it("a mid-track rebuffer shows buffering until sound resumes", async () => {
+    onInvoke("audio_play", () => Promise.resolve(undefined));
+    await usePlayerStore.getState().play(makeTrack("a"));
+    emitTauriEvent("audio-format", playingFormat());
+
+    emitTauriEvent("audio-buffering", { buffering: true });
+    expect(usePlayerStore.getState().isBuffering).toBe(true);
+
+    emitTauriEvent("audio-buffering", { buffering: false });
+    expect(usePlayerStore.getState().isBuffering).toBe(false);
+  });
+
+  it("the stall watchdog leaves a rebuffering track alone", async () => {
+    onInvoke("audio_play", () => Promise.resolve(undefined));
+    onInvoke("audio_get_pos", () => Promise.resolve(12));
+    await usePlayerStore.getState().play(makeTrack("a"));
+    emitTauriEvent("audio-format", playingFormat());
+    await vi.advanceTimersByTimeAsync(400);
+
+    emitTauriEvent("audio-buffering", { buffering: true });
+    await vi.advanceTimersByTimeAsync(8000);
+
+    expect(invoke.mock.calls.filter((c) => c[0] === "audio_play")).toHaveLength(1);
+  });
+
+  it("the stall watchdog still restarts a track stuck without rebuffering", async () => {
+    onInvoke("audio_play", () => Promise.resolve(undefined));
+    onInvoke("audio_get_pos", () => Promise.resolve(12));
+    await usePlayerStore.getState().play(makeTrack("a"));
+    emitTauriEvent("audio-format", playingFormat());
+    await vi.advanceTimersByTimeAsync(8400);
+
+    expect(invoke.mock.calls.filter((c) => c[0] === "audio_play")).toHaveLength(2);
   });
 
   describe("stream URLs come from the builder App registers, never from a caller", () => {
@@ -1405,7 +1477,7 @@ describe("player store - buffering vs loading", () => {
     const track = makeTrack("a");
     onInvoke("audio_play", () => Promise.resolve(undefined));
     await usePlayerStore.getState().play(track);
-    emitTauriEvent("audio-format", { sample_rate: 44100, channels: 2, codec: "flac" });
+    emitTauriEvent("audio-format", playingFormat());
     expect(usePlayerStore.getState().isBuffering).toBe(false);
 
     emitTauriEvent("audio-error", { url: "http://test/a", message: "connection reset", retryable: true });
@@ -1528,6 +1600,61 @@ describe("player store - waveform prefetch gated on audible playback", () => {
     expect(countAfterSecondTick).toBe(countAfterFirstTick);
   });
 
+  function extractedIds() {
+    return invoke.mock.calls
+      .filter((c) => c[0] === "audio_extract_waveform")
+      .map((c) => (c[1] as { trackId: string }).trackId);
+  }
+
+  it("waits for the playing track's download before prefetching the next ones", async () => {
+    const tracks = makeWfTracks(3);
+    onInvoke("audio_play", () => Promise.resolve(undefined));
+    await usePlayerStore.getState().playQueue(tracks, 0);
+    emitTauriEvent("audio-format", playingFormat({}, true));
+
+    onInvoke("audio_get_pos", () => Promise.resolve(1));
+    await vi.advanceTimersByTimeAsync(200);
+    expect(extractedIds()).not.toContain(tracks[1]!.id);
+
+    emitTauriEvent("audio-downloaded", undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(extractedIds()).toEqual(expect.arrayContaining([tracks[1]!.id, tracks[2]!.id]));
+  });
+
+  it("a held prefetch runs once the same track reloads already downloaded", async () => {
+    const tracks = makeWfTracks(3);
+    onInvoke("audio_play", () => Promise.resolve(undefined));
+    await usePlayerStore.getState().playQueue(tracks, 0);
+    emitTauriEvent("audio-format", playingFormat({}, true));
+    onInvoke("audio_get_pos", () => Promise.resolve(1));
+    await vi.advanceTimersByTimeAsync(200);
+    expect(extractedIds()).not.toContain(tracks[1]!.id);
+
+    emitTauriEvent("audio-format", playingFormat({}, false));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(extractedIds()).toEqual(expect.arrayContaining([tracks[1]!.id, tracks[2]!.id]));
+  });
+
+  it("a download that ends after a skip doesn't prefetch for a track not yet audible", async () => {
+    const tracks = makeWfTracks(4);
+    onInvoke("audio_play", () => Promise.resolve(undefined));
+    await usePlayerStore.getState().playQueue(tracks, 0);
+    emitTauriEvent("audio-format", playingFormat({}, true));
+    onInvoke("audio_get_pos", () => Promise.resolve(1));
+    await vi.advanceTimersByTimeAsync(200);
+
+    onInvoke("audio_get_pos", () => Promise.resolve(0));
+    await usePlayerStore.getState().next();
+    emitTauriEvent("audio-format", playingFormat({}, true));
+    emitTauriEvent("audio-downloaded", undefined);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(extractedIds()).not.toContain(tracks[2]!.id);
+
+    onInvoke("audio_get_pos", () => Promise.resolve(1));
+    await vi.advanceTimersByTimeAsync(200);
+    expect(extractedIds()).toEqual(expect.arrayContaining([tracks[2]!.id, tracks[3]!.id]));
+  });
+
   it("does not prefetch upcoming tracks' waveforms while casting", async () => {
     const tracks = makeWfTracks(3);
     onInvoke("audio_play", () => Promise.resolve(undefined));
@@ -1563,6 +1690,39 @@ describe("player store - waveform prefetch gated on audible playback", () => {
       .map((c) => (c[1] as { trackId: string }).trackId);
     expect(prefetchedIds).not.toContain(tracks[1]!.id);
     expect(prefetchedIds).toContain(tracks[2]!.id);
+  });
+
+  it("shows the bars a prefetch built before the track started playing", async () => {
+    const tracks = makeWfTracks(3);
+    onInvoke("audio_play", () => Promise.resolve(undefined));
+    await usePlayerStore.getState().playQueue(tracks, 0);
+    onInvoke("audio_get_pos", () => Promise.resolve(1));
+    await vi.advanceTimersByTimeAsync(200);
+    const nextId = tracks[1]!.id;
+    emitTauriEvent("waveform_chunk", { track_id: nextId, offset: 0, peaks: [0.5, 0.8] });
+    emitTauriEvent("waveform_chunk", { track_id: nextId, offset: 2, peaks: [0.4, 1] });
+
+    await usePlayerStore.getState().next();
+    await vi.advanceTimersByTimeAsync(150);
+    emitTauriEvent("waveform_chunk", { track_id: nextId, offset: 4, peaks: [0.2, 0.6] });
+
+    expect(usePlayerStore.getState().waveformPeaks?.slice(0, 6)).toEqual([0.5, 0.8, 0.4, 1, 0.2, 0.6]);
+  });
+
+  it("shows a waveform that finished while the player was reading the cache", async () => {
+    const tracks = makeWfTracks(1);
+    const cacheRead = deferred<unknown[]>();
+    mockDb({ select: (sql: string) => (sql.includes("waveform_cache") ? cacheRead.promise : Promise.resolve([])) });
+    onInvoke("audio_play", () => Promise.resolve(undefined));
+    await usePlayerStore.getState().playQueue(tracks, 0);
+    await vi.advanceTimersByTimeAsync(0);
+
+    const peaks = Array.from({ length: 200 }, () => 0.5);
+    emitTauriEvent("waveform_complete", { track_id: tracks[0]!.id, peaks });
+    cacheRead.resolve([]);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(usePlayerStore.getState().waveformPeaks).toEqual(peaks);
   });
 
   it("does nothing when player.show_waveform is off", async () => {
@@ -1704,7 +1864,7 @@ describe("player store - sleep timer", () => {
 
     // clearSleepTimer only ever touches sleepTimerEndsAt/sleepTimerEndOfTrack; the gapless
     // hand-off already in flight is untouched, so track-advanced still follows it normally.
-    emitTauriEvent("track-advanced", undefined);
+    emitTauriEvent("track-advanced", playingFormat());
     expect(usePlayerStore.getState().currentTrack?.id).toBe("1");
     expect(invoke.mock.calls.filter((c) => c[0] === "audio_enqueue_next").length).toBe(enqueueCallsBefore);
   });
@@ -1716,8 +1876,38 @@ describe("player store - replay gain", () => {
   }
 
   function volumeCalls() {
-    return invoke.mock.calls.filter((c) => c[0] === "audio_volume").map((c) => (c[1] as { volume: number }).volume);
+    return invoke.mock.calls
+      .filter((c) => c[0] === "audio_replay_gain")
+      .map((c) => (c[1] as { replayGain: number }).replayGain);
   }
+
+  it("sink volume carries the user's volume only, never the track's gain", async () => {
+    usePlayerStore.setState({ currentTrack: trackWith({ trackGain: 6 }), replayGainMode: "track" });
+    await usePlayerStore.getState().setVolume(0.5);
+    const volumes = invoke.mock.calls.filter((c) => c[0] === "audio_volume").map((c) => c[1]);
+    expect(volumes).toEqual([{ volume: 0.25 }]);
+    expect(invoke.mock.calls.some((c) => c[0] === "audio_replay_gain")).toBe(false);
+  });
+
+  it("a track starts at its own gain, handed to the engine with the play", async () => {
+    onInvoke("audio_play", () => Promise.resolve(undefined));
+    usePlayerStore.setState({ replayGainMode: "track" });
+    await usePlayerStore.getState().play(trackWith({ trackGain: -6 }));
+    const play = last(invoke.mock.calls.filter((c) => c[0] === "audio_play"));
+    expect((play[1] as { replayGain: number }).replayGain).toBeCloseTo(10 ** (-6 / 20), 5);
+  });
+
+  it("the gapless next track's gain goes with the enqueue, not after the hand-off", async () => {
+    const tracks = [trackWith({ trackGain: 0 }), { ...makeTrack("next"), replayGain: { trackGain: -9 } }];
+    onInvoke("audio_play", () => Promise.resolve(undefined));
+    await usePlayerStore.getState().playQueue(tracks, 0);
+    usePlayerStore.setState({ gapless: true, replayGainMode: "track" });
+    onInvoke("audio_get_pos", () => Promise.resolve(160));
+    onInvoke("audio_enqueue_next", () => Promise.resolve(undefined));
+    await vi.advanceTimersByTimeAsync(200);
+    const enqueue = invoke.mock.calls.find((c) => c[0] === "audio_enqueue_next");
+    expect(enqueue?.[1]).toEqual({ url: streamUrlFor(tracks[1]!), replayGain: expect.closeTo(10 ** (-9 / 20), 5) });
+  });
 
   it("mode 'off' applies unity gain regardless of tags", async () => {
     usePlayerStore.setState({ currentTrack: trackWith({ trackGain: -10 }), volume: 1 });
@@ -2116,6 +2306,21 @@ describe("player store - loadSettings restore_on_startup (SQLite path)", () => {
     expect(state.replayGainFallbackGain).toBe(-15);
   });
 
+  it("applies the stream quality cap before anything else reads it at startup", async () => {
+    const urls = await import("../../../clients/navidromeUrls");
+    mockSettingsDb({ "stream.max_bitrate": "192" });
+    try {
+      await usePlayerStore.getState().loadSettings();
+
+      const query = new URL(urls.getStreamUrl("http://srv", "alice", { type: "apikey", apiKey: "k" }, "tr-1"))
+        .searchParams;
+      expect(query.get("maxBitRate")).toBe("192");
+      expect(query.get("format")).toBe("mp3");
+    } finally {
+      urls.setStreamMaxBitrate(0);
+    }
+  });
+
   it("restores a Raw cast quality as raw instead of the 320 kbps default", async () => {
     const renderer = {
       name: "Speaker",
@@ -2134,7 +2339,7 @@ describe("player store - loadSettings restore_on_startup (SQLite path)", () => {
     const localTarget = runtime.activeTarget;
     try {
       await usePlayerStore.getState().loadSettings();
-      await runtime.activeTarget.load("http://srv/rest/stream?id=1&maxBitRate=128", makeTrack("1"));
+      await runtime.activeTarget.load("http://srv/rest/stream?id=1&maxBitRate=128", makeTrack("1"), 1);
       runtime.activeTarget.pause(0);
     } finally {
       runtime.activeTarget = localTarget;
@@ -2252,7 +2457,7 @@ describe("player store - loadSettings restore_on_startup (SQLite path)", () => {
       await vi.advanceTimersByTimeAsync(0);
 
       expect(runtime.activeTarget).toBeInstanceOf(LocalTarget);
-      expect(invoke).toHaveBeenCalledWith("audio_play", { url: "http://test/1" });
+      expect(invoke).toHaveBeenCalledWith("audio_play", { url: "http://test/1", replayGain: 1 });
       const state = usePlayerStore.getState();
       expect(state.error).toBeNull();
       expect(state.isPlaying).toBe(true);

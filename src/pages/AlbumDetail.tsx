@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { getCoverArtUrl } from "../clients/navidromeUrls";
 import { AlbumGenreEditor } from "../components/AlbumGenreEditor";
 import { AlbumGrid } from "../components/AlbumGrid";
@@ -8,20 +8,13 @@ import { canChooseCover } from "../features/covers/albumCoverOverrides";
 import { CoverPickerDialog } from "../features/covers/CoverPickerDialog";
 import { useCoverPickerDialogs } from "../features/covers/useCoverPickerDialogs";
 import { AlbumIdentifyDialog } from "../features/enrichment/components/IdentifyDialog";
-import {
-  mbReleaseFacts,
-  useAlbumIdentity,
-  useConfirmedArtistMbid,
-  useRecordFailedLookup,
-  useSaveAlbumIdentity,
-} from "../features/enrichment/hooks/useAlbumIdentity";
+import { useAlbumIdentity } from "../features/enrichment/hooks/useAlbumIdentity";
 import { useAutoIdentifyAlbum } from "../features/enrichment/hooks/useAutoIdentifyAlbum";
 import { useEnrichAlbum } from "../features/enrichment/hooks/useEnrichAlbum";
 import { useEnrichAlbumTracks } from "../features/enrichment/hooks/useEnrichAlbumTracks";
 import { useEnrichArtist } from "../features/enrichment/hooks/useEnrichArtist";
 import { useSimilarArtistAlbums } from "../features/enrichment/hooks/useSimilarArtistAlbums";
 import { useSimilarInLibrary } from "../features/enrichment/hooks/useSimilarInLibrary";
-import { albumShapeOf } from "../features/enrichment/lib/fuzzyMatch";
 import { usePlayerStore } from "../features/playback/store/player";
 import type { CurrentTrack } from "../features/playback/store/playerTypes";
 import { usePlaylists } from "../features/playlists/usePlaylists";
@@ -41,7 +34,6 @@ import type { ServerWithCredential } from "../hooks/useServer";
 import { useBoolSetting, useSetting } from "../hooks/useSetting";
 import { useTracks } from "../hooks/useTracks";
 import { fetchAlbumTracks } from "../lib/albumTracks";
-import { QK } from "../lib/queryKeys";
 import { shuffleArray } from "../lib/shuffle";
 import { useTrackListSessionStore } from "../store/trackListSessionStore";
 import type { AlbumRow, TrackRow } from "../types/library";
@@ -57,6 +49,7 @@ import {
   useTrackTagGenres,
   useUnmatchedGenreCount,
 } from "./album/albumGenres";
+import { refreshAlbumTags } from "./album/refreshAlbumTags";
 import { TrackContextMenu } from "./album/TrackContextMenu";
 import "./AlbumDetail.css";
 import { replayGainFromRow } from "../lib/replayGainRow";
@@ -166,59 +159,29 @@ export function AlbumDetail({
     setIsTagRefreshing(true);
     setTagRefreshError(null);
     try {
-      await doSyncTracks();
-      await normalizeAlbum(album.id);
-      await queryClient.invalidateQueries({ queryKey: QK.normalizedTags(album.id) });
-      await queryClient.invalidateQueries({ queryKey: QK.albumUnmatchedGenres(album.id) });
+      await refreshAlbumTags({
+        albumId: album.id,
+        serverId: album.server_id,
+        isAutoIdentifyOn: isMbAutoIdentifyLoaded && mbAutoIdentify,
+        queryClient,
+        syncTracks: doSyncTracks,
+        normalize: normalizeAlbum,
+      });
     } catch (err) {
       console.error("AlbumDetail: tag refresh failed", err);
       setTagRefreshError("Refresh failed. Check the server connection and try again.");
     } finally {
       setIsTagRefreshing(false);
     }
-  }, [album.id, isTagRefreshing, queryClient, doSyncTracks]);
+  }, [album.id, album.server_id, isTagRefreshing, isMbAutoIdentifyLoaded, mbAutoIdentify, queryClient, doSyncTracks]);
   const [playAction] = useSetting("album.play_action", "replace");
 
-  const saveIdentity = useSaveAlbumIdentity();
-  const recordFailed = useRecordFailedLookup();
-
-  const { data: confirmedArtistMbid } = useConfirmedArtistMbid(album.artist ?? "");
-
-  const { data: autoResult, isFetching: autoIdentifyFetching } = useAutoIdentifyAlbum({
+  const { isFetching: autoIdentifyFetching } = useAutoIdentifyAlbum({
     albumId: album.id,
     serverId: album.server_id,
-    artist: album.artist ?? "",
-    album: album.name,
-    ...albumShapeOf(tracks ?? []),
-    year: album.year,
-    confirmedArtistMbid,
+    trackCount: tracks?.length ?? 0,
     existingIdentity: albumIdentity,
   });
-
-  useEffect(() => {
-    if (!autoResult) return;
-    const { decision, score, detail, release, combinedGenres, combinedTags } = autoResult;
-
-    if (decision === "auto_confirmed" && detail) {
-      saveIdentity.mutate({
-        albumId: album.id,
-        mbReleaseGroupId: detail.id,
-        mbReleaseId: release?.id ?? null,
-        mbArtistId: detail.artistMbid,
-        lastfmArtistName: null,
-        lastfmAlbumName: null,
-        lastfmMatchConfirmed: false,
-        combinedGenres,
-        combinedTags,
-        ...mbReleaseFacts(release, detail),
-        autoMatched: true,
-        matchScore: Math.round(score * 100),
-      });
-    } else if (decision !== "error") {
-      recordFailed.mutate({ albumId: album.id, matchScore: Math.round(score * 100) });
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoResult?.decision, album.id]);
 
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; track: TrackRow } | null>(null);
   const [drawerState, setDrawerState] = useState<DrawerState | null>(null);
@@ -395,8 +358,6 @@ export function AlbumDetail({
           serverId={album.server_id}
           artist={album.artist ?? ""}
           album={album.name}
-          year={album.year}
-          confirmedArtistMbid={confirmedArtistMbid}
           onClose={coverDialogs.closeIdentify}
         />
       )}

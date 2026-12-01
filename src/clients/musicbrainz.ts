@@ -1,8 +1,9 @@
 // plugin-http rather than fetch so the User-Agent MB requires can be set. 1100 ms between
 // requests; genres are RG plus the matched release only, not every pressing.
 
+import { awaitHostBudget, makeHostBudget } from "../lib/hostBudget";
 import { isMbid } from "../lib/mbid";
-import { makeRateLimiter } from "../lib/rateLimiter";
+import { isTransientMbFailure, MB_MAX_ATTEMPTS, mbRetryDelayMs, parseRetryAfterMs } from "../lib/mbRetry";
 import { boundedNativeFetch } from "./boundedFetch";
 
 const MB_BASE = "https://musicbrainz.org/ws/2/";
@@ -11,7 +12,7 @@ const APP_VERSION = "0.1.0";
 const USER_AGENT = `Canon/${APP_VERSION} ( https://github.com/jellybrigade/canon )`;
 
 // MB enforces ≤ 1 req/sec; use 1100 ms for safe margin
-const rateLimit = makeRateLimiter(1100);
+const budget = makeHostBudget(1100);
 
 export interface MbGenre {
   name: string;
@@ -65,6 +66,16 @@ export interface MbReleaseDetail {
   tags: MbGenre[];
   /** Total track count summed across all media (discs), null if MB didn't report media. */
   trackCount: number | null;
+  /** Every disc's tracks in release order; null if MB didn't report media. */
+  tracks: MbReleaseTrack[] | null;
+}
+
+export interface MbReleaseTrack {
+  disc: number;
+  /** Position on its disc, from 1. */
+  position: number;
+  title: string;
+  lengthSeconds: number | null;
 }
 
 export interface MbArtistCandidate {
@@ -93,14 +104,36 @@ export class MusicBrainzError extends Error {
   constructor(
     path: string,
     readonly status: number,
+    /** The server's Retry-After, when it sent one. */
+    readonly retryAfterMs: number | null = null,
   ) {
     super(`MusicBrainz ${path} returned ${status}`);
     this.name = "MusicBrainzError";
   }
 }
 
+// A rate limit or overload holds every MusicBrainz caller off, not just the one that saw it.
+const COOLDOWN_STATUSES = new Set([429, 503]);
+
 async function mbGet<T>(path: string, params: Record<string, string> = {}): Promise<T> {
-  await rateLimit();
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await mbGetOnce<T>(path, params);
+    } catch (e) {
+      if (!isTransientMbFailure(e)) throw e;
+      const retryAfterMs = e instanceof MusicBrainzError ? e.retryAfterMs : null;
+      const delay = mbRetryDelayMs(attempt, retryAfterMs);
+      const isCooldown = e instanceof MusicBrainzError && COOLDOWN_STATUSES.has(e.status);
+      // Set even on the last attempt: the next album's lookup must wait too.
+      if (isCooldown) budget.cooldownUntil = Math.max(budget.cooldownUntil, Date.now() + delay);
+      if (attempt >= MB_MAX_ATTEMPTS) throw e;
+      if (!isCooldown) await new Promise((r) => setTimeout(r, delay));
+    }
+  }
+}
+
+async function mbGetOnce<T>(path: string, params: Record<string, string>): Promise<T> {
+  await awaitHostBudget(budget);
   const url = new URL(path, MB_BASE);
   url.searchParams.set("fmt", "json");
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
@@ -111,7 +144,7 @@ async function mbGet<T>(path: string, params: Record<string, string> = {}): Prom
   });
 
   if (!res.ok) {
-    throw new MusicBrainzError(path, res.status);
+    throw new MusicBrainzError(path, res.status, parseRetryAfterMs(res.headers.get("Retry-After"), Date.now()));
   }
   return res.json() as Promise<T>;
 }
@@ -220,13 +253,30 @@ interface MbLookupReleaseResponse {
     label?: { name: string };
     "catalog-number"?: string;
   }>;
-  media?: Array<{ "track-count"?: number }>;
+  media?: Array<{
+    position?: number;
+    "track-count"?: number;
+    tracks?: Array<{ position?: number; title?: string; length?: number | null }>;
+  }>;
   "release-group"?: { id: string };
+}
+
+const MS_PER_SECOND = 1000;
+
+function releaseTracksOf(media: NonNullable<MbLookupReleaseResponse["media"]>): MbReleaseTrack[] {
+  return media.flatMap((medium, mediumIndex) =>
+    (medium.tracks ?? []).map((track, trackIndex) => ({
+      disc: medium.position ?? mediumIndex + 1,
+      position: track.position ?? trackIndex + 1,
+      title: track.title ?? "",
+      lengthSeconds: track.length ? Math.round(track.length / MS_PER_SECOND) : null,
+    })),
+  );
 }
 
 export async function lookupRelease(releaseMbid: string): Promise<MbReleaseDetail> {
   const data = await mbGet<MbLookupReleaseResponse>(`release/${releaseMbid}`, {
-    inc: "genres+tags+labels+media+release-groups",
+    inc: "genres+tags+labels+media+recordings+release-groups",
   });
 
   const labelInfo = data["label-info"]?.[0];
@@ -243,6 +293,7 @@ export async function lookupRelease(releaseMbid: string): Promise<MbReleaseDetai
     genres: (data.genres ?? []).map((g) => ({ name: g.name, count: g.count })),
     tags: (data.tags ?? []).map((t) => ({ name: t.name, count: t.count })),
     trackCount: trackCount && trackCount > 0 ? trackCount : null,
+    tracks: data.media ? releaseTracksOf(data.media) : null,
   };
 }
 

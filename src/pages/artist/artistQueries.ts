@@ -11,6 +11,7 @@ import { REPLAY_GAIN_COLUMNS, type ReplayGainColumns, replayGainFromRow } from "
 import type { AlbumRow } from "../../types/library";
 import type { Server } from "../../types/server";
 
+export const POPULAR_TRACKS_MIN = 5;
 export const POPULAR_TRACKS_MAX = 10;
 
 export interface TopTrack extends ReplayGainColumns {

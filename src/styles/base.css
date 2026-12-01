@@ -352,7 +352,7 @@ button.primary:hover:not(:disabled) {
 
 /* Pause all CSS animations while window unfocused - reduces WebKitGTK GPU
    compositor load during focus loss/regain, the trigger condition for the
-   freeze/thaw crash in known-issues.md. Ported from psysonic. */
+   freeze/thaw crash in known-issues.md. */
 html[data-app-blurred] * {
   animation-play-state: paused;
 }

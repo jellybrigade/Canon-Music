@@ -1,0 +1,260 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../../../db", () => ({ getDb: vi.fn() }));
+vi.mock("@tauri-apps/plugin-http", () => ({ fetch: vi.fn() }));
+vi.mock("../../../lib/rateLimiter", () => ({ makeRateLimiter: () => async () => {} }));
+vi.mock("../../../lib/mbRetry", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../lib/mbRetry")>()),
+  mbRetryDelayMs: () => 0,
+}));
+vi.mock("../../../clients/lastfm", () => ({
+  fetchArtistInfo: vi.fn().mockResolvedValue({
+    bio: "bio",
+    listeners: 1,
+    playcount: 2,
+    similar: [],
+    topTags: [],
+    imageUrl: null,
+  }),
+}));
+vi.mock("../lib/tagNormalize", () => ({ normalizeAlbum: vi.fn().mockResolvedValue(undefined) }));
+
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { createElement, type ReactNode } from "react";
+import { fetchArtistInfo } from "../../../clients/lastfm";
+import { getDb } from "../../../db";
+import { __resetSettingCache } from "../../../hooks/useSetting";
+import { MB_MAX_ATTEMPTS } from "../../../lib/mbRetry";
+import { createMigratedTestDb, type FakeDatabase, holdSettingReads } from "../../../test/sqlite";
+import { MAX_CONSECUTIVE_IDENTIFY_ERRORS } from "../../enrichment/lib/backgroundIdentify";
+import { normalizeAlbum } from "../lib/tagNormalize";
+import { useTagsStore } from "../store/tags";
+import { runEnrichment, useBackgroundNormalizer } from "./useBackgroundNormalizer";
+
+const SERVER = "srv-a";
+let db: FakeDatabase;
+let queryClient: QueryClient;
+
+function wrapper({ children }: { children: ReactNode }) {
+  return createElement(QueryClientProvider, { client: queryClient }, children);
+}
+
+const releaseJson = (id: string) => ({
+  id,
+  title: id,
+  date: "2020-01-01",
+  "release-group": { id: `group-of-${id}` },
+  media: [{ "track-count": 1 }],
+  genres: [],
+});
+const groupJson = (id: string) => ({
+  id,
+  title: id,
+  "first-release-date": "2020-01-01",
+  "primary-type": "Album",
+  "artist-credit": [{ name: "Artist", artist: { id: "artist-mbid", name: "Artist" } }],
+  releases: [],
+});
+
+// A tagged release named "bad-*" answers 502 every attempt; any other tagged release confirms; a search finds nothing.
+async function answer(input: unknown): Promise<Response> {
+  const url = String(input);
+  const release = /\/release\/([^?/]+)/.exec(url)?.[1];
+  if (release?.startsWith("bad-")) return new Response("", { status: 502 });
+  if (release) return new Response(JSON.stringify(releaseJson(release)), { status: 200 });
+  const group = /\/release-group\/([^?/]+)/.exec(url)?.[1];
+  if (group) return new Response(JSON.stringify(groupJson(group)), { status: 200 });
+  return new Response(JSON.stringify({ "release-groups": [] }), { status: 200 });
+}
+
+const mbCalls = () => vi.mocked(tauriFetch).mock.calls.length;
+const now = () => Math.floor(Date.now() / 1000);
+
+function addAlbum(
+  id: string,
+  { server = SERVER, tag = null, isStale = false }: { server?: string; tag?: string | null; isStale?: boolean } = {},
+) {
+  db.raw
+    .prepare(
+      "INSERT INTO albums (id, server_id, server_type, name, artist, mb_release_id, computed_at) VALUES (?, ?, 'navidrome', ?, 'Artist', ?, ?)",
+    )
+    .run(id, server, id, tag, isStale ? null : now());
+  db.raw
+    .prepare(
+      "INSERT INTO tracks (id, server_id, server_type, title, album_id, duration) VALUES (?, ?, 'navidrome', 'T', ?, 200)",
+    )
+    .run(`track-of-${id}`, server, id);
+}
+
+const identifiedGroup = (albumId: string) =>
+  (
+    db.raw.prepare("SELECT mb_release_group_id FROM album_identity WHERE album_id = ?").get(albumId) as
+      | { mb_release_group_id: string | null }
+      | undefined
+  )?.mb_release_group_id ?? null;
+
+const artistEnriched = () =>
+  db.raw.prepare("SELECT enriched_at FROM artist_identity WHERE artist_name = 'slowdive'").get() !== undefined;
+
+beforeEach(async () => {
+  __resetSettingCache();
+  queryClient = new QueryClient();
+  db = await createMigratedTestDb();
+  vi.mocked(getDb).mockResolvedValue(db as unknown as Awaited<ReturnType<typeof getDb>>);
+  vi.mocked(tauriFetch).mockImplementation(answer);
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  useTagsStore.setState({ pullProgress: null, enrichmentPending: null });
+  db.raw
+    .prepare("INSERT INTO artists (id, server_id, server_type, name) VALUES ('srv-a:ar-1', 'srv-a', 'navidrome', ?)")
+    .run("slowdive");
+});
+
+afterEach(async () => {
+  // The pass is fire-and-forget; let it settle so the next test's pass isn't refused as already running.
+  await waitFor(() => expect(useTagsStore.getState().pullProgress).toBeNull());
+  cleanup();
+  vi.restoreAllMocks();
+  vi.mocked(tauriFetch).mockReset();
+  vi.mocked(normalizeAlbum).mockClear();
+  vi.mocked(fetchArtistInfo).mockClear();
+});
+
+describe("background identify pass", () => {
+  it("identifies the active server's unidentified albums and normalizes only those it identified", async () => {
+    addAlbum("fresh-tagged", { tag: "good-1", isStale: true });
+    db.raw
+      .prepare(
+        "INSERT INTO album_identity (album_id, looked_up_at, match_score, auto_matched, lastfm_match_confirmed) VALUES ('fresh-tagged', ?, 0, 0, 0)",
+      )
+      .run(now() - 1);
+    addAlbum("not-found");
+    addAlbum("other-server", { server: "srv-b", tag: "good-2" });
+    addAlbum("already-identified", { tag: "good-3" });
+    db.raw
+      .prepare(
+        "INSERT INTO album_identity (album_id, mb_release_group_id, auto_matched, lastfm_match_confirmed) VALUES ('already-identified', 'kept', 0, 0)",
+      )
+      .run();
+
+    renderHook(() => useBackgroundNormalizer(SERVER), { wrapper });
+
+    await waitFor(() => expect(artistEnriched()).toBe(true));
+    expect(identifiedGroup("fresh-tagged")).toBe("group-of-good-1");
+    expect(identifiedGroup("other-server")).toBeNull();
+    expect(identifiedGroup("already-identified")).toBe("kept");
+    const askedUrls = vi.mocked(tauriFetch).mock.calls.map(([input]) => String(input));
+    expect(askedUrls.some((url) => url.includes("good-2") || url.includes("good-3"))).toBe(false);
+    expect(vi.mocked(normalizeAlbum).mock.calls).toEqual([["fresh-tagged"]]);
+  });
+
+  it("asks MusicBrainz nothing until both settings are read back, nor with auto identify off", async () => {
+    addAlbum("tagged", { tag: "good-1" });
+    db.raw.prepare("INSERT INTO settings (key, value) VALUES ('mb.auto_identify', 'false')").run();
+    const releaseSettings = holdSettingReads(db, "mb.auto_identify");
+
+    renderHook(() => useBackgroundNormalizer(SERVER), { wrapper });
+    await act(async () => {});
+    expect(fetchArtistInfo).not.toHaveBeenCalled();
+
+    await act(async () => releaseSettings());
+    await waitFor(() => expect(artistEnriched()).toBe(true));
+    expect(mbCalls()).toBe(0);
+  });
+
+  it("asks MusicBrainz nothing with background refresh off", async () => {
+    addAlbum("tagged", { tag: "good-1" });
+    db.raw.prepare("INSERT INTO settings (key, value) VALUES ('tags.auto_refresh', 'false')").run();
+
+    renderHook(() => useBackgroundNormalizer(SERVER), { wrapper });
+    await act(async () => {});
+    await act(async () => {});
+
+    expect(mbCalls()).toBe(0);
+  });
+
+  it("waits for the active server to be known before the pass", async () => {
+    addAlbum("tagged", { tag: "good-1" });
+    const { rerender } = renderHook(({ serverId }) => useBackgroundNormalizer(serverId), {
+      wrapper,
+      initialProps: { serverId: undefined as string | undefined },
+    });
+    await act(async () => {});
+    await act(async () => {});
+    expect(fetchArtistInfo).not.toHaveBeenCalled();
+
+    rerender({ serverId: SERVER });
+    await waitFor(() => expect(identifiedGroup("tagged")).toBe("group-of-good-1"));
+  });
+
+  it("neither asks nor waits for unidentified albums past the ask threshold", async () => {
+    for (let i = 0; i < 301; i++) addAlbum(`album-${String(i).padStart(3, "0")}`);
+
+    renderHook(() => useBackgroundNormalizer(SERVER), { wrapper });
+
+    await waitFor(() => expect(artistEnriched()).toBe(true));
+    expect(useTagsStore.getState().enrichmentPending).toBeNull();
+    expect(db.queryLog.some((q) => q.sql.includes("enrichment.snooze_until"))).toBe(false);
+    const askedAlbums = db.raw
+      .prepare("SELECT COUNT(*) AS n FROM album_identity WHERE looked_up_at IS NOT NULL")
+      .get() as { n: number };
+    expect(askedAlbums.n).toBe(301);
+  });
+
+  it("still identifies when stale metadata is past the ask threshold", async () => {
+    const insertArtist = db.raw.prepare(
+      "INSERT INTO artists (id, server_id, server_type, name) VALUES (?, 'srv-a', 'navidrome', ?)",
+    );
+    for (let i = 0; i < 300; i++) insertArtist.run(`srv-a:extra-${i}`, `extra ${i}`);
+    addAlbum("tagged", { tag: "good-1" });
+
+    renderHook(() => useBackgroundNormalizer(SERVER), { wrapper });
+
+    await waitFor(() => expect(identifiedGroup("tagged")).toBe("group-of-good-1"));
+    await waitFor(() => expect(useTagsStore.getState().enrichmentPending).toBe(301));
+    expect(fetchArtistInfo).not.toHaveBeenCalled();
+  });
+
+  it(`stops identifying after ${MAX_CONSECUTIVE_IDENTIFY_ERRORS} failed lookups in a row, and the metadata still runs`, async () => {
+    for (let i = 1; i <= MAX_CONSECUTIVE_IDENTIFY_ERRORS + 1; i++) addAlbum(`album-${i}`, { tag: `bad-${i}` });
+
+    renderHook(() => useBackgroundNormalizer(SERVER), { wrapper });
+
+    await waitFor(() => expect(artistEnriched()).toBe(true));
+    expect(mbCalls()).toBe(MAX_CONSECUTIVE_IDENTIFY_ERRORS * MB_MAX_ATTEMPTS);
+  });
+
+  it(`keeps going after ${MAX_CONSECUTIVE_IDENTIFY_ERRORS - 1} failed lookups and a success`, async () => {
+    const errors = MAX_CONSECUTIVE_IDENTIFY_ERRORS - 1;
+    for (let i = 1; i <= errors; i++) addAlbum(`album-${i}`, { tag: `bad-${i}` });
+    addAlbum(`album-${errors + 1}`, { tag: "good-1" });
+    addAlbum(`album-${errors + 2}`, { tag: "bad-late" });
+    addAlbum(`album-${errors + 3}`, { tag: "good-2" });
+
+    renderHook(() => useBackgroundNormalizer(SERVER), { wrapper });
+
+    await waitFor(() => expect(artistEnriched()).toBe(true));
+    expect(identifiedGroup(`album-${errors + 3}`)).toBe("group-of-good-2");
+  });
+});
+
+describe("runEnrichment", () => {
+  it("identifies too, and a second run over identified albums asks MusicBrainz nothing", async () => {
+    db.raw
+      .prepare(
+        "INSERT INTO servers (id, type, display_name, url, username) VALUES (?, 'navidrome', 'Home', 'http://x', 'u')",
+      )
+      .run(SERVER);
+    addAlbum("tagged", { tag: "good-1" });
+
+    await runEnrichment(queryClient);
+    expect(identifiedGroup("tagged")).toBe("group-of-good-1");
+    const callsAfterFirst = mbCalls();
+    expect(callsAfterFirst).toBeGreaterThan(0);
+
+    await runEnrichment(queryClient);
+    expect(mbCalls()).toBe(callsAfterFirst);
+  });
+});

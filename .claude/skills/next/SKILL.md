@@ -21,7 +21,7 @@ Paths are relative to the repo root, never this skill's dir.
 
 ## 2. Verify bugs
 
-Bug items only (skip for features): one `caveman:cavecrew-investigator` answers separately (a) does the symptom exist today (check `git log`, `git tag --contains`), (b) is the stated cause the real cause. Wrong cause: rewrite the item, tell the user, proceed. Not found or already fixed: delete it from donow and what-to-do, report evidence, take the next item (already fixed but unreleased: say `/release` is the work).
+Bug items only (skip for features): one `pi-research` run (Bash, background), never an investigator/Explore/general-purpose agent or hand greps, answers separately (a) does the symptom exist today (check `git log`, `git tag --contains`), (b) is the stated cause the real cause. feature-dev-bound item: the same run also covers phase 2's mapping questions. `code-explorer` only as the fallback named in section 5. Wrong cause: rewrite the item, tell the user, proceed. Not found or already fixed: delete it from donow and what-to-do, report evidence, take the next item (already fixed but unreleased: say `/release` is the work).
 
 ## 3. Choose the track
 
@@ -40,7 +40,7 @@ Bug items only (skip for features): one `caveman:cavecrew-investigator` answers 
 Invoke the `feature-dev:feature-dev` skill with the item text (title, detail section, any donow notes) as the request. Follow its phases, with these Canon rules on top:
 
 - **Phase 1 Discovery**: the item is the request. Don't ask the user to confirm an understanding that the item already states; draft the `Done when` points here.
-- **Phase 2 Exploration**: the `code-explorer` agents cover (a) precedent in `~/Projects/_ref/` (psysonic first for anything Rust or playback): files, pattern, gotchas; (b) where it slots into Canon: what data exists, schema/API changes, the store or query layer it touches; (c) for UI, the closest existing component and its tokens. Give each the AGENTS.md rules that apply to its area.
+- **Phase 2 Exploration**: `pi-research` runs cover (a) precedent in the reference projects: files, pattern, gotchas; (b) where it slots into Canon: what data exists, schema/API changes, the store or query layer it touches; (c) for UI, the closest existing component and its tokens. Give each the AGENTS.md rules that apply to its area.
 - **Phase 3 Questions**: ask everything in one message, together with the drafted `Done when` points so the user can correct them. Each answer that fixes behavior becomes a `docs/decisions.md` entry. No open questions → say so and move on.
 - **Phase 4 Architecture**: the `code-architect` agents get the AGENTS.md constraints that bind this change (Rust scope, keychain, migrations, `library_write/` transactions, tokens, Biome/clippy rules). Present the recommendation and wait for approval. Work too big for one session → write the approved plan as `instructions/<slug>.md` (section 6) and implement only its first phase now.
 - **Phase 5 Implementation**: test-first per AGENTS.md, waste assertions where they apply. Don't launch the app or screenshot.

@@ -1,6 +1,7 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ChevronDown, Disc, ExternalLink, GitMerge, Mic2, MoreHorizontal, Play, Radio, Shuffle } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { resolvePortraitUrl } from "../clients/lastfm";
 import { AlbumGrid } from "../components/AlbumGrid";
 import { TourCard } from "../components/TourCard";
@@ -26,6 +27,7 @@ import { useBoolSetting } from "../hooks/useSetting";
 import { extractAccent } from "../lib/artColor";
 import { mostPlayedHere } from "../lib/artistRanking";
 import { plural } from "../lib/plural";
+import { tracksPath } from "../lib/routes";
 import { shuffleArray } from "../lib/shuffle";
 import type { AlbumRow, ArtistRow } from "../types/library";
 import { ContextMenu } from "../ui/ContextMenu";
@@ -33,6 +35,7 @@ import {
   buildTrackObj,
   lastfmOnlyTracks,
   POPULAR_TRACKS_MAX,
+  POPULAR_TRACKS_MIN,
   type TopTrack,
   useAppearsOnAlbums,
   useArtistGenres,
@@ -41,6 +44,7 @@ import {
   useMatchedTracks,
   usePopularTrackRanking,
 } from "./artist/artistQueries";
+import { FavoritesColumn } from "./artist/FavoritesColumn";
 import { groupAlbums, type ReleaseGroup } from "./artist/releaseGroups";
 import { SimilarArtistCard } from "./artist/SimilarArtistCard";
 import { formatCount, TrackRow } from "./artist/TrackRow";
@@ -55,7 +59,6 @@ interface Props {
   onSelectArtist?: (artistName: string) => void;
 }
 
-const POPULAR_TRACKS_MIN = 5;
 const ESSENTIAL_MIN_ALBUMS = 3;
 const ESSENTIAL_RATIO = 0.25;
 
@@ -109,6 +112,7 @@ export function ArtistDetail({ artist, serverWithCredential, onClose, onSelectAl
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const { lovedTrackIds } = useLoved();
+  const navigate = useNavigate();
 
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; track: TopTrack } | null>(null);
 
@@ -404,26 +408,26 @@ export function ArtistDetail({ artist, serverWithCredential, onClose, onSelectAl
               )}
 
               {lovedTracks.length > 0 && (
-                <div className="artist-popfav-col">
-                  <h2 className="artist-section-title">Favorites</h2>
-                  <div className="artist-top-tracks">
-                    {lovedTracks.map((track) => (
-                      <TrackRow
-                        key={track.id}
-                        track={track}
-                        rank={-1}
-                        currentTrack={currentTrack}
-                        isPlaying={isPlaying}
-                        server={server}
-                        onPlay={handlePlayTrack}
-                        lastfmPlaycount={track.lastfmPlaycount}
-                        lastfmCombined={track.lastfmCombined}
-                        onAlbumClick={handleAlbumClick}
-                        onContextMenu={handleTrackContextMenu}
-                      />
-                    ))}
-                  </div>
-                </div>
+                <FavoritesColumn
+                  tracks={lovedTracks}
+                  limit={popularExpanded ? POPULAR_TRACKS_MAX : POPULAR_TRACKS_MIN}
+                  onSeeAll={() => navigate(tracksPath({ lovedOnly: true, artistName: artist.name }))}
+                  renderRow={(track, rank) => (
+                    <TrackRow
+                      key={track.id}
+                      track={track}
+                      rank={rank}
+                      currentTrack={currentTrack}
+                      isPlaying={isPlaying}
+                      server={server}
+                      onPlay={handlePlayTrack}
+                      lastfmPlaycount={track.lastfmPlaycount}
+                      lastfmCombined={track.lastfmCombined}
+                      onAlbumClick={handleAlbumClick}
+                      onContextMenu={handleTrackContextMenu}
+                    />
+                  )}
+                />
               )}
             </div>
 

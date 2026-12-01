@@ -3,29 +3,30 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { AlertCircle, CheckCircle, ExternalLink, Loader, Search, XCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import type { MbArtistCandidate, MbReleaseGroupCandidate } from "../../../clients/musicbrainz";
+import type { MbArtistCandidate } from "../../../clients/musicbrainz";
 import { searchArtists } from "../../../clients/musicbrainz";
+import { LoadError } from "../../../components/LoadError";
 import { useSetting } from "../../../hooks/useSetting";
-import { useTracks } from "../../../hooks/useTracks";
+import { errorMessage } from "../../../lib/errorMessage";
 import { useModalChrome } from "../../../ui/useModalChrome";
 import { useOverlayDismiss } from "../../../ui/useOverlayDismiss";
 import {
-  DIALOG_AUTO_PICK_THRESHOLD,
-  mbReleaseFacts,
+  useAlbumCandidates,
   useAlbumIdentity,
+  useConfirmAlbumIdentity,
   useConfirmedArtistMbid,
-  useIdentifyAlbum,
-  useSaveAlbumIdentity,
 } from "../hooks/useAlbumIdentity";
 import { useArtistIdentity, useIdentifyArtist, useSaveArtistIdentity } from "../hooks/useArtistIdentity";
-import { searchRankedReleaseGroups } from "../lib/albumIdentify";
+import { type CheckedCandidate, useTrackCheckedCandidates } from "../hooks/useTrackCheckedCandidates";
 import {
   ARTIST_AUTO_SELECT_SETTING,
   DEFAULT_ARTIST_AUTO_SELECT_SCORE,
   parseArtistAutoSelectScore,
   pickConfidentArtist,
 } from "../lib/artistAutoSelect";
-import { albumShapeOf, rankCandidates } from "../lib/fuzzyMatch";
+import type { LocalAlbum } from "../lib/fuzzyMatch";
+import { reasonLine } from "../lib/matchReasons";
+import { MatchBreakdownPanel } from "./MatchBreakdownPanel";
 import "./IdentifyDialog.css";
 
 function MusicBrainzBrowseLink({ kind, id }: { kind: "release-group" | "artist"; id: string }) {
@@ -56,146 +57,171 @@ function MusicBrainzBrowseLink({ kind, id }: { kind: "release-group" | "artist";
 
 // ── Album variant ──────────────────────────────────────────────────────────────
 
+interface CandidateRowProps {
+  row: CheckedCandidate;
+  isSelected: boolean;
+  isDisabled: boolean;
+  isExplained: boolean;
+  local: LocalAlbum | null;
+  onChoose: () => void;
+  onToggleExplain: () => void;
+  onRetryTracks: () => void;
+}
+
+function CandidateRow({
+  row,
+  isSelected,
+  isDisabled,
+  isExplained,
+  local,
+  onChoose,
+  onToggleExplain,
+  onRetryTracks,
+}: CandidateRowProps) {
+  const { candidate: c, score, tagged, breakdown, trackCheck } = row;
+  const panelId = `identify-why-${c.id}`;
+  const reason = breakdown ? reasonLine(breakdown) : null;
+  const canExplain = breakdown !== null && local !== null && (reason !== null || trackCheck === "failed");
+  const toggle = (e: { stopPropagation: () => void; preventDefault: () => void }) => {
+    e.preventDefault();
+    e.stopPropagation();
+    onToggleExplain();
+  };
+  return (
+    <div className="identify-candidate-item">
+      <button
+        className={`identify-candidate${isSelected ? " identify-candidate--selected" : ""}`}
+        aria-pressed={isSelected}
+        disabled={isDisabled}
+        onClick={onChoose}
+      >
+        <div className="identify-candidate-header">
+          <span className="identify-candidate-title">{c.title}</span>
+          <span className="identify-candidate-score">{tagged ? "Tagged in files" : `${Math.round(score * 100)}%`}</span>
+          {canExplain && (
+            <span
+              className="identify-candidate-why"
+              role="button"
+              tabIndex={0}
+              aria-expanded={isExplained}
+              aria-controls={panelId}
+              onClick={toggle}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") toggle(e);
+              }}
+            >
+              Why?
+            </span>
+          )}
+          <MusicBrainzBrowseLink kind="release-group" id={c.id} />
+        </div>
+        <span className="identify-candidate-meta">
+          {c.artistName}
+          {c.firstReleaseDate ? ` · ${c.firstReleaseDate.slice(0, 4)}` : ""}
+          {c.primaryType ? ` · ${c.primaryType}` : ""}
+        </span>
+        {(reason || trackCheck === "pending") && (
+          <span className="identify-candidate-reason">
+            {reason}
+            {trackCheck === "pending" ? `${reason ? " · " : ""}comparing tracks…` : ""}
+          </span>
+        )}
+        <span className="identify-candidate-mbid">{c.id}</span>
+      </button>
+      {isExplained && breakdown && local && (
+        <MatchBreakdownPanel
+          id={panelId}
+          candidate={c}
+          breakdown={breakdown}
+          local={local}
+          trackCheck={trackCheck}
+          onRetryTracks={onRetryTracks}
+        />
+      )}
+    </div>
+  );
+}
+
 interface AlbumIdentifyDialogProps {
   albumId: string;
   serverId: string;
   artist: string;
   album: string;
-  /** Known local release year, disambiguates same-titled releases from different years. */
-  year?: number | null;
-  /** MBID already confirmed for this artist elsewhere, disambiguates same-titled releases by different artists. */
-  confirmedArtistMbid?: string | null;
   onClose: () => void;
 }
 
-export function AlbumIdentifyDialog({
-  albumId,
-  serverId,
-  artist,
-  album,
-  year,
-  confirmedArtistMbid,
-  onClose,
-}: AlbumIdentifyDialogProps) {
-  const { data: tracks, isLoading: isTracksLoading } = useTracks(albumId);
-  // The preview list ranks without the shape until the tracks load; Look up waits for them.
-  const shape = tracks ? albumShapeOf(tracks) : undefined;
+export function AlbumIdentifyDialog({ albumId, serverId, artist, album, onClose }: AlbumIdentifyDialogProps) {
   const { data: savedIdentity } = useAlbumIdentity(albumId);
-  const saveIdentity = useSaveAlbumIdentity();
-  const dismiss = useOverlayDismiss(onClose, { closable: !saveIdentity.isPending });
-  const chrome = useModalChrome(onClose, { closable: !saveIdentity.isPending });
+  const confirmIdentity = useConfirmAlbumIdentity();
+  const dismiss = useOverlayDismiss(onClose, { closable: !confirmIdentity.isPending });
+  const chrome = useModalChrome(onClose, { closable: !confirmIdentity.isPending });
 
-  const [mbRgId, setMbRgId] = useState("");
-  const [mbReleaseId, setMbReleaseId] = useState("");
-  const [mbArtistId, setMbArtistId] = useState("");
-  const [lfmArtist, setLfmArtist] = useState("");
-  const [lfmAlbum, setLfmAlbum] = useState("");
-  const [fetchEnabled, setFetchEnabled] = useState(false);
-  const [selectedCandidate, setSelectedCandidate] = useState<string | null>(null);
-  // Track original saved values and whether lfm fields were used as search queries.
-  // If user edits lfm fields, clicks "Look up", then confirms without further edits,
-  // those values were search queries, not intended overrides, so we restore originals.
-  const [initialLfmArtist, setInitialLfmArtist] = useState("");
-  const [initialLfmAlbum, setInitialLfmAlbum] = useState("");
-  const [lfmArtistUsedForSearch, setLfmArtistUsedForSearch] = useState(false);
-  const [lfmAlbumUsedForSearch, setLfmAlbumUsedForSearch] = useState(false);
+  // A draft is what the user typed; `null` shows the saved value.
+  const [lfmArtistDraft, setLfmArtistDraft] = useState<string | null>(null);
+  const [lfmAlbumDraft, setLfmAlbumDraft] = useState<string | null>(null);
+  const [rgIdDraft, setRgIdDraft] = useState<string | null>(null);
+  const [releaseIdDraft, setReleaseIdDraft] = useState<string | null>(null);
+  const [artistMbidDraft, setArtistMbidDraft] = useState<string | null>(null);
+  const [chosenId, setChosenId] = useState<string | null>(null);
+  // The Last.fm names last used to Search again: search terms, not overrides, unless edited after.
+  const [searchedFor, setSearchedFor] = useState<{ artist: string; album: string } | null>(null);
 
-  // Populate fields from saved identity when loaded
-  useEffect(() => {
-    if (!savedIdentity) return;
-    setMbRgId(savedIdentity.mb_release_group_id ?? "");
-    setMbReleaseId(savedIdentity.mb_release_id ?? "");
-    setMbArtistId(savedIdentity.mb_artist_id ?? "");
-    const a = savedIdentity.lastfm_artist_name ?? "";
-    const b = savedIdentity.lastfm_album_name ?? "";
-    setLfmArtist(a);
-    setLfmAlbum(b);
-    setInitialLfmArtist(a);
-    setInitialLfmAlbum(b);
-  }, [savedIdentity]);
+  const lfmArtist = lfmArtistDraft ?? savedIdentity?.lastfm_artist_name ?? "";
+  const lfmAlbum = lfmAlbumDraft ?? savedIdentity?.lastfm_album_name ?? "";
+  const rgIdText = (rgIdDraft ?? savedIdentity?.mb_release_group_id ?? "").trim();
 
-  const effectiveMbRgId = selectedCandidate ?? (mbRgId.trim() || null);
-
-  const { data: rawSearchResults, isLoading: searchLoading } = useQuery({
-    queryKey: ["mb-search-rg", artist, album],
-    queryFn: async () =>
-      (await searchRankedReleaseGroups({ artist, title: album }, DIALOG_AUTO_PICK_THRESHOLD)).map((r) => r.candidate),
-    staleTime: 10 * 60 * 1000,
-    enabled: !!(artist.trim() || album.trim()),
-  });
-
-  // MB's own relevance score can tie same-titled releases by different artists/years at 100%;
-  // our fuzzy score (title, artist, year, known artist, release type against the local tracks) breaks it.
-  const rankedSearchResults = rawSearchResults
-    ? rankCandidates(rawSearchResults, { artist, title: album, year, confirmedArtistMbid, ...shape })
-    : undefined;
-  const searchResults = rankedSearchResults?.map((r) => r.candidate);
-
-  const { data: lookupResult, isFetching: isLookupFetching } = useIdentifyAlbum({
+  const candidatesQuery = useAlbumCandidates({
     albumId,
     serverId,
-    artist: lfmArtist.trim() || artist,
-    album: lfmAlbum.trim() || album,
-    overrideMbRgId: effectiveMbRgId,
-    overrideMbReleaseId: mbReleaseId.trim() || null,
-    isTaggedReleasePreferred: !lfmArtist.trim() && !lfmAlbum.trim(),
-    trackCount: shape?.trackCount,
-    durationSeconds: shape?.durationSeconds,
-    year,
-    confirmedArtistMbid,
-    enabled: fetchEnabled && !isTracksLoading,
+    artist: searchedFor?.artist || artist,
+    album: searchedFor?.album || album,
+    isTaggedReleasePreferred: !searchedFor?.artist && !searchedFor?.album,
   });
-  const isFetching = isLookupFetching || (fetchEnabled && isTracksLoading);
+  const { candidates, retry: retryTracks } = useTrackCheckedCandidates(candidatesQuery.data);
+  const [explainedId, setExplainedId] = useState<string | null>(null);
+  const selectedId = chosenId ?? (rgIdText || null) ?? candidates[0]?.candidate.id ?? null;
+  const selectedCandidate = candidates.find((c) => c.candidate.id === selectedId) ?? null;
 
-  function handleFetch() {
-    setSelectedCandidate(null);
-    setLfmArtistUsedForSearch(true);
-    setLfmAlbumUsedForSearch(true);
-    setFetchEnabled(true);
+  function handleSearchAgain() {
+    setChosenId(null);
+    setExplainedId(null);
+    const next = { artist: lfmArtist.trim(), album: lfmAlbum.trim() };
+    if (next.artist === searchedFor?.artist && next.album === searchedFor?.album) void candidatesQuery.refetch();
+    else setSearchedFor(next);
   }
 
-  function handleSelectCandidate(candidate: MbReleaseGroupCandidate) {
-    setSelectedCandidate(candidate.id);
-    setMbRgId(candidate.id);
-    if (!mbArtistId && candidate.artistMbid) setMbArtistId(candidate.artistMbid);
+  function handleChoose(id: string) {
+    setChosenId(id);
+    setRgIdDraft(null);
   }
 
-  function handlePickSearchResult(c: MbReleaseGroupCandidate) {
-    setSelectedCandidate(c.id);
-    setMbRgId(c.id);
-    if (c.artistMbid) setMbArtistId(c.artistMbid);
-    setFetchEnabled(true);
+  function lastfmOverride(typed: string, searched: string | undefined, saved: string | null | undefined) {
+    const trimmed = typed.trim();
+    if (trimmed && trimmed === searched) return saved ?? null;
+    return trimmed || null;
   }
 
-  async function handleConfirm() {
-    const rgDetail = lookupResult?.mbDetail;
-    const releaseDetail = lookupResult?.mbRelease;
+  // A saved release and artist MBID belong to the saved group; another choice resolves its own.
+  const isSavedGroupSelected = selectedId !== null && selectedId === savedIdentity?.mb_release_group_id;
+  const releaseIdText = releaseIdDraft ?? (isSavedGroupSelected ? savedIdentity?.mb_release_id : null) ?? "";
+  const artistMbidText = artistMbidDraft ?? (isSavedGroupSelected ? savedIdentity?.mb_artist_id : null) ?? "";
 
-    // If lfm fields were used as search queries (not changed after "Look up"), restore
-    // the original saved values rather than persisting the search string as an override.
-    const lastfmArtist = lfmArtistUsedForSearch ? initialLfmArtist || null : lfmArtist.trim() || null;
-    const lastfmAlbum = lfmAlbumUsedForSearch ? initialLfmAlbum || null : lfmAlbum.trim() || null;
-
-    await saveIdentity.mutateAsync({
-      albumId,
-      mbReleaseGroupId: effectiveMbRgId ?? rgDetail?.id ?? null,
-      mbReleaseId: mbReleaseId.trim() || releaseDetail?.id || null,
-      mbArtistId: mbArtistId.trim() || rgDetail?.artistMbid || null,
-      lastfmArtistName: lastfmArtist,
-      lastfmAlbumName: lastfmAlbum,
-      lastfmMatchConfirmed: true,
-      combinedGenres: lookupResult?.combinedGenres ?? [],
-      combinedTags: lookupResult?.combinedTags ?? [],
-      ...mbReleaseFacts(releaseDetail, rgDetail),
-    });
-    onClose();
+  function handleConfirm() {
+    if (!selectedId) return;
+    confirmIdentity.mutate(
+      {
+        albumId,
+        serverId,
+        releaseGroupId: selectedId,
+        tagged: selectedCandidate?.tagged ?? null,
+        releaseId: releaseIdText.trim() || null,
+        artistMbid: artistMbidText.trim() || null,
+        lastfmArtistName: lastfmOverride(lfmArtist, searchedFor?.artist, savedIdentity?.lastfm_artist_name),
+        lastfmAlbumName: lastfmOverride(lfmAlbum, searchedFor?.album, savedIdentity?.lastfm_album_name),
+      },
+      { onSuccess: onClose },
+    );
   }
-
-  const rgDetail = lookupResult?.mbDetail;
-  const releaseDetail = lookupResult?.mbRelease;
-  const combinedGenres = lookupResult?.combinedGenres ?? [];
-  const isAmbiguous = lookupResult?.mbStatus === "ambiguous";
-  const candidates: MbReleaseGroupCandidate[] = lookupResult?.mbCandidates ?? [];
 
   return createPortal(
     <div className="identify-overlay" {...dismiss}>
@@ -208,48 +234,50 @@ export function AlbumIdentifyDialog({
         </div>
 
         <div className="identify-body">
-          {/* ── MB Search Results ── */}
           <section className="identify-section">
             <h3 className="identify-section-title">MusicBrainz</h3>
-            {searchLoading && (
+            {candidatesQuery.isPending && (
               <div className="identify-search-loading">
                 <Loader size={13} className="identify-spinner" />
                 <span>Searching…</span>
               </div>
             )}
-            {rankedSearchResults && rankedSearchResults.length > 0 && (
+            {candidatesQuery.isError && (
+              <LoadError
+                title="Couldn't search MusicBrainz"
+                error={candidatesQuery.error}
+                onRetry={() => void candidatesQuery.refetch()}
+              />
+            )}
+            {candidates.length > 0 && (
               <div className="identify-candidates">
-                {rankedSearchResults.map(({ candidate: c, score }) => (
-                  <button
-                    key={c.id}
-                    className={`identify-candidate${selectedCandidate === c.id ? " identify-candidate--selected" : ""}`}
-                    onClick={() => handlePickSearchResult(c)}
-                  >
-                    <div className="identify-candidate-header">
-                      <span className="identify-candidate-title">{c.title}</span>
-                      <span className="identify-candidate-score">{Math.round(score * 100)}%</span>
-                      <MusicBrainzBrowseLink kind="release-group" id={c.id} />
-                    </div>
-                    <span className="identify-candidate-meta">
-                      {c.artistName}
-                      {c.firstReleaseDate ? ` · ${c.firstReleaseDate.slice(0, 4)}` : ""}
-                      {c.primaryType ? ` · ${c.primaryType}` : ""}
-                    </span>
-                    <span className="identify-candidate-mbid">{c.id}</span>
-                  </button>
+                {candidates.map((row) => (
+                  <CandidateRow
+                    key={row.candidate.id}
+                    row={row}
+                    isSelected={selectedId === row.candidate.id}
+                    isDisabled={confirmIdentity.isPending}
+                    isExplained={explainedId === row.candidate.id}
+                    local={candidatesQuery.data?.local ?? null}
+                    onChoose={() => handleChoose(row.candidate.id)}
+                    onToggleExplain={() => setExplainedId((id) => (id === row.candidate.id ? null : row.candidate.id))}
+                    onRetryTracks={() => retryTracks(row.candidate.id)}
+                  />
                 ))}
               </div>
             )}
-            {searchResults && searchResults.length === 0 && !searchLoading && (
-              <p className="identify-hint identify-hint--warn">No results found. Enter MBID manually below.</p>
+            {candidatesQuery.isSuccess && candidates.length === 0 && (
+              <p className="identify-hint identify-hint--warn">
+                No results found. Search again with other names, or enter the MBID below.
+              </p>
             )}
           </section>
 
-          {/* ── Album name / artist override ── */}
           <section className="identify-section">
             <h3 className="identify-section-title">Last.fm strings</h3>
             <p className="identify-hint">
-              Override the artist/album name used for Last.fm lookups (e.g. fix typos, alternate titles).
+              Override the artist/album name used for Last.fm lookups (e.g. fix typos, alternate titles). Search again
+              uses them to search MusicBrainz too.
             </p>
             <label className="identify-field">
               <span>Artist</span>
@@ -257,11 +285,7 @@ export function AlbumIdentifyDialog({
                 type="text"
                 placeholder={artist}
                 value={lfmArtist}
-                onChange={(e) => {
-                  setLfmArtist(e.target.value);
-                  setLfmArtistUsedForSearch(false);
-                  setFetchEnabled(false);
-                }}
+                onChange={(e) => setLfmArtistDraft(e.target.value)}
               />
             </label>
             <label className="identify-field">
@@ -270,28 +294,22 @@ export function AlbumIdentifyDialog({
                 type="text"
                 placeholder={album}
                 value={lfmAlbum}
-                onChange={(e) => {
-                  setLfmAlbum(e.target.value);
-                  setLfmAlbumUsedForSearch(false);
-                  setFetchEnabled(false);
-                }}
+                onChange={(e) => setLfmAlbumDraft(e.target.value)}
               />
             </label>
           </section>
 
-          {/* ── MusicBrainz IDs ── */}
           <section className="identify-section">
-            <h3 className="identify-section-title">MusicBrainz</h3>
+            <h3 className="identify-section-title">MusicBrainz IDs</h3>
             <label className="identify-field">
               <span>Release Group MBID</span>
               <input
                 type="text"
                 placeholder="e.g. 76df3287-6cda-33eb-8e9a-044b5e15ffdd"
-                value={mbRgId}
+                value={rgIdDraft ?? (chosenId || savedIdentity?.mb_release_group_id) ?? ""}
                 onChange={(e) => {
-                  setMbRgId(e.target.value);
-                  setSelectedCandidate(null);
-                  setFetchEnabled(false);
+                  setRgIdDraft(e.target.value);
+                  setChosenId(null);
                 }}
               />
             </label>
@@ -300,11 +318,8 @@ export function AlbumIdentifyDialog({
               <input
                 type="text"
                 placeholder="specific pressing MBID"
-                value={mbReleaseId}
-                onChange={(e) => {
-                  setMbReleaseId(e.target.value);
-                  setFetchEnabled(false);
-                }}
+                value={releaseIdText}
+                onChange={(e) => setReleaseIdDraft(e.target.value)}
               />
             </label>
             <label className="identify-field">
@@ -312,129 +327,40 @@ export function AlbumIdentifyDialog({
               <input
                 type="text"
                 placeholder="artist MBID"
-                value={mbArtistId}
-                onChange={(e) => {
-                  setMbArtistId(e.target.value);
-                  setFetchEnabled(false);
-                }}
+                value={artistMbidText}
+                onChange={(e) => setArtistMbidDraft(e.target.value)}
               />
             </label>
           </section>
 
-          {/* ── Fetch button ── */}
           <div className="identify-actions-row">
-            <button className="identify-btn identify-btn--fetch" onClick={handleFetch} disabled={isFetching}>
-              {isFetching ? <Loader size={14} className="identify-spinner" /> : <Search size={14} />}
-              {isFetching ? "Looking up…" : "Look up"}
+            <button
+              className="identify-btn identify-btn--fetch"
+              onClick={handleSearchAgain}
+              disabled={candidatesQuery.isFetching}
+            >
+              {candidatesQuery.isFetching ? <Loader size={14} className="identify-spinner" /> : <Search size={14} />}
+              {candidatesQuery.isFetching ? "Searching…" : "Search again"}
             </button>
           </div>
 
-          {/* ── Results ── */}
-          {lookupResult && !isFetching && (
-            <section className="identify-section identify-results">
-              {/* MusicBrainz result */}
-              <div className="identify-source-row">
-                <StatusBadge status={lookupResult.mbStatus} />
-                <span className="identify-source-name">MusicBrainz</span>
-              </div>
-
-              {isAmbiguous && candidates.length > 0 && (
-                <div className="identify-candidates">
-                  <p className="identify-hint">
-                    {candidates.length === 1 ? "Select to confirm:" : "Multiple matches, select one:"}
-                  </p>
-                  {candidates.map((c) => (
-                    <button
-                      key={c.id}
-                      className={`identify-candidate${selectedCandidate === c.id ? " identify-candidate--selected" : ""}`}
-                      onClick={() => handleSelectCandidate(c)}
-                    >
-                      <div className="identify-candidate-header">
-                        <span className="identify-candidate-title">{c.title}</span>
-                        <MusicBrainzBrowseLink kind="release-group" id={c.id} />
-                      </div>
-                      <span className="identify-candidate-meta">
-                        {c.artistName} · {c.firstReleaseDate ?? "?"} · {c.primaryType ?? "Album"}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {lookupResult.mbStatus === "found" && rgDetail && (
-                <div className="identify-facts">
-                  <div className="identify-fact-row">
-                    <span className="identify-fact-label">Album</span>
-                    <span className="identify-fact-value">{rgDetail.title}</span>
-                  </div>
-                  <div className="identify-fact-row">
-                    <span className="identify-fact-label">Artist</span>
-                    <span className="identify-fact-value">{rgDetail.artistName}</span>
-                  </div>
-                  <div className="identify-fact-row">
-                    <span className="identify-fact-label">Year</span>
-                    <span className="identify-fact-value">{rgDetail.firstReleaseDate?.slice(0, 4) ?? "-"}</span>
-                  </div>
-                  {releaseDetail?.label && (
-                    <div className="identify-fact-row">
-                      <span className="identify-fact-label">Label</span>
-                      <span className="identify-fact-value">{releaseDetail.label}</span>
-                    </div>
-                  )}
-                  {releaseDetail?.country && (
-                    <div className="identify-fact-row">
-                      <span className="identify-fact-label">Country</span>
-                      <span className="identify-fact-value">{releaseDetail.country}</span>
-                    </div>
-                  )}
-                  {releaseDetail?.catalogNumber && (
-                    <div className="identify-fact-row">
-                      <span className="identify-fact-label">Catalog #</span>
-                      <span className="identify-fact-value">{releaseDetail.catalogNumber}</span>
-                    </div>
-                  )}
-                  {combinedGenres.length > 0 && (
-                    <div className="identify-fact-row">
-                      <span className="identify-fact-label">Genres</span>
-                      <span className="identify-fact-value">
-                        {combinedGenres
-                          .slice(0, 6)
-                          .map((g) => g.name)
-                          .join(" · ")}
-                      </span>
-                    </div>
-                  )}
-                  <div className="identify-fact-row">
-                    <span className="identify-fact-label">RG MBID</span>
-                    <span className="identify-fact-value identify-fact-value--mono">{rgDetail.id}</span>
-                  </div>
-                </div>
-              )}
-
-              {lookupResult.mbStatus === "not_found" && (
-                <p className="identify-hint identify-hint--warn">
-                  No match found on MusicBrainz. Try entering the MBID directly.
-                </p>
-              )}
-
-              {lookupResult.mbStatus === "error" && (
-                <p className="identify-hint identify-hint--error">{lookupResult.error}</p>
-              )}
-            </section>
+          {confirmIdentity.isError && (
+            <p className="identify-hint identify-hint--error" role="alert">
+              Couldn't save this match: {errorMessage(confirmIdentity.error)}
+            </p>
           )}
         </div>
 
-        {/* ── Footer ── */}
         <div className="identify-footer">
-          <button className="identify-btn" onClick={onClose}>
+          <button className="identify-btn" onClick={onClose} disabled={confirmIdentity.isPending}>
             Cancel
           </button>
           <button
             className="identify-btn identify-btn--primary"
-            onClick={() => void handleConfirm()}
-            disabled={saveIdentity.isPending}
+            onClick={handleConfirm}
+            disabled={!selectedId || confirmIdentity.isPending}
           >
-            {saveIdentity.isPending ? "Saving…" : "Confirm"}
+            {confirmIdentity.isPending ? "Saving…" : "Confirm"}
           </button>
         </div>
       </div>

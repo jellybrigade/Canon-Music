@@ -8,14 +8,9 @@ import type { ServerWithCredential } from "../../../hooks/useServer";
 import { QK } from "../../../lib/queryKeys";
 import type { AlbumRow } from "../../../types/library";
 import { RowListSkeleton } from "../../../ui/Skeleton";
-import {
-  type FailedAlbumRow,
-  mbReleaseFacts,
-  persistAlbumIdentity,
-  recordFailedLookup,
-  useFailedLookupAlbums,
-} from "../hooks/useAlbumIdentity";
-import { autoIdentifyAlbum } from "../lib/albumIdentify";
+import { useFailedLookupAlbums } from "../hooks/useAlbumIdentity";
+import { identifyUnidentifiedAlbum } from "../lib/identifyAndSaveAlbum";
+import { invalidateAlbumIdentityReads } from "../lib/identityInvalidation";
 import { AlbumIdentifyDialog } from "./IdentifyDialog";
 import "./UnidentifiedView.css";
 
@@ -36,51 +31,22 @@ export function UnidentifiedView({ serverWithCredential, onSelectAlbum }: Props)
     const db = await getDb();
     setRescanProgress({ done: 0, total: albums.length });
 
-    for (let i = 0; i < albums.length; i++) {
-      const album = albums[i] as FailedAlbumRow;
+    let done = 0;
+    for (const album of albums) {
       try {
-        const result = await autoIdentifyAlbum({
-          artist: album.artist ?? "",
-          album: album.name,
-          trackCount: album.track_count,
-          durationSeconds: album.duration_seconds,
-          year: album.year,
-          taggedReleaseMbid: album.mb_release_id,
-        });
-        if (result.decision === "auto_confirmed" && result.detail) {
-          await persistAlbumIdentity({
-            albumId: album.id,
-            mbReleaseGroupId: result.detail.id,
-            mbReleaseId: result.release?.id ?? null,
-            mbArtistId: result.detail.artistMbid ?? null,
-            lastfmArtistName: null,
-            lastfmAlbumName: null,
-            lastfmMatchConfirmed: false,
-            combinedGenres: result.combinedGenres,
-            combinedTags: result.combinedTags,
-            ...mbReleaseFacts(result.release, result.detail),
-            autoMatched: true,
-            matchScore: Math.round(result.score * 100),
-          });
-          void queryClient.invalidateQueries({ queryKey: QK.albumIdentity(album.id) });
-          void queryClient.invalidateQueries({ queryKey: QK.normalizedTags(album.id) });
-        } else if (result.decision !== "error") {
-          await recordFailedLookup(db, {
-            albumId: album.id,
-            matchScore: Math.round(result.score * 100),
-            lookedUpAt: Math.floor(Date.now() / 1000),
-          });
-        }
+        const result = await identifyUnidentifiedAlbum(db, { albumId: album.id, serverId: server.id });
+        if (result?.decision === "auto_confirmed") invalidateAlbumIdentityReads(queryClient, album.id);
       } catch (e) {
-        console.warn("Rescan failed for:", album.name, e);
+        console.warn(`Rescan of album ${album.id} failed`, e);
       }
-      setRescanProgress({ done: i + 1, total: albums.length });
+      done += 1;
+      setRescanProgress({ done, total: albums.length });
     }
 
     await queryClient.invalidateQueries({ queryKey: QK.failedLookupAlbums() });
     await queryClient.invalidateQueries({ queryKey: QK.failedLookupAlbumIds() });
     setRescanProgress(null);
-  }, [albums, queryClient]);
+  }, [albums, queryClient, server.id]);
 
   const scanning = rescanProgress !== null;
 

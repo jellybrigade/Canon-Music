@@ -1,15 +1,14 @@
 import { describe, expect, it } from "vitest";
-import type { MbReleaseGroupCandidate } from "../../../clients/musicbrainz";
+import type { MbReleaseGroupCandidate, MbReleaseTrack } from "../../../clients/musicbrainz";
 import {
   albumShapeOf,
   type LocalAlbum,
-  normalizeForMatch,
   pickClearWinner,
   rankCandidates,
+  scoreBreakdown,
   scoreReleaseGroup,
-  similarity,
-  stripTrailingBrackets,
 } from "./fuzzyMatch";
+import type { LocalTrack } from "./trackComparison";
 
 function candidate(over: Partial<MbReleaseGroupCandidate> = {}): MbReleaseGroupCandidate {
   return {
@@ -24,104 +23,6 @@ function candidate(over: Partial<MbReleaseGroupCandidate> = {}): MbReleaseGroupC
     ...over,
   } as MbReleaseGroupCandidate;
 }
-
-describe("normalizeForMatch", () => {
-  it("folds case and strips diacritics", () => {
-    expect(normalizeForMatch("Björk")).toBe("bjork");
-    expect(normalizeForMatch("SIGUR RÓS")).toBe("sigur ros");
-  });
-
-  it("drops edition noise", () => {
-    expect(normalizeForMatch("Nevermind (Deluxe Edition)")).toBe("nevermind");
-    expect(normalizeForMatch("OK Computer [Remastered]")).toBe("ok computer");
-    expect(normalizeForMatch("Album (2011 Remaster)")).toBe("album");
-  });
-
-  it("drops a leading article", () => {
-    expect(normalizeForMatch("The Bends")).toBe("bends");
-    expect(normalizeForMatch("A Love Supreme")).toBe("love supreme");
-  });
-
-  it("drops punctuation and collapses whitespace", () => {
-    expect(normalizeForMatch("  Sgt.  Pepper's   Lonely  ")).toBe("sgt peppers lonely");
-  });
-
-  it("returns an empty string for input that is entirely punctuation", () => {
-    expect(normalizeForMatch("!!!")).toBe("");
-  });
-});
-
-describe("stripTrailingBrackets", () => {
-  it("strips a trailing parenthesized suffix", () => {
-    expect(stripTrailingBrackets("Album (Deluxe Edition)")).toBe("Album");
-  });
-
-  it("strips a trailing bracketed suffix", () => {
-    expect(stripTrailingBrackets("Album [Remastered]")).toBe("Album");
-  });
-
-  it("returns null when there is no trailing bracket group", () => {
-    expect(stripTrailingBrackets("Album")).toBeNull();
-  });
-
-  it("returns null instead of an empty string when the whole title is the bracket group", () => {
-    expect(stripTrailingBrackets("(Live)")).toBeNull();
-  });
-
-  it("does not strip a bracket group that isn't at the end of the string", () => {
-    expect(stripTrailingBrackets("(Live) Album")).toBeNull();
-  });
-
-  it("strips from the first opening bracket through the end on multiple trailing groups", () => {
-    // Lazy `.*?` still has to reach end-of-string, so it spans both groups, not just the last.
-    expect(stripTrailingBrackets("Album (Live) [Remastered]")).toBe("Album");
-  });
-
-  it("strips a nested bracket group anchored at the end", () => {
-    expect(stripTrailingBrackets("Album (Deluxe [2020] Edition)")).toBe("Album");
-  });
-
-  it("allows mismatched bracket/paren delimiters to still close the group", () => {
-    expect(stripTrailingBrackets("Album (Live]")).toBe("Album");
-  });
-
-  it("returns null when brackets are mismatched but not at the true end", () => {
-    expect(stripTrailingBrackets("Album (Live] mismatched")).toBeNull();
-  });
-});
-
-describe("similarity", () => {
-  it("is 1 for identical strings", () => {
-    expect(similarity("Kid A", "Kid A")).toBe(1);
-  });
-
-  it("is 1 for strings that only differ in normalized noise", () => {
-    expect(similarity("The Bends", "Bends (Remastered)")).toBe(1);
-  });
-
-  it("is symmetric", () => {
-    expect(similarity("Amnesiac", "Amnesia")).toBe(similarity("Amnesia", "Amnesiac"));
-  });
-
-  it("is 0 when either side normalizes to empty", () => {
-    expect(similarity("", "Kid A")).toBe(0);
-    expect(similarity("???", "Kid A")).toBe(0);
-  });
-
-  it("decreases monotonically as edits accumulate", () => {
-    const one = similarity("abcdefgh", "abcdefgx");
-    const two = similarity("abcdefgh", "abcdefxx");
-    const three = similarity("abcdefgh", "abcdexxx");
-    expect(one).toBeGreaterThan(two);
-    expect(two).toBeGreaterThan(three);
-  });
-
-  it("stays within 0 and 1 for wildly different lengths", () => {
-    const s = similarity("a", "an extremely long album title indeed");
-    expect(s).toBeGreaterThanOrEqual(0);
-    expect(s).toBeLessThan(0.2);
-  });
-});
 
 describe("scoreReleaseGroup", () => {
   const local = (over: Partial<LocalAlbum> = {}): LocalAlbum => ({
@@ -148,8 +49,9 @@ describe("scoreReleaseGroup", () => {
   });
 
   it("does not score a longer title that merely contains the local one like a match", () => {
+    // Names alone weigh title and artist equally, so the tracklist is what sinks it further.
     const c = candidate({ title: "Kid A Mnesia", artistName: "Radiohead" });
-    expect(scoreReleaseGroup(c, local({ artist: "Radiohead", title: "Kid A" }))).toBeLessThan(0.8);
+    expect(scoreReleaseGroup(c, local({ artist: "Radiohead", title: "Kid A" }))).toBeLessThan(0.85);
   });
 
   it("spreads containing titles by how much they add instead of pinning them all to one score", () => {
@@ -415,5 +317,118 @@ describe("pickClearWinner", () => {
 
   it("returns null for no candidates", () => {
     expect(pickClearWinner([], rules)).toBeNull();
+  });
+});
+
+describe("scoreBreakdown", () => {
+  const MINUTE = 60;
+  const localTrack = (title: string, trackNumber: number): LocalTrack => ({
+    title,
+    durationSeconds: 4 * MINUTE,
+    trackNumber,
+    discNumber: null,
+  });
+  const releaseTrack = (title: string, position: number): MbReleaseTrack => ({
+    disc: 1,
+    position,
+    title,
+    lengthSeconds: 4 * MINUTE,
+  });
+  const titles = Array.from({ length: 10 }, (_, i) => `Song ${String.fromCharCode(65 + i)}`);
+  const kidA: LocalAlbum = {
+    artist: "Radiohead",
+    title: "Kid A",
+    tracks: titles.map((t, i) => localTrack(t, i + 1)),
+    trackCount: titles.length,
+  };
+  const releaseOf = (names: string[]) => names.map((t, i) => releaseTrack(t, i + 1));
+
+  it("derives the score from its penalties, so the explanation always adds up", () => {
+    const c = candidate({ title: "Kid A Mnesia", artistName: "Radiohed", firstReleaseDate: "2021-11-05" });
+    const breakdown = scoreBreakdown(c, { ...kidA, year: 2000 }, { releaseTracks: releaseOf(titles.slice(0, 8)) });
+    const shares = breakdown.penalties.reduce((sum, p) => sum + p.share, 0);
+    expect(shares).toBeCloseTo(1 - breakdown.score, 10);
+  });
+
+  it("lists only what cost something, the costliest first", () => {
+    const c = candidate({ title: "Kid A", artistName: "Radiohead", firstReleaseDate: "1990-01-01" });
+    const breakdown = scoreBreakdown(c, { ...kidA, title: "Kid B", year: 2000 }, {});
+    expect(breakdown.penalties.map((p) => p.key)).toEqual(["year", "album"]);
+    expect(breakdown.penalties[0]!.share).toBeGreaterThan(breakdown.penalties[1]!.share);
+  });
+
+  it("scores the same as without tracks when no tracklist is known", () => {
+    const c = candidate({ title: "Kid A", artistName: "Radiohead" });
+    expect(scoreBreakdown(c, kidA, {}).score).toBe(scoreReleaseGroup(c, kidA));
+    expect(scoreBreakdown(c, kidA, {}).tracks).toBeNull();
+  });
+
+  it("is 100% for the right tracklist and docks missing and extra tracks", () => {
+    const c = candidate({ title: "Kid A", artistName: "Radiohead" });
+    expect(scoreBreakdown(c, kidA, { releaseTracks: releaseOf(titles) }).score).toBe(1);
+
+    const deluxe = scoreBreakdown(c, kidA, { releaseTracks: releaseOf([...titles, "Bonus 1", "Bonus 2"]) });
+    expect(deluxe.score).toBeLessThan(1);
+    expect(deluxe.penalties.map((p) => p.key)).toEqual(["missingTracks"]);
+    expect(deluxe.tracks?.missing.map((t) => t.title)).toEqual(["Bonus 1", "Bonus 2"]);
+
+    const short = scoreBreakdown(c, kidA, { releaseTracks: releaseOf(titles.slice(0, 9)) });
+    expect(short.penalties.map((p) => p.key)).toEqual(["extraTracks"]);
+  });
+
+  it("sinks a longer release that holds the album once its tracks are compared", () => {
+    const mnesia = candidate({ title: "Kid A Mnesia", artistName: "Radiohead" });
+    const amnesiac = Array.from({ length: 24 }, (_, i) => `Other ${i}`);
+    expect(scoreBreakdown(mnesia, kidA, { releaseTracks: releaseOf([...titles, ...amnesiac]) }).score).toBeLessThan(
+      0.6,
+    );
+  });
+
+  it("counts differing tracks as one tracks penalty and keeps each pair's changes", () => {
+    const c = candidate({ title: "Kid A", artistName: "Radiohead" });
+    const renamed = [...titles.slice(0, 9), "Something Else Entirely"];
+    const breakdown = scoreBreakdown(c, kidA, { releaseTracks: releaseOf(renamed) });
+    expect(breakdown.penalties.map((p) => p.key)).toEqual(["tracks"]);
+    expect(breakdown.tracks?.pairs.filter((p) => p.changes.length > 0).map((p) => p.release.title)).toEqual([
+      "Something Else Entirely",
+    ]);
+  });
+});
+
+describe("rankCandidates with tracklists", () => {
+  it("ranks the edition whose tracks match above a same-named one whose tracks don't", () => {
+    const local: LocalAlbum = {
+      artist: "Some Artist",
+      title: "Some Album",
+      tracks: [
+        { title: "One", durationSeconds: 200, trackNumber: 1, discNumber: null },
+        { title: "Two", durationSeconds: 200, trackNumber: 2, discNumber: null },
+      ],
+    };
+    const track = (title: string, position: number): MbReleaseTrack => ({
+      disc: 1,
+      position,
+      title,
+      lengthSeconds: 200,
+    });
+    const ranked = rankCandidates(
+      [candidate({ id: "other", score: 100 }), candidate({ id: "right", score: 50 })],
+      local,
+      new Map([
+        ["other", [track("Three", 1), track("Four", 2), track("Five", 3)]],
+        ["right", [track("One", 1), track("Two", 2)]],
+      ]),
+    );
+    expect(ranked.map((r) => r.candidate.id)).toEqual(["right", "other"]);
+    expect(ranked[0]!.breakdown.tracks).not.toBeNull();
+  });
+
+  it("names the docked secondary type in the breakdown", () => {
+    const studio = candidate({ id: "studio", title: "Kid A", artistName: "Radiohead" });
+    const live = candidate({ id: "live", title: "Kid A", artistName: "Radiohead", secondaryTypes: ["Live"] });
+    const ranked = rankCandidates([live, studio], { artist: "Radiohead", title: "Kid A" });
+    expect(ranked[1]!.breakdown.penalties).toEqual([
+      expect.objectContaining({ key: "secondaryType", types: ["Live"] }),
+    ]);
   });
 });

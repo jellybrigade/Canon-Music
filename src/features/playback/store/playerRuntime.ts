@@ -4,6 +4,15 @@ import type { CurrentTrack } from "./playerTypes";
 // Single temp file per track id: concurrent extraction runs for the same id would corrupt it.
 export const waveformInFlight = new Set<string>();
 
+// Raw peaks each running extraction has sent so far: a track can start playing mid-extraction,
+// after the chunks that drew its opening bars went out.
+export const waveformPartials = new Map<string, number[]>();
+
+export function endWaveformRun(trackId: string): boolean {
+  waveformPartials.delete(trackId);
+  return waveformInFlight.delete(trackId);
+}
+
 // Engine-side playback state shared by the store and its helpers, kept out of the store so
 // writes never notify subscribers.
 interface PlayerRuntime {
@@ -24,10 +33,12 @@ interface PlayerRuntime {
   // Ticker restarts on every resume, so without this a pause/resume re-runs the whole
   // preload pass.
   waveformPreloadedFor: string | null;
+  // Rust says whether the audible track still downloads; the preload pass waits for it, held
+  // for the track it was due for.
+  playingTrackDownloading: boolean;
+  waveformPreloadHeldFor: string | null;
   // Ticker drops a getPosition() result if this changed mid-await.
   seekGen: number;
-  // Kept outside the store so setVolume reads it without a selector.
-  currentReplayGainLinear: number;
   preMuteVolume: number;
   volumePersistTimer: ReturnType<typeof setTimeout> | null;
   // playTrack's completion handler unconditionally sets isPlaying, which would otherwise
@@ -36,7 +47,6 @@ interface PlayerRuntime {
   // Kept outside the store to avoid serialization; mutations still go through store actions.
   activeTarget: PlaybackTarget;
   elapsedInterval: ReturnType<typeof setInterval> | null;
-  cancelWaveform: (() => void) | null;
   sleepTimerTimeout: ReturnType<typeof setTimeout> | null;
   naturalEndFiredForIndex: number | null;
 }
@@ -51,14 +61,14 @@ export const runtime: PlayerRuntime = {
   navDebounceTimer: null,
   queuePersistTimer: null,
   waveformPreloadedFor: null,
+  playingTrackDownloading: false,
+  waveformPreloadHeldFor: null,
   seekGen: 0,
-  currentReplayGainLinear: 1.0,
   preMuteVolume: 1.0,
   volumePersistTimer: null,
   pauseRequestedDuringLoad: false,
   activeTarget: new LocalTarget(),
   elapsedInterval: null,
-  cancelWaveform: null,
   sleepTimerTimeout: null,
   naturalEndFiredForIndex: null,
 };

@@ -2089,6 +2089,137 @@ describe("syncAlbumTracks", () => {
   });
 });
 
+describe("file genre lists", () => {
+  const genres = (...names: string[]) => names.map((name) => ({ name }));
+
+  async function serverGenres(trackId: string): Promise<{ raw_value: string; position: number }[]> {
+    return db().select(
+      "SELECT raw_value, position FROM track_tags WHERE track_id = ? AND source = 'server' ORDER BY position",
+      [`${SRV}:${trackId}`],
+    );
+  }
+
+  /** Counts every write to track_tags, so "nothing changed" is checked on that table alone. */
+  function countTrackTagWrites(): () => number {
+    db().raw.exec(`
+      CREATE TEMP TABLE tag_writes (n INTEGER NOT NULL);
+      INSERT INTO tag_writes VALUES (0);
+      CREATE TEMP TRIGGER tag_writes_ins AFTER INSERT ON track_tags BEGIN UPDATE tag_writes SET n = n + 1; END;
+      CREATE TEMP TRIGGER tag_writes_upd AFTER UPDATE ON track_tags BEGIN UPDATE tag_writes SET n = n + 1; END;
+      CREATE TEMP TRIGGER tag_writes_del AFTER DELETE ON track_tags BEGIN UPDATE tag_writes SET n = n + 1; END;
+    `);
+    return () => (db().raw.prepare("SELECT n FROM tag_writes").get() as { n: number }).n;
+  }
+
+  it("stores every genre the server lists, in its order", async () => {
+    const nevermind = genres("Grunge", "Alternative Rock", "Rock", "Classic Rock", "Hard Rock");
+    serveLibrary([album("al-1")], { "al-1": [track("t1", "al-1", { genre: "Grunge", genres: nevermind })] });
+    await syncLibrary(server(), CRED);
+    expect(await serverGenres("t1")).toEqual([
+      { raw_value: "Grunge", position: 0 },
+      { raw_value: "Alternative Rock", position: 1 },
+      { raw_value: "Rock", position: 2 },
+      { raw_value: "Classic Rock", position: 3 },
+      { raw_value: "Hard Rock", position: 4 },
+    ]);
+  });
+
+  it("falls back to the single genre when the server sends no list, and drops blanks and repeats", async () => {
+    serveLibrary([album("al-1")], {
+      "al-1": [
+        track("t1", "al-1", { genre: "Jazz" }),
+        track("t2", "al-1", { genre: "Soul", genres: genres("Soul", " ", "Soul", "Funk") }),
+      ],
+    });
+    await syncLibrary(server(), CRED);
+    expect(await serverGenres("t1")).toEqual([{ raw_value: "Jazz", position: 0 }]);
+    expect(await serverGenres("t2")).toEqual([
+      { raw_value: "Soul", position: 0 },
+      { raw_value: "Funk", position: 1 },
+    ]);
+  });
+
+  it("keeps the single genre when the server sends an empty list", async () => {
+    serveLibrary([album("al-1")], { "al-1": [track("t1", "al-1", { genre: "Jazz", genres: [] })] });
+    await syncLibrary(server(), CRED);
+    expect(await serverGenres("t1")).toEqual([{ raw_value: "Jazz", position: 0 }]);
+  });
+
+  it("skips a malformed genre entry instead of failing the album", async () => {
+    const malformed = [null, { name: 7 }, { name: "Grunge" }] as unknown as { name: string }[];
+    serveLibrary([album("al-1")], { "al-1": [track("t1", "al-1", { genre: "Grunge", genres: malformed })] });
+    await syncLibrary(server(), CRED);
+    expect(await serverGenres("t1")).toEqual([{ raw_value: "Grunge", position: 0 }]);
+  });
+
+  it("leaves exactly the new list after a re-sync, keeping a mapped genre's mapping", async () => {
+    mAlbumTracks.mockResolvedValue([track("t1", "al-1", { genre: "Rock", genres: genres("Rock", "Pop") })]);
+    await syncAlbumTracks(server(), CRED, `${SRV}:al-1`);
+    await db().execute("UPDATE track_tags SET canonical_id = 'pop' WHERE raw_value = 'Pop'");
+
+    mAlbumTracks.mockResolvedValue([track("t1", "al-1", { genre: "Pop", genres: genres("Pop", "Synthpop") })]);
+    await syncAlbumTracks(server(), CRED, `${SRV}:al-1`);
+
+    expect(await serverGenres("t1")).toEqual([
+      { raw_value: "Pop", position: 0 },
+      { raw_value: "Synthpop", position: 1 },
+    ]);
+    const mapped = await db().select<{ canonical_id: string | null }[]>(
+      "SELECT canonical_id FROM track_tags WHERE raw_value = 'Pop'",
+    );
+    expect(mapped).toEqual([{ canonical_id: "pop" }]);
+  });
+
+  it("leaves other sources' rows alone when the file list changes", async () => {
+    mAlbumTracks.mockResolvedValue([track("t1", "al-1", { genre: "Rock" })]);
+    await syncAlbumTracks(server(), CRED, `${SRV}:al-1`);
+    await db().execute(
+      `INSERT INTO track_tags (track_id, kind, raw_value, source) VALUES ('${SRV}:t1', 'genre', 'Rock', 'lastfm')`,
+    );
+    mAlbumTracks.mockResolvedValue([track("t1", "al-1", { genre: "Pop" })]);
+    await syncAlbumTracks(server(), CRED, `${SRV}:al-1`);
+    expect(await count("track_tags", "WHERE source = 'lastfm'")).toBe(1);
+  });
+
+  it("writes no genre row and leaves the album's genres fresh when the list is unchanged", async () => {
+    serveLibrary([album("al-1")], {
+      "al-1": [track("t1", "al-1", { genre: "Rock", genres: genres("Rock", "Pop") })],
+    });
+    await syncLibrary(server(), CRED);
+    await db().execute("UPDATE albums SET computed_at = 1000, normalized_tags_json = '{\"computed_at\":1000}'");
+    const writes = countTrackTagWrites();
+
+    mAlbumTracks.mockResolvedValue([track("t1", "al-1", { genre: "Rock", genres: genres("Rock", "Pop") })]);
+    await syncAlbumTracks(server(), CRED, `${SRV}:al-1`);
+
+    expect(writes()).toBe(0);
+    const albums = await db().select<{ computed_at: number }[]>("SELECT computed_at FROM albums");
+    expect(albums).toEqual([{ computed_at: 1000 }]);
+  });
+
+  it("marks the album's genres due when a track's list changes, keeping what is shown until then", async () => {
+    serveLibrary([album("al-1"), album("al-2")], {
+      "al-1": [track("t1", "al-1", { genre: "Rock" })],
+      "al-2": [track("t2", "al-2", { genre: "Jazz" })],
+    });
+    await syncLibrary(server(), CRED);
+    await db().execute(
+      'UPDATE albums SET computed_at = 1000, normalized_tags_json = \'{"genres":[],"computed_at":1000}\'',
+    );
+
+    mAlbumTracks.mockResolvedValue([track("t1", "al-1", { genre: "Rock", genres: genres("Rock", "Pop") })]);
+    await syncAlbumTracks(server(), CRED, `${SRV}:al-1`);
+
+    const albums = await db().select<{ id: string; computed_at: number | null; json: string }[]>(
+      "SELECT id, computed_at, normalized_tags_json AS json FROM albums ORDER BY id",
+    );
+    expect(albums).toEqual([
+      { id: `${SRV}:al-1`, computed_at: null, json: '{"genres":[],"computed_at":0}' },
+      { id: `${SRV}:al-2`, computed_at: 1000, json: '{"genres":[],"computed_at":1000}' },
+    ]);
+  });
+});
+
 describe("syncLibrary cancellation", () => {
   it("writes nothing when stopped before the album list arrives", async () => {
     serveLibrary([album("al-1")], { "al-1": [track("t1", "al-1")] });

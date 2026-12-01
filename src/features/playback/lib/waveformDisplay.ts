@@ -11,6 +11,15 @@ export function displayedWaveformPeaks(showWaveform: boolean, peaks: number[] | 
   return peaks && peaks.length > 0 ? peaks : PLACEHOLDER_PEAKS;
 }
 
+// Bars an extraction hasn't reached yet get a stub, so the load direction is clear.
+export function partialWaveformPeaks(rawPeaks: readonly number[]): number[] {
+  const loudest = rawPeaks.reduce((max, peak) => Math.max(max, peak ?? 0), 0);
+  const scale = loudest > 0 ? 1 / loudest : 1;
+  return Array.from({ length: WAVEFORM_BAR_COUNT }, (_, i) =>
+    i < rawPeaks.length ? (rawPeaks[i] ?? 0) * scale : WAVEFORM_STUB_PEAK,
+  );
+}
+
 // Fixed 200 bars squeezed into a narrow bar left each one a subpixel sliver between 1px gaps,
 // so the bar count follows the width instead. Merged runs keep their loudest peak.
 export function fitWaveformPeaks(peaks: readonly number[], width: number, barPitch: number): readonly number[] {

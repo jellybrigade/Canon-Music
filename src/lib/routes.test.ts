@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { albumPath, artistPath, playlistPath, ROUTES, searchPath } from "./routes";
+import { albumPath, artistPath, parseTracksFilter, playlistPath, ROUTES, searchPath, tracksPath } from "./routes";
 
 // React Router decodes a `:param` segment with decodeURIComponent, so the round trip a route
 // actually performs is encodeURIComponent -> decodeURIComponent. Ids and artist names carry
@@ -63,5 +63,19 @@ describe("path builders", () => {
   it("keeps every route unique", () => {
     const values = Object.values(ROUTES);
     expect(new Set(values).size).toBe(values.length);
+  });
+});
+
+describe("tracks filter", () => {
+  it.each(AWKWARD)("round-trips a loved filter for artist %s", (name) => {
+    const path = tracksPath({ lovedOnly: true, artistName: name });
+    expect(path.startsWith("/tracks?")).toBe(true);
+    const parsed = parseTracksFilter(new URLSearchParams(path.slice(path.indexOf("?") + 1)));
+    expect(parsed).toEqual({ lovedOnly: true, artistName: name });
+  });
+
+  it("is the bare route with no filter and parses an empty query to no filter", () => {
+    expect(tracksPath({ lovedOnly: false, artistName: null })).toBe("/tracks");
+    expect(parseTracksFilter(new URLSearchParams(""))).toEqual({ lovedOnly: false, artistName: null });
   });
 });

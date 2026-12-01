@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { AlertCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { DismissibleNotice } from "../../../components/DismissibleNotice";
@@ -21,6 +22,7 @@ const SNOOZE_OPTIONS: [label: string, seconds: number | null][] = [
 ];
 
 function EnrichmentPendingNotice({ count }: { count: number }) {
+  const queryClient = useQueryClient();
   const setEnrichmentPending = useTagsStore((s) => s.setEnrichmentPending);
   const [, setSnoozeUntil] = useSetting("enrichment.snooze_until", "");
   const [snoozeMenu, setSnoozeMenu] = useState<{ x: number; y: number } | null>(null);
@@ -31,7 +33,7 @@ function EnrichmentPendingNotice({ count }: { count: number }) {
       <button
         className="normalizing-bar__action"
         onClick={() => {
-          void runEnrichment();
+          void runEnrichment(queryClient);
         }}
       >
         Fetch now

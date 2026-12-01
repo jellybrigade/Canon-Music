@@ -9,7 +9,7 @@ interface AllTracksSessionState {
   setRows: (rows: unknown[], tick: number, key?: string) => void;
 }
 
-// useAllTracks reads SQLite directly (RQ -> local-mirror migration, psysonic pattern);
+// useAllTracks reads SQLite directly (RQ -> local-mirror migration);
 // sync bumps this tick to refetch. Caches rows by tick so remounts reuse them, not flash empty.
 export const useAllTracksSessionStore = create<AllTracksSessionState>((set) => ({
   refreshTick: 0,

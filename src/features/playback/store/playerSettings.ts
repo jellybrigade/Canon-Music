@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { DlnaRenderer } from "../../../clients/dlna";
+import { setStreamMaxBitrate } from "../../../clients/navidromeUrls";
 import { getDb } from "../../../db";
 import { isOwnedByServer, owningServerId } from "../../../lib/ids";
 import { withCoverFromRef } from "../../../lib/track";
@@ -17,7 +18,7 @@ import type {
   ReplayGainMode,
 } from "./playerTypes";
 import { clampQueueIndex, normalizeShuffleOrder } from "./queueOrder";
-import { computeReplayGainLinear } from "./replayGain";
+import { replayGainFor } from "./replayGain";
 import { withdrawGaplessHandOff } from "./withdrawGaplessHandOff";
 
 type SettingsActions = Pick<
@@ -134,11 +135,7 @@ export function createSettingsActions(
 
     setReplayGainMode: async (mode) => {
       set({ replayGainMode: mode });
-      const { volume, replayGainPreAmp, replayGainFallbackGain, currentTrack, castDevice } = get();
-      runtime.currentReplayGainLinear = castDevice
-        ? 1.0
-        : computeReplayGainLinear(currentTrack?.replayGain, mode, replayGainPreAmp, replayGainFallbackGain);
-      await runtime.activeTarget.setVolume(volume * Math.sqrt(runtime.currentReplayGainLinear));
+      await runtime.activeTarget.setReplayGain(replayGainFor(get().currentTrack, get()));
       try {
         const db = await getDb();
         await db.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('player.replay_gain_mode', ?)", [mode]);
@@ -150,11 +147,7 @@ export function createSettingsActions(
     setReplayGainPreAmp: async (db_val) => {
       const clamped = Math.max(-15, Math.min(15, db_val));
       set({ replayGainPreAmp: clamped });
-      const { volume, replayGainMode, replayGainFallbackGain, currentTrack, castDevice } = get();
-      runtime.currentReplayGainLinear = castDevice
-        ? 1.0
-        : computeReplayGainLinear(currentTrack?.replayGain, replayGainMode, clamped, replayGainFallbackGain);
-      await runtime.activeTarget.setVolume(volume * Math.sqrt(runtime.currentReplayGainLinear));
+      await runtime.activeTarget.setReplayGain(replayGainFor(get().currentTrack, get()));
       try {
         const db = await getDb();
         await db.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('player.replay_gain_pre_amp', ?)", [
@@ -168,11 +161,7 @@ export function createSettingsActions(
     setReplayGainFallbackGain: async (db_val) => {
       const clamped = Math.max(-15, Math.min(15, db_val));
       set({ replayGainFallbackGain: clamped });
-      const { volume, replayGainMode, replayGainPreAmp, currentTrack, castDevice } = get();
-      runtime.currentReplayGainLinear = castDevice
-        ? 1.0
-        : computeReplayGainLinear(currentTrack?.replayGain, replayGainMode, replayGainPreAmp, clamped);
-      await runtime.activeTarget.setVolume(volume * Math.sqrt(runtime.currentReplayGainLinear));
+      await runtime.activeTarget.setReplayGain(replayGainFor(get().currentTrack, get()));
       try {
         const db = await getDb();
         await db.execute(
@@ -201,7 +190,7 @@ export function createSettingsActions(
       try {
         const db = await getDb();
         const rows = await db.select<{ key: string; value: string }[]>(
-          "SELECT key, value FROM settings WHERE key IN ('volume', 'player.pre_mute_volume', 'repeat', 'queue_state', 'radio_active', 'radio_seed', 'radio_mode', 'radio_label', 'radio.similarity_scale', 'queue.restore_on_startup', 'player.speed', 'player.pause_fade_ms', 'player.consume_mode', 'player.consume_on_skip', 'player.gapless', 'player.radio_on_queue_end', 'player.show_waveform', 'cast.device', 'player.replay_gain_mode', 'player.replay_gain_pre_amp', 'player.replay_gain_fallback_gain', 'player.max_queue_size', 'cast.max_bitrate')",
+          "SELECT key, value FROM settings WHERE key IN ('volume', 'player.pre_mute_volume', 'repeat', 'queue_state', 'radio_active', 'radio_seed', 'radio_mode', 'radio_label', 'radio.similarity_scale', 'queue.restore_on_startup', 'player.speed', 'player.pause_fade_ms', 'player.consume_mode', 'player.consume_on_skip', 'player.gapless', 'player.radio_on_queue_end', 'player.show_waveform', 'cast.device', 'player.replay_gain_mode', 'player.replay_gain_pre_amp', 'player.replay_gain_fallback_gain', 'player.max_queue_size', 'cast.max_bitrate', 'stream.max_bitrate')",
           [],
         );
         const restoreQueue = rows.find((r) => r.key === "queue.restore_on_startup")?.value === "true";
@@ -326,6 +315,8 @@ export function createSettingsActions(
             if (!Number.isNaN(v)) set({ replayGainFallbackGain: Math.max(-15, Math.min(15, v)) });
           } else if (row.key === "cast.max_bitrate") {
             applyCastMaxBitrate(row.value);
+          } else if (row.key === "stream.max_bitrate") {
+            setStreamMaxBitrate(parseInt(row.value, 10));
           } else if (row.key === "cast.device" && row.value && !get().castDevice && !get().streamUrl) {
             // A settings import must not move a player that has a track loaded, cast or local.
             try {

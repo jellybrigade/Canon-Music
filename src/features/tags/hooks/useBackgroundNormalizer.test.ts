@@ -15,7 +15,9 @@ vi.mock("../../../clients/lastfm", () => ({
 }));
 vi.mock("../lib/tagNormalize", () => ({ normalizeAlbum: vi.fn().mockResolvedValue(undefined) }));
 
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { createElement, type ReactNode } from "react";
 import { fetchArtistInfo } from "../../../clients/lastfm";
 import { getDb } from "../../../db";
 import { __resetSettingCache } from "../../../hooks/useSetting";
@@ -23,6 +25,10 @@ import { createMigratedTestDb, type FakeDatabase, holdSettingReads } from "../..
 import { useBackgroundNormalizer } from "./useBackgroundNormalizer";
 
 let db: FakeDatabase;
+
+function wrapper({ children }: { children: ReactNode }) {
+  return createElement(QueryClientProvider, { client: new QueryClient() }, children);
+}
 
 beforeEach(async () => {
   __resetSettingCache();
@@ -40,7 +46,7 @@ afterEach(() => {
 
 describe("useBackgroundNormalizer", () => {
   it("enriches a stale artist in the background", async () => {
-    renderHook(() => useBackgroundNormalizer());
+    renderHook(() => useBackgroundNormalizer("srv-a"), { wrapper });
 
     await waitFor(() => expect(fetchArtistInfo).toHaveBeenCalledExactlyOnceWith("slowdive"));
   });
@@ -48,7 +54,7 @@ describe("useBackgroundNormalizer", () => {
   it("stays idle when background refresh is off, even before the setting is read back", async () => {
     db.raw.prepare("INSERT INTO settings (key, value) VALUES ('tags.auto_refresh', 'false')").run();
     const releaseSettings = holdSettingReads(db, "tags.auto_refresh");
-    renderHook(() => useBackgroundNormalizer());
+    renderHook(() => useBackgroundNormalizer("srv-a"), { wrapper });
 
     await act(async () => {});
     await act(async () => releaseSettings());
@@ -71,7 +77,7 @@ describe("useBackgroundNormalizer", () => {
         "INSERT INTO artist_identity (artist_name, bio, similar_json, listenbrainz_listens) VALUES (?, 'from wikipedia', '[\"Ride\"]', 50)",
       )
       .run("slowdive");
-    renderHook(() => useBackgroundNormalizer());
+    renderHook(() => useBackgroundNormalizer("srv-a"), { wrapper });
 
     await waitFor(() => expect(fetchArtistInfo).toHaveBeenCalledOnce());
     await waitFor(() => expect(db.queryLog.some((q) => q.sql.includes("INSERT INTO artist_identity"))).toBe(true));

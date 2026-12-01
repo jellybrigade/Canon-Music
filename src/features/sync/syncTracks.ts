@@ -6,6 +6,7 @@ import type { NavidromeCredential } from "../../clients/navidromeUrls";
 import { getDb } from "../../db";
 import { executeBatched, executeIdChunks } from "../../lib/dbBatch";
 import type { Server } from "../../types/server";
+import { fileGenresOf, writeFileGenres } from "./syncFileGenres";
 import { pruneAlbumTracks } from "./syncPrune";
 import { publishTrackIdRemaps } from "./trackIdRemapEvents";
 import type { TrackIdRemap } from "./trackRemap";
@@ -122,7 +123,7 @@ async function insertTracksBatch(
     track.title,
     track.artist ?? null,
     albumDbId,
-    track.genre ?? null,
+    fileGenresOf(track)[0] ?? null,
     track.track ?? null,
     track.discNumber ?? null,
     track.year ?? null,
@@ -171,14 +172,7 @@ async function insertTracksBatch(
          replay_gain_album_peak = excluded.replay_gain_album_peak`,
   );
 
-  const genreRows = tracks.filter((t) => t.genre).map((t) => [`${serverId}:${t.id}`, t.genre]);
-  await executeBatched(
-    db,
-    genreRows,
-    "(?, 'genre', ?, 'server')",
-    2,
-    (placeholders) => `INSERT OR IGNORE INTO track_tags (track_id, kind, raw_value, source) VALUES ${placeholders}`,
-  );
+  await writeFileGenres(db, serverId, albumDbId, tracks);
 }
 
 /**

@@ -7,7 +7,7 @@ import { runPool } from "../../../lib/asyncPool";
 import { stripServerPrefix } from "../../../lib/ids";
 import { waveformStreamUrl } from "../lib/waveformDisplay";
 import { usePlayerStore } from "./player";
-import { waveformInFlight } from "./playerRuntime";
+import { endWaveformRun, waveformInFlight } from "./playerRuntime";
 
 // Each extraction holds a download and a decode thread; two keeps the rest of the app responsive.
 const CONCURRENCY = 2;
@@ -73,7 +73,7 @@ export async function startWaveformBackfill({ server, credential }: ServerWithCr
         } catch {
           // Failed or cancelled: nothing was stored, so the next run tries it again. The error
           // isn't logged because it can quote the stream URL and its credentials.
-          waveformInFlight.delete(track.id);
+          endWaveformRun(track.id);
         }
       },
       {
