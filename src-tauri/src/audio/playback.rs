@@ -122,9 +122,7 @@ pub async fn audio_play(
                 on_truncated,
                 on_download_end(&app, &downloads_arc, &ticket),
             ) {
-                // Content-Length is the server's claim about the body, not a measurement; a
-                // wrong length would skew the decoder's duration and seek estimates.
-                Ok(stream) => (stream.reader, None, stream.codec, Some(ticket)),
+                Ok(stream) => (stream.reader, stream.byte_len, stream.codec, Some(ticket)),
                 Err(OpenError::Superseded) => return,
                 Err(OpenError::Failed(failure)) => {
                     eprintln!("audio_play stream failed: {}", failure.message);
@@ -425,6 +423,7 @@ fn report_hand_off(
 
 struct OpenedStream {
     reader: Box<dyn AudioReader>,
+    byte_len: Option<u64>,
     codec: String,
 }
 
@@ -508,8 +507,19 @@ fn open_stream(
     });
     Ok(OpenedStream {
         reader: Box::new(reader),
+        byte_len: trusted_byte_len(url, content_length),
         codec,
     })
+}
+
+/// A raw stream's Content-Length is the file's size; a transcode's is an estimate that would
+/// skew the decoder's duration and seeks. FLAC refuses every seek without a length.
+fn trusted_byte_len(url: &str, content_length: Option<u64>) -> Option<u64> {
+    let url = reqwest::Url::parse(url).ok()?;
+    let is_raw = url
+        .query_pairs()
+        .any(|(key, value)| key == "format" && value == "raw");
+    content_length.filter(|_| is_raw)
 }
 
 fn stream_buffer(
@@ -657,7 +667,7 @@ pub async fn audio_enqueue_next(
                 on_truncated,
                 on_download_end(&app, &downloads_arc, &ticket),
             ) {
-                Ok(stream) => (stream.reader, None, stream.codec, Some(ticket)),
+                Ok(stream) => (stream.reader, stream.byte_len, stream.codec, Some(ticket)),
                 Err(OpenError::Superseded) => {
                     cancel(&gapless_queued, &app);
                     return;
@@ -1201,6 +1211,51 @@ mod tests {
 
         decoder.try_seek(Duration::from_millis(3_000)).unwrap();
         decoder.try_seek(Duration::from_millis(500)).unwrap();
+    }
+
+    const RAW_URL: &str = "https://music.example/rest/stream?id=1&format=raw&u=me&t=x&s=y";
+    const CAPPED_URL: &str =
+        "https://music.example/rest/stream?id=1&format=mp3&maxBitRate=192&estimateContentLength=true";
+
+    fn live_stream(bytes: &[u8], content_length: Option<u64>) -> RangedStream {
+        let (reader, mut writer) = RangedStream::in_ram(content_length);
+        assert!(writer.write_at(0, bytes).unwrap());
+        writer.end(DownloadEnd::Complete);
+        reader
+    }
+
+    #[test]
+    fn decoder_seeks_in_a_raw_flac_stream() {
+        let bytes = crate::audio::test_flac(4);
+        let content_length = Some(bytes.len() as u64);
+        let reader = live_stream(&bytes, content_length);
+        let mut decoder = open_decoder(reader, trusted_byte_len(RAW_URL, content_length)).unwrap();
+
+        decoder.try_seek(Duration::from_millis(3_000)).unwrap();
+        decoder.try_seek(Duration::from_millis(500)).unwrap();
+    }
+
+    #[test]
+    fn decoder_seeks_in_a_capped_stream_whose_length_is_an_estimate() {
+        let bytes = crate::audio::test_mp3(4);
+        let estimate = Some(bytes.len() as u64 + 50_000);
+        assert_eq!(trusted_byte_len(CAPPED_URL, estimate), None);
+        let reader = live_stream(&bytes, estimate);
+        let mut decoder = open_decoder(reader, trusted_byte_len(CAPPED_URL, estimate)).unwrap();
+
+        decoder.try_seek(Duration::from_millis(3_000)).unwrap();
+        decoder.try_seek(Duration::from_millis(500)).unwrap();
+    }
+
+    #[test]
+    fn only_a_raw_stream_trusts_its_content_length() {
+        assert_eq!(trusted_byte_len(RAW_URL, Some(1_000)), Some(1_000));
+        assert_eq!(trusted_byte_len(RAW_URL, None), None);
+        assert_eq!(trusted_byte_len(CAPPED_URL, Some(1_000)), None);
+        assert_eq!(
+            trusted_byte_len("https://music.example/rest/stream?id=1", Some(1_000)),
+            None
+        );
     }
 
     #[test]
