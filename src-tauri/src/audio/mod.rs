@@ -35,17 +35,15 @@ pub(crate) fn http_client_long() -> reqwest::blocking::Client {
 }
 
 /// rodio's plain `Decoder::new` marks the reader unseekable, so every backward seek fails.
-/// Coarse: a seek lands on the nearest packet instead of decoding up to the exact sample.
+/// Coarse seek (nearest packet, not the exact sample) only with a byte length: symphonia's
+/// coarse MP3 seek estimates the offset from it, and without one refuses every seek.
 pub(crate) fn open_decoder<R>(reader: R, byte_len: Option<u64>) -> Result<Decoder<R>, DecoderError>
 where
     R: Read + Seek + Send + Sync + 'static,
 {
-    let builder = Decoder::builder()
-        .with_data(reader)
-        .with_seekable(true)
-        .with_coarse_seek(true);
+    let builder = Decoder::builder().with_data(reader).with_seekable(true);
     match byte_len {
-        Some(len) => builder.with_byte_len(len).build(),
+        Some(len) => builder.with_byte_len(len).with_coarse_seek(true).build(),
         None => builder.build(),
     }
 }
@@ -119,5 +117,73 @@ pub(crate) fn test_wav(seconds: u32) -> Vec<u8> {
     bytes.extend_from_slice(b"data");
     bytes.extend_from_slice(&data_len.to_le_bytes());
     bytes.resize(44 + data_len as usize, 0);
+    bytes
+}
+
+/// A silent MPEG-1 Layer III stream (128 kbps, 44.1 kHz, mono) with no Xing header, like most
+/// files in a library: its frames carry zeroed side info, which decodes to silence.
+#[cfg(test)]
+pub(crate) fn test_mp3(seconds: u32) -> Vec<u8> {
+    const FRAME_LEN: usize = 417;
+    const HEADER: [u8; 4] = [0xFF, 0xFB, 0x90, 0xC4];
+    let frames = (seconds as usize * 44_100).div_ceil(1_152);
+    let mut frame = HEADER.to_vec();
+    frame.resize(FRAME_LEN, 0);
+    frame.repeat(frames)
+}
+
+/// A silent 44.1 kHz mono 16-bit FLAC with no seek table: every frame is one constant subframe.
+#[cfg(test)]
+pub(crate) fn test_flac(seconds: u32) -> Vec<u8> {
+    const BLOCK: u64 = 4_096;
+    fn crc8(bytes: &[u8]) -> u8 {
+        bytes.iter().fold(0u8, |mut crc, &b| {
+            crc ^= b;
+            for _ in 0..8 {
+                crc = if crc & 0x80 != 0 {
+                    (crc << 1) ^ 0x07
+                } else {
+                    crc << 1
+                };
+            }
+            crc
+        })
+    }
+    fn crc16(bytes: &[u8]) -> u16 {
+        bytes.iter().fold(0u16, |mut crc, &b| {
+            crc ^= (b as u16) << 8;
+            for _ in 0..8 {
+                crc = if crc & 0x8000 != 0 {
+                    (crc << 1) ^ 0x8005
+                } else {
+                    crc << 1
+                };
+            }
+            crc
+        })
+    }
+    let frames = (seconds as u64 * 44_100).div_ceil(BLOCK);
+    assert!(
+        frames < 128,
+        "frame numbers past 127 need multi-byte coding"
+    );
+    let mut bytes = b"fLaC".to_vec();
+    bytes.extend_from_slice(&[0x80, 0, 0, 34]);
+    bytes.extend_from_slice(&(BLOCK as u16).to_be_bytes());
+    bytes.extend_from_slice(&(BLOCK as u16).to_be_bytes());
+    bytes.extend_from_slice(&[0; 6]);
+    // Sample rate (20 bits), channels - 1 (3), bits per sample - 1 (5), total samples (36).
+    let packed: u64 = (44_100 << 44) | (15 << 36) | (frames * BLOCK);
+    bytes.extend_from_slice(&packed.to_be_bytes());
+    bytes.extend_from_slice(&[0; 16]);
+    for number in 0..frames {
+        // Fixed 4096-sample blocks at 44.1 kHz, mono, 16-bit.
+        let mut frame = vec![0xFF, 0xF8, 0xC9, 0x08, number as u8];
+        frame.push(crc8(&frame));
+        frame.extend_from_slice(&[0x00, 0x00, 0x00]);
+        let crc = crc16(&frame);
+        frame.extend_from_slice(&crc.to_be_bytes());
+        bytes.extend_from_slice(&frame);
+    }
     bytes
 }
