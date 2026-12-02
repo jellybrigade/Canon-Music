@@ -1186,6 +1186,24 @@ mod tests {
     }
 
     #[test]
+    fn decoder_seeks_in_an_mp3_stream_of_unknown_length() {
+        let mut decoder = open_decoder(Cursor::new(crate::audio::test_mp3(4)), None).unwrap();
+
+        decoder.try_seek(Duration::from_millis(3_000)).unwrap();
+        decoder.try_seek(Duration::from_millis(500)).unwrap();
+    }
+
+    #[test]
+    fn decoder_seeks_in_an_mp3_of_known_length() {
+        let bytes = crate::audio::test_mp3(4);
+        let len = bytes.len() as u64;
+        let mut decoder = open_decoder(Cursor::new(bytes), Some(len)).unwrap();
+
+        decoder.try_seek(Duration::from_millis(3_000)).unwrap();
+        decoder.try_seek(Duration::from_millis(500)).unwrap();
+    }
+
+    #[test]
     fn reports_a_hand_off_that_the_source_count_cannot_see() {
         let (sink, mut output) = Player::new();
         let started = Arc::new(AtomicU64::new(0));

@@ -35,17 +35,15 @@ pub(crate) fn http_client_long() -> reqwest::blocking::Client {
 }
 
 /// rodio's plain `Decoder::new` marks the reader unseekable, so every backward seek fails.
-/// Coarse: a seek lands on the nearest packet instead of decoding up to the exact sample.
+/// Coarse seek (nearest packet, not the exact sample) only with a byte length: symphonia's
+/// coarse MP3 seek estimates the offset from it, and without one refuses every seek.
 pub(crate) fn open_decoder<R>(reader: R, byte_len: Option<u64>) -> Result<Decoder<R>, DecoderError>
 where
     R: Read + Seek + Send + Sync + 'static,
 {
-    let builder = Decoder::builder()
-        .with_data(reader)
-        .with_seekable(true)
-        .with_coarse_seek(true);
+    let builder = Decoder::builder().with_data(reader).with_seekable(true);
     match byte_len {
-        Some(len) => builder.with_byte_len(len).build(),
+        Some(len) => builder.with_byte_len(len).with_coarse_seek(true).build(),
         None => builder.build(),
     }
 }
@@ -120,4 +118,16 @@ pub(crate) fn test_wav(seconds: u32) -> Vec<u8> {
     bytes.extend_from_slice(&data_len.to_le_bytes());
     bytes.resize(44 + data_len as usize, 0);
     bytes
+}
+
+/// A silent MPEG-1 Layer III stream (128 kbps, 44.1 kHz, mono) with no Xing header, like most
+/// files in a library: its frames carry zeroed side info, which decodes to silence.
+#[cfg(test)]
+pub(crate) fn test_mp3(seconds: u32) -> Vec<u8> {
+    const FRAME_LEN: usize = 417;
+    const HEADER: [u8; 4] = [0xFF, 0xFB, 0x90, 0xC4];
+    let frames = (seconds as usize * 44_100).div_ceil(1_152);
+    let mut frame = HEADER.to_vec();
+    frame.resize(FRAME_LEN, 0);
+    frame.repeat(frames)
 }
