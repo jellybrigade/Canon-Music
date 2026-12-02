@@ -85,8 +85,9 @@ describe("waveform backfill", () => {
 
     expect(extractionCalls().sort()).toEqual(["srv:a", "srv:c"]);
     const url = new URL((invoke.mock.calls.find((c) => c[0] === "audio_extract_waveform")![1] as { url: string }).url);
-    expect(url.searchParams.get("maxBitRate")).toBe("32");
-    expect(url.searchParams.get("format")).toBe("mp3");
+    // A transcode is paced by the server (Navidrome 0.65 sends it at about real time); the raw file isn't.
+    expect(url.searchParams.has("maxBitRate")).toBe(false);
+    expect(url.searchParams.get("format")).toBe("raw");
     expect(useWaveformBackfillStore.getState().progress).toBeNull();
   });
 

@@ -1600,6 +1600,36 @@ describe("player store - waveform prefetch gated on audible playback", () => {
     expect(countAfterSecondTick).toBe(countAfterFirstTick);
   });
 
+  it("reads the playing track's waveform from the stream it plays", async () => {
+    const tracks = makeWfTracks(1);
+    onInvoke("audio_play", () => Promise.resolve(undefined));
+    await usePlayerStore.getState().playQueue(tracks, 0);
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("audio_extract_waveform", expect.anything()));
+
+    const playedUrl = invoke.mock.calls.find((c) => c[0] === "audio_play")![1] as { url: string };
+    const extraction = invoke.mock.calls.find((c) => c[0] === "audio_extract_waveform")![1] as {
+      url: string;
+      playbackUrl: string;
+    };
+    expect(extraction.playbackUrl).toBe(playedUrl.url);
+    expect(new URL(extraction.url).searchParams.get("format")).toBe("raw");
+  });
+
+  it("keeps only the playing and next two tracks' extractions on every track start", async () => {
+    const tracks = makeWfTracks(5);
+    onInvoke("audio_play", () => Promise.resolve(undefined));
+    await usePlayerStore.getState().playQueue(tracks, 0);
+    await usePlayerStore.getState().next();
+    // Skips are debounced before the track loads.
+    await vi.advanceTimersByTimeAsync(200);
+
+    const kept = invoke.mock.calls.filter((c) => c[0] === "audio_keep_waveforms").map((c) => c[1]);
+    expect(kept).toEqual([
+      { trackIds: [tracks[0]!.id, tracks[1]!.id, tracks[2]!.id] },
+      { trackIds: [tracks[1]!.id, tracks[2]!.id, tracks[3]!.id] },
+    ]);
+  });
+
   function extractedIds() {
     return invoke.mock.calls
       .filter((c) => c[0] === "audio_extract_waveform")

@@ -88,6 +88,18 @@ impl StreamShared {
     fn lock(&self) -> MutexGuard<'_, StreamState> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
+
+    /// The track's length; without a known one, it is only known once the download has it.
+    fn end_len(&self) -> u64 {
+        let mut state = self.lock();
+        while state.total_len.is_none() && state.end.is_none() {
+            state = self.changed.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+        state
+            .total_len
+            .or_else(|| state.coverage.0.last().map(|run| run.end))
+            .unwrap_or(0)
+    }
 }
 
 /// A track's bytes as the decoder reads them, filled out of order by a download thread that
@@ -157,6 +169,90 @@ impl RangedStream {
                 spill: write_spill,
             },
         )
+    }
+}
+
+impl RangedStream {
+    /// A second reader over the same download that never steers it: it waits for bytes the
+    /// download brings anyway, and stops once the download does.
+    pub fn tap(&self) -> io::Result<StreamTap> {
+        let spill = match &self.spill {
+            Some((_, path)) => Some(File::open(path)?),
+            None => None,
+        };
+        Ok(StreamTap {
+            shared: Arc::clone(&self.shared),
+            spill,
+            pos: 0,
+        })
+    }
+}
+
+pub struct StreamTap {
+    shared: Arc<StreamShared>,
+    // Its own handle: it outlives the spill file's removal, and keeps its own offset.
+    spill: Option<File>,
+    pos: u64,
+}
+
+impl Read for StreamTap {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let mut state = self.shared.lock();
+        loop {
+            if let Some(run_end) = state.coverage.run_end(self.pos) {
+                let n = (run_end - self.pos).min(buf.len() as u64) as usize;
+                let read = match &mut self.spill {
+                    None => {
+                        let start = self.pos as usize;
+                        buf[..n].copy_from_slice(&state.ram[start..start + n]);
+                        n
+                    }
+                    Some(file) => {
+                        drop(state);
+                        file.seek(SeekFrom::Start(self.pos))?;
+                        file.read(&mut buf[..n])?
+                    }
+                };
+                self.pos += read as u64;
+                return Ok(read);
+            }
+            if state.total_len.is_some_and(|total| self.pos >= total) {
+                return Ok(0);
+            }
+            match state.end {
+                Some(DownloadEnd::Complete) => return Ok(0),
+                Some(DownloadEnd::Failed | DownloadEnd::FailedBehindReader) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "stream truncated",
+                    ));
+                }
+                Some(DownloadEnd::Stopped) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Interrupted,
+                        "playback stopped",
+                    ));
+                }
+                None => {}
+            }
+            state = self
+                .shared
+                .changed
+                .wait(state)
+                .unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+impl Seek for StreamTap {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        let new_pos = match pos {
+            SeekFrom::Start(n) => n,
+            SeekFrom::Current(n) => self.pos.saturating_add_signed(n),
+            SeekFrom::End(n) => self.shared.end_len().saturating_add_signed(n),
+        };
+        self.pos = new_pos;
+        Ok(new_pos)
     }
 }
 
@@ -245,22 +341,7 @@ impl Seek for RangedStream {
         let new_pos = match pos {
             SeekFrom::Start(n) => n,
             SeekFrom::Current(n) => self.pos.saturating_add_signed(n),
-            SeekFrom::End(n) => {
-                let mut state = self.shared.lock();
-                // Without a known length, the end is only known once the download has it.
-                while state.total_len.is_none() && state.end.is_none() {
-                    state = self
-                        .shared
-                        .changed
-                        .wait(state)
-                        .unwrap_or_else(|e| e.into_inner());
-                }
-                let total = state
-                    .total_len
-                    .or_else(|| state.coverage.0.last().map(|run| run.end))
-                    .unwrap_or(0);
-                total.saturating_add_signed(n)
-            }
+            SeekFrom::End(n) => self.shared.end_len().saturating_add_signed(n),
         };
         self.pos = new_pos;
         Ok(new_pos)
@@ -1052,7 +1133,82 @@ mod tests {
         assert!(range_answer(416, None, None, 500, Some(1000)).is_err());
     }
 
+    #[test]
+    fn a_tap_reads_the_whole_track_without_steering_the_download() {
+        let bytes = track(300_000);
+        let server = Server::new(bytes.clone());
+        let requests = Arc::clone(&server.requests);
+        let first = server.first_body(Some(120_000));
+        let (mut reader, writer) = ram(Some(bytes.len() as u64));
+        let mut tap = reader.tap().unwrap();
+        // Read far ahead of the player first: a waiting tap must not move the download there.
+        tap.seek(SeekFrom::Start(250_000)).unwrap();
+
+        let download = spawn_download(first, writer, server, NO_WAIT);
+        let (tail, _) = drain(&mut tap);
+        tap.seek(SeekFrom::Start(0)).unwrap();
+        let (tapped, tap_ending) = drain(&mut tap);
+        let (read, _) = drain(&mut reader);
+        assert!(tail == bytes[250_000..]);
+
+        assert_eq!(download.join().unwrap(), DownloadEnd::Complete);
+        assert!(tap_ending.is_ok());
+        assert!(tapped == bytes);
+        assert!(read == bytes);
+        assert_eq!(*requests.lock().unwrap(), vec![120_000]);
+    }
+
+    #[test]
+    fn a_tap_stops_when_playback_drops_the_track_before_it_downloaded() {
+        let (reader, mut writer) = ram(Some(100));
+        let mut tap = reader.tap().unwrap();
+        assert!(writer.write_at(0, b"0123456789").unwrap());
+        let mut got = [0u8; 10];
+        tap.read_exact(&mut got).unwrap();
+
+        drop(reader);
+        assert!(!writer.write_at(10, b"more").unwrap());
+        writer.end(DownloadEnd::Stopped);
+
+        assert_eq!(
+            tap.read(&mut [0u8; 8]).unwrap_err().kind(),
+            io::ErrorKind::Interrupted
+        );
+    }
+
+    #[test]
+    fn a_tap_still_reads_a_finished_track_after_playback_dropped_it() {
+        let (reader, mut writer) = ram(Some(4));
+        assert!(writer.write_at(0, b"done").unwrap());
+        writer.end(DownloadEnd::Complete);
+        let mut tap = reader.tap().unwrap();
+        drop(reader);
+
+        assert!(drain(&mut tap).0 == b"done");
+    }
+
     // ── Spill file ───────────────────────────────────────────────────────────
+
+    #[test]
+    fn a_tap_of_a_spilled_stream_outlives_its_removed_file() {
+        let scratch = ScratchDir::new("tap");
+        let bytes = track(200_000);
+        let server = Server::new(bytes.clone());
+        let first = server.first_body(None);
+        let (mut reader, writer) =
+            RangedStream::spilled(&scratch.0, Some(bytes.len() as u64)).unwrap();
+        let mut tap = reader.tap().unwrap();
+
+        spawn_download(first, writer, server, NO_WAIT)
+            .join()
+            .unwrap();
+        assert!(drain(&mut reader).0 == bytes);
+        drop(reader);
+
+        let (tapped, ending) = drain(&mut tap);
+        assert!(ending.is_ok());
+        assert!(tapped == bytes);
+    }
 
     /// Unique scratch dir per test, removed on drop.
     struct ScratchDir(PathBuf);

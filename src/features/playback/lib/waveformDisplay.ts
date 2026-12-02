@@ -35,13 +35,14 @@ export function fitWaveformPeaks(peaks: readonly number[], width: number, barPit
   });
 }
 
-// Navidrome transcodes to low-bitrate mp3 for analysis: several times less to download and
-// decode than the full-quality stream, and the 200 peaks can't tell the difference.
+// The raw file, never a transcode: Navidrome 0.65 sends a transcode at about real time, so a
+// waveform took as long as the track, and every skipped one kept an ffmpeg running on the server.
 export function waveformStreamUrl(url: string): string {
   try {
     const u = new URL(url);
-    u.searchParams.set("maxBitRate", "32");
-    u.searchParams.set("format", "mp3");
+    u.searchParams.set("format", "raw");
+    u.searchParams.delete("maxBitRate");
+    u.searchParams.delete("estimateContentLength");
     return u.toString();
   } catch {
     return url;

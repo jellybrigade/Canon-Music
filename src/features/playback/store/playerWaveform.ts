@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getDb } from "../../../db";
 import { partialWaveformPeaks, waveformStreamUrl } from "../lib/waveformDisplay";
 import { endWaveformRun, waveformInFlight, waveformPartials } from "./playerRuntime";
-import type { PlayerGet, PlayerSet } from "./playerTypes";
+import type { CurrentTrack, PlayerGet, PlayerSet } from "./playerTypes";
 import { resolveTrack } from "./queueOrder";
 
 export function createPlayerWaveform(set: PlayerSet, get: PlayerGet) {
@@ -36,6 +36,15 @@ export function createPlayerWaveform(set: PlayerSet, get: PlayerGet) {
     }
   });
 
+  // The tracks whose waveforms are worth building now: the playing one and the next two.
+  function upcomingTracks() {
+    const { queue, queueIndex, isShuffled, shuffleOrder } = get();
+    return [queueIndex + 1, queueIndex + 2]
+      .filter((position) => position < queue.length)
+      .map((position) => resolveTrack(queue, shuffleOrder, isShuffled, position))
+      .filter((track): track is CurrentTrack => track !== null);
+  }
+
   async function preloadWaveforms() {
     // The renderer is already streaming from the same server; next tracks' waveforms wait until they play.
     if (get().castDevice) return;
@@ -47,29 +56,26 @@ export function createPlayerWaveform(set: PlayerSet, get: PlayerGet) {
       );
       if ((settingRows[0]?.value ?? "true") !== "true") return;
 
-      const { queue, queueIndex, isShuffled, shuffleOrder, streamUrlFor } = get();
+      const { streamUrlFor } = get();
       if (!streamUrlFor) return;
 
-      for (let offset = 1; offset <= 2; offset++) {
-        const nextPosition = queueIndex + offset;
-        if (nextPosition >= queue.length) continue;
-        const track = resolveTrack(queue, shuffleOrder, isShuffled, nextPosition);
-        if (!track) continue;
-
+      for (const track of upcomingTracks()) {
         type Row = { peaks_json: string };
         if (waveformInFlight.has(track.id)) continue;
 
         const rows = await db.select<Row[]>("SELECT peaks_json FROM waveform_cache WHERE track_id = ?", [track.id]);
         if (rows[0]) continue;
 
-        const waveformUrl = waveformStreamUrl(streamUrlFor(track));
+        const streamUrl = streamUrlFor(track);
 
         // Result is cached by the waveform_complete listener registered above.
         waveformInFlight.add(track.id);
         void invoke("audio_extract_waveform", {
           trackId: track.id,
-          url: waveformUrl,
+          url: waveformStreamUrl(streamUrl),
           durationSecs: track.duration ?? 0,
+          // Already queued for a gapless hand-off, it reads that download instead of its own.
+          playbackUrl: streamUrl,
         }).catch(() => {
           // Extraction failed, so no waveform_complete will arrive to clear the marker.
           endWaveformRun(track.id);
@@ -81,6 +87,9 @@ export function createPlayerWaveform(set: PlayerSet, get: PlayerGet) {
   }
 
   async function fetchWaveform(trackId: string, url: string) {
+    // Extractions for tracks skipped past would otherwise keep downloading beside this one.
+    const keptIds = [trackId, ...upcomingTracks().map((track) => track.id)];
+    void invoke("audio_keep_waveforms", { trackIds: keptIds }).catch(() => {});
     try {
       const db = await getDb();
 
@@ -122,6 +131,7 @@ export function createPlayerWaveform(set: PlayerSet, get: PlayerGet) {
         trackId,
         url: waveformStreamUrl(url),
         durationSecs: get().currentTrack?.duration ?? 0,
+        playbackUrl: url,
       }).catch(() => {
         endWaveformRun(trackId);
       });

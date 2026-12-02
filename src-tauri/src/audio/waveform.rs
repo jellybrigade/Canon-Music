@@ -1,8 +1,9 @@
-use super::{http_client_long, open_decoder};
+use super::{http_client_long, open_decoder, AudioState};
 use crate::stream_classify::{classify_stream_response, StreamVerdict, STREAM_HEAD_BYTES};
 use rodio::Source;
 use std::collections::HashMap;
 use std::io::{Read, Seek, Write};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
@@ -58,6 +59,15 @@ impl ExtractionRegistry {
         }
     }
 
+    fn keep_only(&self, track_ids: &[String]) {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        for (id, entry) in &state.running {
+            if entry.batch.is_none() && !track_ids.contains(id) {
+                entry.cancelled.store(true, Ordering::Release);
+            }
+        }
+    }
+
     fn stop_batch(&self, batch: &str, keep_track_id: Option<&str>) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state
@@ -103,9 +113,18 @@ pub fn audio_stop_waveform_batch(batch: String, keep_track_id: Option<String>) {
     EXTRACTIONS.stop_batch(&batch, keep_track_id.as_deref());
 }
 
+const BUCKET_COUNT: usize = 200;
+// Small, so the first bars appear quickly; later bars still go out in batches.
+const EMIT_BATCH: usize = 2;
+// How long a waveform waits for its playing track's stream to open before fetching its own.
+const AUDIBLE_WAIT: Duration = Duration::from_secs(30);
+const TEMP_FILE_PREFIX: &str = "canon_wf_";
+// A temp file this old belongs to no running extraction: a quit or crash left it behind.
+const ORPHAN_AGE: Duration = Duration::from_secs(10 * 60);
+
 /// Wraps a growing temp file so the decoder blocks instead of getting premature EOF.
 /// When the download thread is still writing, checks available bytes before reading to
-/// avoid hitting EOF — only waits when not enough data is available yet.
+/// avoid hitting EOF; only waits when not enough data is available yet.
 struct GrowingFileReader {
     file: std::fs::File,
     download_done: Arc<AtomicBool>,
@@ -141,47 +160,109 @@ impl Seek for GrowingFileReader {
     }
 }
 
+/// Removed on every exit path.
+struct TempFile(PathBuf);
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Stops the download thread and waits for it on every exit path.
+struct DownloadThread {
+    handle: Option<std::thread::JoinHandle<()>>,
+    abandon: Arc<AtomicBool>,
+}
+
+impl Drop for DownloadThread {
+    fn drop(&mut self) {
+        self.abandon.store(true, Ordering::Release);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// Reads a waveform from the bytes the player already has for `playback_url`, else
+/// downloads `url` itself.
 #[tauri::command]
 pub async fn audio_extract_waveform(
     app: tauri::AppHandle,
+    state: tauri::State<'_, AudioState>,
     track_id: String,
     url: String,
     duration_secs: f64,
     batch: Option<String>,
+    playback_url: Option<String>,
 ) -> Result<(), String> {
+    let audible = Arc::clone(&state.audible);
     tokio::task::spawn_blocking(move || -> Result<(), String> {
-        const BUCKET_COUNT: usize = 200;
-
         let run = RunningExtraction::start(&EXTRACTIONS, &track_id, batch.as_deref());
         let cancelled = run.cancelled.clone();
-        let cancelled_dl = cancelled.clone();
+        let emit_chunk = |offset: usize, peaks: &[f32]| {
+            let _ = app.emit(
+                "waveform_chunk",
+                serde_json::json!({ "track_id": track_id, "offset": offset, "peaks": peaks }),
+            );
+        };
+        let played = playback_url
+            .and_then(|playback_url| audible.take(&playback_url, &cancelled, AUDIBLE_WAIT));
+        let peaks = match played {
+            Some(reader) => extract_peaks(reader, duration_secs, &cancelled, emit_chunk)?,
+            None => extract_downloaded(&track_id, &url, duration_secs, &cancelled, emit_chunk)?,
+        };
+        let _ = app.emit(
+            "waveform_complete",
+            serde_json::json!({ "track_id": track_id, "peaks": peaks }),
+        );
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
 
-        // Sanitize track_id for use as a filename component
-        let safe_id: String = track_id
-            .chars()
-            .map(|c| {
-                if c.is_alphanumeric() || c == '-' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        let temp_path = std::env::temp_dir().join(format!("canon_wf_{}.tmp", safe_id));
-        let temp_path_dl = temp_path.clone();
+/// Streams `url` into a temp file and decodes it while it arrives.
+fn extract_downloaded(
+    track_id: &str,
+    url: &str,
+    duration_secs: f64,
+    cancelled: &Arc<AtomicBool>,
+    on_chunk: impl FnMut(usize, &[f32]),
+) -> Result<Vec<f32>, String> {
+    // Sanitize track_id for use as a filename component
+    let safe_id: String = track_id
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let temp = TempFile(std::env::temp_dir().join(format!("{TEMP_FILE_PREFIX}{safe_id}.tmp")));
+    let temp_path_dl = temp.0.clone();
 
-        let download_done = Arc::new(AtomicBool::new(false));
-        let download_done_dl = download_done.clone();
-        let download_err: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-        let download_err_dl = download_err.clone();
+    let download_done = Arc::new(AtomicBool::new(false));
+    let download_done_dl = download_done.clone();
+    let download_err: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let download_err_dl = download_err.clone();
+    let abandon = Arc::new(AtomicBool::new(false));
+    let abandon_dl = abandon.clone();
+    let cancelled_dl = cancelled.clone();
+    let url = url.to_string();
 
-        // Stream HTTP response bytes into the temp file concurrently with analysis
-        let dl_handle = std::thread::spawn(move || {
+    // Stream HTTP response bytes into the temp file concurrently with analysis
+    let download = DownloadThread {
+        abandon,
+        handle: Some(std::thread::spawn(move || {
             let result = (|| -> Result<(), String> {
                 let mut response = http_client_long()
                     .get(&url)
                     .send()
-                    .map_err(|e| e.to_string())?;
+                    // The URL carries the login.
+                    .map_err(|e| e.without_url().to_string())?;
                 let status = response.status().as_u16();
                 let ct = response
                     .headers()
@@ -211,7 +292,7 @@ pub async fn audio_extract_waveform(
                 file.write_all(&head).map_err(|e| e.to_string())?;
                 let mut chunk = vec![0u8; 64 * 1024];
                 loop {
-                    if cancelled_dl.load(Ordering::Acquire) {
+                    if cancelled_dl.load(Ordering::Acquire) || abandon_dl.load(Ordering::Acquire) {
                         return Err(CANCELLED.to_string());
                     }
                     match response.read(&mut chunk) {
@@ -225,176 +306,167 @@ pub async fn audio_extract_waveform(
                 *download_err_dl.lock().unwrap_or_else(|e| e.into_inner()) = Some(e);
             }
             download_done_dl.store(true, Ordering::Release);
-        });
+        })),
+    };
 
-        // Wait until enough bytes are written for format probing (64 KB), or download finishes
-        let deadline = Instant::now() + Duration::from_secs(15);
-        loop {
-            let size = std::fs::metadata(&temp_path).map(|m| m.len()).unwrap_or(0);
-            if size >= 65536
-                || download_done.load(Ordering::Acquire)
-                || cancelled.load(Ordering::Acquire)
-            {
-                break;
-            }
-            if Instant::now() > deadline {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-
-        if let Some(e) = download_err
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
+    // Wait until enough bytes are written for format probing (64 KB), or download finishes
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let size = std::fs::metadata(&temp.0).map(|m| m.len()).unwrap_or(0);
+        if size >= 65536
+            || download_done.load(Ordering::Acquire)
+            || cancelled.load(Ordering::Acquire)
+            || Instant::now() > deadline
         {
-            let _ = std::fs::remove_file(&temp_path);
-            return Err(e);
+            break;
         }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 
-        let reader = GrowingFileReader {
-            file: match std::fs::File::open(&temp_path) {
-                Ok(f) => f,
-                Err(e) => {
-                    let _ = dl_handle.join();
-                    let _ = std::fs::remove_file(&temp_path);
-                    return Err(e.to_string());
-                }
-            },
-            download_done: download_done.clone(),
-        };
+    if let Some(e) = download_err
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+    {
+        return Err(e);
+    }
 
-        let source = match open_decoder(reader, None) {
-            Ok(s) => s,
-            Err(e) => {
-                let _ = dl_handle.join();
-                let _ = std::fs::remove_file(&temp_path);
-                return Err(e.to_string());
-            }
-        };
+    let reader = GrowingFileReader {
+        file: std::fs::File::open(&temp.0).map_err(|e| e.to_string())?,
+        download_done,
+    };
+    let peaks = extract_peaks(reader, duration_secs, cancelled, on_chunk);
+    // Joined before the temp file goes, so the download can't recreate it.
+    drop(download);
+    drop(temp);
+    peaks
+}
 
-        let channels = source.channels().get() as usize;
-        let sample_rate = source.sample_rate().get() as f64;
+/// Decodes `reader` into `BUCKET_COUNT` RMS peaks, handing each batch to `on_chunk` as it
+/// is built, and returns them normalized to the loudest.
+fn extract_peaks<R>(
+    reader: R,
+    duration_secs: f64,
+    cancelled: &AtomicBool,
+    mut on_chunk: impl FnMut(usize, &[f32]),
+) -> Result<Vec<f32>, String>
+where
+    R: Read + Seek + Send + Sync + 'static,
+{
+    let source = open_decoder(reader, None).map_err(|e| e.to_string())?;
+    let channels = source.channels().get() as usize;
+    let sample_rate = source.sample_rate().get() as f64;
 
-        // Compute bucket size from known track duration; fall back to 30-min estimate
-        let estimated_frames = if duration_secs > 0.0 {
-            (duration_secs * sample_rate) as usize
-        } else {
-            30 * 60 * 44100
-        };
-        let bucket_size = (estimated_frames / BUCKET_COUNT).max(1);
+    // Compute bucket size from known track duration; fall back to 30-min estimate
+    let estimated_frames = if duration_secs > 0.0 {
+        (duration_secs * sample_rate) as usize
+    } else {
+        30 * 60 * 44100
+    };
+    let bucket_size = (estimated_frames / BUCKET_COUNT).max(1);
 
-        const EMIT_BATCH: usize = 2; // small batch so first bars appear quickly; later bars still batched
+    let mut raw_peaks: Vec<f32> = Vec::with_capacity(BUCKET_COUNT);
+    let mut bucket_sum_sq = 0.0f32;
+    let mut bucket_count = 0usize;
+    let mut chan_idx = 0usize;
+    let mut frame_sum = 0.0f32;
+    let mut pending_batch: Vec<f32> = Vec::with_capacity(EMIT_BATCH);
+    let mut batch_offset = 0usize;
 
-        let mut raw_peaks: Vec<f32> = Vec::with_capacity(BUCKET_COUNT);
-        let mut bucket_sum_sq = 0.0f32;
-        let mut bucket_count = 0usize;
-        let mut chan_idx = 0usize;
-        let mut frame_sum = 0.0f32;
-        let mut pending_batch: Vec<f32> = Vec::with_capacity(EMIT_BATCH);
-        let mut batch_offset = 0usize;
-
-        for sample in source {
-            // Mix channels down to mono as we go
-            frame_sum += sample;
-            chan_idx += 1;
-
-            if chan_idx == channels {
-                let mono_val = frame_sum / channels as f32;
-                frame_sum = 0.0;
-                chan_idx = 0;
-
-                bucket_sum_sq += mono_val * mono_val;
-                bucket_count += 1;
-
-                if bucket_count >= bucket_size {
-                    if cancelled.load(Ordering::Acquire) {
-                        break;
-                    }
-                    let rms = (bucket_sum_sq / bucket_count as f32).sqrt();
-                    raw_peaks.push(rms);
-                    pending_batch.push(rms);
-                    bucket_sum_sq = 0.0;
-                    bucket_count = 0;
-
-                    if pending_batch.len() >= EMIT_BATCH {
-                        let _ = app.emit(
-                            "waveform_chunk",
-                            serde_json::json!({
-                                "track_id": track_id,
-                                "offset": batch_offset,
-                                "peaks": pending_batch
-                            }),
-                        );
-                        batch_offset = raw_peaks.len();
-                        pending_batch.clear();
-                    }
-
-                    if raw_peaks.len() >= BUCKET_COUNT {
-                        break;
-                    }
-                }
-            }
+    for sample in source {
+        // Mix channels down to mono as we go
+        frame_sum += sample;
+        chan_idx += 1;
+        if chan_idx < channels {
+            continue;
         }
+        let mono_val = frame_sum / channels as f32;
+        frame_sum = 0.0;
+        chan_idx = 0;
 
-        // A cancelled download ends the decode early too; its partial peaks must not be cached.
+        bucket_sum_sq += mono_val * mono_val;
+        bucket_count += 1;
+        if bucket_count < bucket_size {
+            continue;
+        }
         if cancelled.load(Ordering::Acquire) {
-            let _ = dl_handle.join();
-            let _ = std::fs::remove_file(&temp_path);
-            return Err(CANCELLED.to_string());
+            break;
         }
+        let rms = (bucket_sum_sq / bucket_count as f32).sqrt();
+        raw_peaks.push(rms);
+        pending_batch.push(rms);
+        bucket_sum_sq = 0.0;
+        bucket_count = 0;
 
-        // Flush remaining batch
-        if !pending_batch.is_empty() {
-            let _ = app.emit(
-                "waveform_chunk",
-                serde_json::json!({
-                    "track_id": track_id,
-                    "offset": batch_offset,
-                    "peaks": pending_batch
-                }),
-            );
+        if pending_batch.len() >= EMIT_BATCH {
+            on_chunk(batch_offset, &pending_batch);
+            batch_offset = raw_peaks.len();
+            pending_batch.clear();
         }
-
-        // Flush any partial final bucket
-        if bucket_count > 0 && raw_peaks.len() < BUCKET_COUNT {
-            let rms = (bucket_sum_sq / bucket_count as f32).sqrt();
-            raw_peaks.push(rms);
-            let _ = app.emit(
-                "waveform_chunk",
-                serde_json::json!({
-                    "track_id": track_id,
-                    "offset": raw_peaks.len() - 1,
-                    "peaks": [rms]
-                }),
-            );
+        if raw_peaks.len() >= BUCKET_COUNT {
+            break;
         }
-        while raw_peaks.len() < BUCKET_COUNT {
-            raw_peaks.push(0.0);
+    }
+
+    // A cancelled run ends the decode early too; its partial peaks must not be cached.
+    if cancelled.load(Ordering::Acquire) {
+        return Err(CANCELLED.to_string());
+    }
+
+    if !pending_batch.is_empty() {
+        on_chunk(batch_offset, &pending_batch);
+    }
+    // Flush any partial final bucket
+    if bucket_count > 0 && raw_peaks.len() < BUCKET_COUNT {
+        let rms = (bucket_sum_sq / bucket_count as f32).sqrt();
+        raw_peaks.push(rms);
+        on_chunk(raw_peaks.len() - 1, &[rms]);
+    }
+    while raw_peaks.len() < BUCKET_COUNT {
+        raw_peaks.push(0.0);
+    }
+
+    let max_peak = raw_peaks.iter().cloned().fold(0.0f32, f32::max);
+    if max_peak > 0.0 {
+        for p in &mut raw_peaks {
+            *p /= max_peak;
         }
+    }
+    Ok(raw_peaks)
+}
 
-        // Normalize then emit complete set for caching
-        let max_peak = raw_peaks.iter().cloned().fold(0.0f32, f32::max);
-        if max_peak > 0.0 {
-            for p in &mut raw_peaks {
-                *p /= max_peak;
-            }
+/// Keeps the listed tracks' extractions and cancels every other one not run by a backfill
+/// batch, so tracks skipped past stop downloading.
+#[tauri::command]
+pub fn audio_keep_waveforms(track_ids: Vec<String>) {
+    EXTRACTIONS.keep_only(&track_ids);
+}
+
+/// Removes temp files no running extraction owns: one interrupted by a quit or a crash.
+pub fn sweep_orphaned_temp_files(dir: &Path, older_than: Duration) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let is_ours = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(TEMP_FILE_PREFIX) && name.ends_with(".tmp"));
+        let is_stale = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age >= older_than);
+        if is_ours && is_stale {
+            let _ = std::fs::remove_file(entry.path());
         }
-        let _ = app.emit(
-            "waveform_complete",
-            serde_json::json!({
-                "track_id": track_id,
-                "peaks": raw_peaks
-            }),
-        );
+    }
+}
 
-        let _ = dl_handle.join();
-        let _ = std::fs::remove_file(&temp_path);
-
-        Ok(())
-    })
-    .await
-    .map_err(|e| e.to_string())?
+/// At startup: a second Canon still extracting keeps its files fresh, so only stale ones go.
+pub fn sweep_orphaned_waveform_files() {
+    sweep_orphaned_temp_files(&std::env::temp_dir(), ORPHAN_AGE);
 }
 
 #[cfg(test)]
@@ -403,6 +475,110 @@ mod tests {
 
     fn is_cancelled(flag: &Arc<AtomicBool>) -> bool {
         flag.load(Ordering::Acquire)
+    }
+
+    /// Two seconds at 8 kHz: the first loud, the second silent.
+    fn loud_then_silent_wav() -> Vec<u8> {
+        let mut bytes = crate::audio::test_wav(2);
+        for (i, sample) in bytes[44..44 + 16_000].chunks_exact_mut(2).enumerate() {
+            let value: i16 = if i % 2 == 0 { 8_000 } else { -8_000 };
+            sample.copy_from_slice(&value.to_le_bytes());
+        }
+        bytes
+    }
+
+    fn collect_peaks<R>(reader: R, cancelled: &AtomicBool) -> (Result<Vec<f32>, String>, Vec<f32>)
+    where
+        R: Read + Seek + Send + Sync + 'static,
+    {
+        let mut streamed = vec![f32::NAN; BUCKET_COUNT];
+        let peaks = extract_peaks(reader, 2.0, cancelled, |offset, chunk| {
+            streamed[offset..offset + chunk.len()].copy_from_slice(chunk);
+        });
+        (peaks, streamed)
+    }
+
+    #[test]
+    fn peaks_span_the_whole_track_and_every_bar_is_sent_as_it_is_built() {
+        let (peaks, streamed) = collect_peaks(
+            std::io::Cursor::new(loud_then_silent_wav()),
+            &AtomicBool::new(false),
+        );
+        let peaks = peaks.unwrap();
+
+        assert_eq!(peaks.len(), BUCKET_COUNT);
+        assert!(peaks[..BUCKET_COUNT / 2].iter().all(|&p| p > 0.99));
+        assert!(peaks[BUCKET_COUNT / 2 + 1..].iter().all(|&p| p == 0.0));
+        assert!(streamed.iter().all(|p| !p.is_nan()));
+    }
+
+    #[test]
+    fn a_waveform_reads_the_players_download_as_it_arrives() {
+        let bytes = loud_then_silent_wav();
+        let (player, mut writer) = crate::streaming::RangedStream::in_ram(Some(bytes.len() as u64));
+        let tap = player.tap().unwrap();
+        let download = std::thread::spawn(move || {
+            for (i, chunk) in bytes.chunks(4_000).enumerate() {
+                std::thread::sleep(Duration::from_millis(1));
+                assert!(writer.write_at((i * 4_000) as u64, chunk).unwrap());
+            }
+            writer.end(crate::streaming::DownloadEnd::Complete);
+        });
+
+        let (peaks, _) = collect_peaks(tap, &AtomicBool::new(false));
+        download.join().unwrap();
+        drop(player);
+
+        let peaks = peaks.unwrap();
+        assert!(peaks[..BUCKET_COUNT / 2].iter().all(|&p| p > 0.99));
+        assert!(peaks[BUCKET_COUNT / 2 + 1..].iter().all(|&p| p == 0.0));
+    }
+
+    #[test]
+    fn a_cancelled_extraction_caches_nothing() {
+        let (peaks, _) = collect_peaks(
+            std::io::Cursor::new(loud_then_silent_wav()),
+            &AtomicBool::new(true),
+        );
+        assert_eq!(peaks.unwrap_err(), CANCELLED);
+    }
+
+    #[test]
+    fn keeping_tracks_cancels_every_other_player_extraction_but_no_backfill_one() {
+        let registry = ExtractionRegistry::default();
+        let current = RunningExtraction::start(&registry, "current", None);
+        let next = RunningExtraction::start(&registry, "next", None);
+        let skipped = RunningExtraction::start(&registry, "skipped", None);
+        let backfill = RunningExtraction::start(&registry, "b", Some("run-1"));
+
+        registry.keep_only(&["current".to_string(), "next".to_string()]);
+
+        assert!(!is_cancelled(&current.cancelled));
+        assert!(!is_cancelled(&next.cancelled));
+        assert!(is_cancelled(&skipped.cancelled));
+        assert!(!is_cancelled(&backfill.cancelled));
+    }
+
+    #[test]
+    fn the_sweep_removes_only_stale_waveform_temp_files() {
+        let dir = std::env::temp_dir().join(format!("canon-wf-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ours = dir.join(format!("{TEMP_FILE_PREFIX}a.tmp"));
+        let other = dir.join("other.tmp");
+        std::fs::write(&ours, b"x").unwrap();
+        std::fs::write(&other, b"x").unwrap();
+
+        sweep_orphaned_temp_files(&dir, Duration::from_secs(3600));
+        assert!(
+            ours.exists(),
+            "a fresh file may belong to a running extraction"
+        );
+
+        sweep_orphaned_temp_files(&dir, Duration::ZERO);
+        assert!(!ours.exists());
+        assert!(other.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

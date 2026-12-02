@@ -78,6 +78,7 @@ pub async fn audio_play(
     let downloads_arc = Arc::clone(&state.downloads);
     let next_track_arc = Arc::clone(&state.next_track);
     state.downloads.clear();
+    let audible = state.audible.replace_with(&url);
 
     // Reset gapless state — any pending enqueue is now stale.
     state.gapless_queued.store(false, Ordering::Relaxed);
@@ -106,7 +107,8 @@ pub async fn audio_play(
         };
 
         let (reader, byte_len, codec, download) = if let Some(prefetched) = cached {
-            let (reader, byte_len, codec) = prefetched.into_parts();
+            let (reader, byte_len, codec, tap) = prefetched.into_parts();
+            audible.provide(tap);
             (reader, Some(byte_len), codec, None)
         } else {
             let on_truncated = {
@@ -122,7 +124,12 @@ pub async fn audio_play(
                 on_truncated,
                 on_download_end(&app, &downloads_arc, &ticket),
             ) {
-                Ok(stream) => (stream.reader, stream.byte_len, stream.codec, Some(ticket)),
+                Ok(stream) => {
+                    if let Some(tap) = stream.tap {
+                        audible.provide(tap);
+                    }
+                    (stream.reader, stream.byte_len, stream.codec, Some(ticket))
+                }
                 Err(OpenError::Superseded) => return,
                 Err(OpenError::Failed(failure)) => {
                     eprintln!("audio_play stream failed: {}", failure.message);
@@ -425,6 +432,8 @@ struct OpenedStream {
     reader: Box<dyn AudioReader>,
     byte_len: Option<u64>,
     codec: String,
+    // For the track's waveform; none if its spill file couldn't be opened twice.
+    tap: Option<Box<dyn AudioReader>>,
 }
 
 enum OpenError {
@@ -480,6 +489,10 @@ fn open_stream(
     };
 
     let (reader, writer) = stream_buffer(spill_dir, content_length);
+    let tap = reader
+        .tap()
+        .ok()
+        .map(|tap| -> Box<dyn AudioReader> { Box::new(tap) });
     let first = RangeBody {
         start: 0,
         total: content_length,
@@ -509,6 +522,7 @@ fn open_stream(
         reader: Box::new(reader),
         byte_len: trusted_byte_len(url, content_length),
         codec,
+        tap,
     })
 }
 
@@ -606,6 +620,7 @@ pub async fn audio_enqueue_next(
     let output_lost_arc = Arc::clone(&state.output_lost);
     let downloads_arc = Arc::clone(&state.downloads);
     let next_track_arc = Arc::clone(&state.next_track);
+    let audible = state.audible.expect(&url);
     let handoff = Arc::new(AtomicU8::new(HANDOFF_PENDING));
     *state
         .gapless_handoff
@@ -641,7 +656,8 @@ pub async fn audio_enqueue_next(
                 .remove(&url)
         };
         let (reader, byte_len, codec, download) = if let Some(prefetched) = cached {
-            let (reader, byte_len, codec) = prefetched.into_parts();
+            let (reader, byte_len, codec, tap) = prefetched.into_parts();
+            audible.provide(tap);
             (reader, Some(byte_len), codec, None)
         } else {
             let on_truncated = {
@@ -667,7 +683,12 @@ pub async fn audio_enqueue_next(
                 on_truncated,
                 on_download_end(&app, &downloads_arc, &ticket),
             ) {
-                Ok(stream) => (stream.reader, stream.byte_len, stream.codec, Some(ticket)),
+                Ok(stream) => {
+                    if let Some(tap) = stream.tap {
+                        audible.provide(tap);
+                    }
+                    (stream.reader, stream.byte_len, stream.codec, Some(ticket))
+                }
                 Err(OpenError::Superseded) => {
                     cancel(&gapless_queued, &app);
                     return;
@@ -915,10 +936,12 @@ impl Prefetched {
         }
     }
 
-    /// The decoder's reader, the byte length and the codec.
-    fn into_parts(self) -> (Box<dyn AudioReader>, u64, String) {
+    /// The decoder's reader, the byte length, the codec and a second reader for the waveform.
+    fn into_parts(self) -> (Box<dyn AudioReader>, u64, String, Box<dyn AudioReader>) {
         let byte_len = self.bytes.len() as u64;
-        (Box::new(Cursor::new(self.bytes)), byte_len, self.codec)
+        let bytes: Arc<[u8]> = self.bytes.into();
+        let tap = Box::new(Cursor::new(Arc::clone(&bytes)));
+        (Box::new(Cursor::new(bytes)), byte_len, self.codec, tap)
     }
 }
 
@@ -1065,9 +1088,21 @@ mod tests {
     fn a_prefetched_track_keeps_the_codec_its_answer_named() {
         let prefetched = Prefetched::checked(200, "audio/flac", crate::audio::test_wav(1))
             .unwrap_or_else(|_| panic!("audio is kept"));
-        let (_, byte_len, codec) = prefetched.into_parts();
+        let (_, byte_len, codec, _) = prefetched.into_parts();
         assert_eq!(codec, "FLAC");
         assert_eq!(byte_len, crate::audio::test_wav(1).len() as u64);
+    }
+
+    #[test]
+    fn a_prefetched_track_hands_its_waveform_the_same_bytes() {
+        let bytes = crate::audio::test_wav(1);
+        let prefetched = Prefetched::checked(200, "audio/wav", bytes.clone())
+            .unwrap_or_else(|_| panic!("audio is kept"));
+        let (mut reader, _, _, mut tap) = prefetched.into_parts();
+        let (mut played, mut tapped) = (Vec::new(), Vec::new());
+        reader.read_to_end(&mut played).unwrap();
+        tap.read_to_end(&mut tapped).unwrap();
+        assert!(played == bytes && tapped == bytes);
     }
 
     #[test]
