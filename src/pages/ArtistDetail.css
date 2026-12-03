@@ -488,6 +488,9 @@
   color: var(--text-tertiary);
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
+  /* Fixed so play counts beside it line up across rows; fits "1:02:33" (tabular digits are 1ch). */
+  min-width: 7ch;
+  text-align: right;
 }
 
 .artist-track-playcount {
