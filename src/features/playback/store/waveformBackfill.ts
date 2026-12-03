@@ -5,7 +5,6 @@ import { getDb } from "../../../db";
 import type { ServerWithCredential } from "../../../hooks/useServer";
 import { runPool } from "../../../lib/asyncPool";
 import { stripServerPrefix } from "../../../lib/ids";
-import { waveformStreamUrl } from "../lib/waveformDisplay";
 import { usePlayerStore } from "./player";
 import { endWaveformRun, waveformInFlight } from "./playerRuntime";
 
@@ -66,7 +65,7 @@ export async function startWaveformBackfill({ server, credential }: ServerWithCr
         try {
           await invoke("audio_extract_waveform", {
             trackId: track.id,
-            url: waveformStreamUrl(streamUrl),
+            url: streamUrl,
             durationSecs: track.duration ?? 0,
             batch: run.batch,
           });

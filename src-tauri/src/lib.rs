@@ -143,6 +143,7 @@ pub fn run() {
             rebuffering: Arc::new(AtomicBool::new(false)),
             downloads: Arc::default(),
             next_track: Arc::new(Mutex::new(None)),
+            audible: Arc::default(),
         })
         .manage(TrayState { close_to_tray: AtomicBool::new(false) })
         .manage(quit::QuitState::default())
@@ -175,6 +176,7 @@ pub fn run() {
                     }
                 }
             }
+            std::thread::spawn(audio::waveform::sweep_orphaned_waveform_files);
 
             use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
             let menu = build_tray_menu(app.handle(), "Not playing", false)?;
@@ -289,6 +291,7 @@ pub fn run() {
             audio::control::audio_seek,
             audio::waveform::audio_extract_waveform,
             audio::waveform::audio_stop_waveform_batch,
+            audio::waveform::audio_keep_waveforms,
             audio::visualizer::audio_visualizer_set_active,
             audio::visualizer::audio_visualizer_levels,
             upnp::discover_upnp_renderers,

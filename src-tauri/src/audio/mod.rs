@@ -1,3 +1,4 @@
+pub(crate) mod audible;
 pub(crate) mod buffered;
 pub mod control;
 pub(crate) mod gain;
@@ -96,6 +97,8 @@ pub(crate) struct AudioState {
     pub(crate) downloads: Arc<playing::PlayingDownload>,
     // The queued gapless track's format and download, reported when playback reaches it.
     pub(crate) next_track: Arc<Mutex<Option<playing::NextTrack>>>,
+    // What the playing and queued tracks read, for their waveforms.
+    pub(crate) audible: Arc<audible::AudibleBytes>,
 }
 
 /// A silent 8 kHz mono 16-bit WAV.

@@ -104,9 +104,8 @@ export const TrackRow = memo(function TrackRow({
         </span>
       ) : showLibraryCount ? (
         <span className="artist-track-playcount">{track.play_count}×</span>
-      ) : (
-        <span className="artist-track-duration">{formatDuration(track.duration)}</span>
-      )}
+      ) : null}
+      <span className="artist-track-duration">{formatDuration(track.duration)}</span>
     </div>
   );
 });
