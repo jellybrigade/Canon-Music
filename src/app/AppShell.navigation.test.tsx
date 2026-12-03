@@ -148,7 +148,15 @@ async function mockLookupAlbum(id: string) {
   return makeAlbumRow(id);
 }
 
-function Inner({ startPaletteOpen }: { startPaletteOpen?: boolean }) {
+function Inner({
+  startPaletteOpen,
+  sidebarExpanded = false,
+  setSidebarExpanded = async () => {},
+}: {
+  startPaletteOpen?: boolean;
+  sidebarExpanded?: boolean;
+  setSidebarExpanded?: (expanded: boolean) => Promise<void>;
+}) {
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(Boolean(startPaletteOpen));
   const dismissOverlays = () => setCommandPaletteOpen(false);
   const { view, pathname, navigateTo, openAlbum, openAlbumAtTrack, openArtist } = useAppNavigation(dismissOverlays);
@@ -192,8 +200,8 @@ function Inner({ startPaletteOpen }: { startPaletteOpen?: boolean }) {
     setCanonicalIdFilters: () => {},
     queueClass: "",
     currentTrack: null,
-    sidebarExpanded: false,
-    setSidebarExpanded: async () => {},
+    sidebarExpanded,
+    setSidebarExpanded,
     sidebarLiveWidth: null,
     sidebarWidth: 180,
     handleSidebarResizeMouseDown: () => {},
@@ -452,5 +460,30 @@ describe("AppShell: dismissal does not wait on the destination route", () => {
       await Promise.resolve();
     });
     await waitFor(() => expect(screen.getByTestId("route-content")).toHaveTextContent("/home"));
+  });
+});
+
+describe("AppShell: sidebar on Now Playing", () => {
+  it("shows collapsed on Now Playing and expanded again after leaving, without changing the saved choice", () => {
+    const setSidebarExpanded = vi.fn(async () => {});
+    render(
+      <MemoryRouter initialEntries={["/library"]}>
+        <Inner sidebarExpanded={true} setSidebarExpanded={setSidebarExpanded} />
+      </MemoryRouter>,
+    );
+    const sidebar = document.querySelector(".sidebar");
+    expect(sidebar).toHaveClass("sidebar--expanded");
+    expect(screen.getByText("Library")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("pb-now-playing"));
+    expect(screen.getByTestId("route-content")).toHaveTextContent("/nowplaying");
+    expect(sidebar).not.toHaveClass("sidebar--expanded");
+    expect(screen.queryByText("Library")).not.toBeInTheDocument();
+    expect(document.querySelector(".sidebar-resize-handle")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("raw-navigate"));
+    expect(sidebar).toHaveClass("sidebar--expanded");
+    expect(screen.getByText("Library")).toBeInTheDocument();
+    expect(setSidebarExpanded).not.toHaveBeenCalled();
   });
 });

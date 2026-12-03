@@ -74,7 +74,7 @@ export function AppShell(props: AppViewProps) {
     handlePlayTrack,
     setCanonicalIdFilters,
     currentTrack,
-    sidebarExpanded,
+    sidebarExpanded: savedSidebarExpanded,
     setSidebarExpanded,
     sidebarLiveWidth,
     sidebarWidth,
@@ -106,6 +106,8 @@ export function AppShell(props: AppViewProps) {
   // --player-bar-reserve so they don't leave a dead gap when it isn't there.
   const playerBarVisible = Boolean(currentTrack) && view !== "nowplaying";
   const hasSidebarFooter = view !== "nowplaying";
+  // Now Playing shows the sidebar collapsed but leaves the saved choice alone, so it comes back on leaving.
+  const sidebarExpanded = savedSidebarExpanded && view !== "nowplaying";
 
   return (
     <Suspense fallback={null}>
