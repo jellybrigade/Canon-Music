@@ -227,11 +227,9 @@ impl Read for StreamTap {
                         "stream truncated",
                     ));
                 }
+                // Not `Interrupted`: symphonia retries that kind forever.
                 Some(DownloadEnd::Stopped) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::Interrupted,
-                        "playback stopped",
-                    ));
+                    return Err(io::Error::other("playback stopped"));
                 }
                 None => {}
             }
@@ -1170,10 +1168,9 @@ mod tests {
         assert!(!writer.write_at(10, b"more").unwrap());
         writer.end(DownloadEnd::Stopped);
 
-        assert_eq!(
-            tap.read(&mut [0u8; 8]).unwrap_err().kind(),
-            io::ErrorKind::Interrupted
-        );
+        let stopped = tap.read(&mut [0u8; 8]).unwrap_err().kind();
+        assert_ne!(stopped, io::ErrorKind::Interrupted);
+        assert_ne!(stopped, io::ErrorKind::WouldBlock);
     }
 
     #[test]

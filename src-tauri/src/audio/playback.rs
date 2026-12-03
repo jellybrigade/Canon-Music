@@ -801,6 +801,7 @@ pub fn audio_withdraw_next(state: tauri::State<'_, AudioState>) -> bool {
     let withdrawn = handoff.is_some_and(|h| withdraw_handoff(&h));
     if withdrawn {
         state.gapless_queued.store(false, Ordering::Release);
+        state.audible.withdraw_queued();
     }
     withdrawn
 }
@@ -939,9 +940,19 @@ impl Prefetched {
     /// The decoder's reader, the byte length, the codec and a second reader for the waveform.
     fn into_parts(self) -> (Box<dyn AudioReader>, u64, String, Box<dyn AudioReader>) {
         let byte_len = self.bytes.len() as u64;
-        let bytes: Arc<[u8]> = self.bytes.into();
-        let tap = Box::new(Cursor::new(Arc::clone(&bytes)));
+        let bytes = SharedBytes(Arc::new(self.bytes));
+        let tap = Box::new(Cursor::new(bytes.clone()));
         (Box::new(Cursor::new(bytes)), byte_len, self.codec, tap)
+    }
+}
+
+/// One buffer behind two readers. `Arc<[u8]>` from a `Vec` would copy the whole track first.
+#[derive(Clone)]
+struct SharedBytes(Arc<Vec<u8>>);
+
+impl AsRef<[u8]> for SharedBytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
     }
 }
 

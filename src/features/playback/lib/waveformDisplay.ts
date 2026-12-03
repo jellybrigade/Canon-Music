@@ -34,17 +34,3 @@ export function fitWaveformPeaks(peaks: readonly number[], width: number, barPit
     return loudest;
   });
 }
-
-// The raw file, never a transcode: Navidrome 0.65 sends a transcode at about real time, so a
-// waveform took as long as the track, and every skipped one kept an ffmpeg running on the server.
-export function waveformStreamUrl(url: string): string {
-  try {
-    const u = new URL(url);
-    u.searchParams.set("format", "raw");
-    u.searchParams.delete("maxBitRate");
-    u.searchParams.delete("estimateContentLength");
-    return u.toString();
-  } catch {
-    return url;
-  }
-}

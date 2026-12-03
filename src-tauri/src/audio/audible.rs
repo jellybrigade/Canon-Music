@@ -9,20 +9,36 @@ const WAIT_STEP: Duration = Duration::from_millis(50);
 enum Slot {
     // Names the play that opens it, so an older play of the same URL can't settle it.
     Opening(u64),
-    Ready(Box<dyn AudioReader>),
+    Ready(u64, Box<dyn AudioReader>),
+}
+
+impl Slot {
+    fn serial(&self) -> u64 {
+        match self {
+            Slot::Opening(serial) | Slot::Ready(serial, _) => *serial,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Slots {
+    by_url: HashMap<String, Slot>,
+    // The last two tracks announced: the newest is queued or, once the next is queued, playing.
+    newest: u64,
+    before_newest: u64,
 }
 
 /// A second reader over the bytes each audible or queued track plays from, by stream URL, so
 /// its waveform needs no download of its own. Each reader is handed out once.
 #[derive(Default)]
 pub(crate) struct AudibleBytes {
-    slots: Mutex<HashMap<String, Slot>>,
+    slots: Mutex<Slots>,
     changed: Condvar,
     serial: AtomicU64,
 }
 
 impl AudibleBytes {
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, Slot>> {
+    fn lock(&self) -> MutexGuard<'_, Slots> {
         self.slots.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -30,18 +46,38 @@ impl AudibleBytes {
     pub(crate) fn replace_with(self: &Arc<Self>, url: &str) -> OpeningSlot {
         let serial = self.serial.fetch_add(1, Ordering::Relaxed);
         let mut slots = self.lock();
-        slots.clear();
-        slots.insert(url.to_string(), Slot::Opening(serial));
+        slots.by_url.clear();
+        slots.by_url.insert(url.to_string(), Slot::Opening(serial));
+        slots.before_newest = serial;
+        slots.newest = serial;
         drop(slots);
         self.changed.notify_all();
         self.opening(url, serial)
     }
 
-    /// A queued gapless track, opened beside the one playing.
+    /// A queued gapless track, opened beside the one playing. The track announced before it is
+    /// the one playing now; any older one has finished and its bytes go.
     pub(crate) fn expect(self: &Arc<Self>, url: &str) -> OpeningSlot {
         let serial = self.serial.fetch_add(1, Ordering::Relaxed);
-        self.lock().insert(url.to_string(), Slot::Opening(serial));
+        let mut slots = self.lock();
+        let playing = slots.newest;
+        slots.by_url.retain(|_, slot| slot.serial() == playing);
+        slots.by_url.insert(url.to_string(), Slot::Opening(serial));
+        slots.before_newest = playing;
+        slots.newest = serial;
+        drop(slots);
+        self.changed.notify_all();
         self.opening(url, serial)
+    }
+
+    /// The queued track will never play: its bytes go, and the one playing is newest again.
+    pub(crate) fn withdraw_queued(&self) {
+        let mut slots = self.lock();
+        let queued = slots.newest;
+        slots.by_url.retain(|_, slot| slot.serial() != queued);
+        slots.newest = slots.before_newest;
+        drop(slots);
+        self.changed.notify_all();
     }
 
     fn opening(self: &Arc<Self>, url: &str, serial: u64) -> OpeningSlot {
@@ -63,11 +99,11 @@ impl AudibleBytes {
         let deadline = Instant::now() + give_up_after;
         let mut slots = self.lock();
         loop {
-            match slots.get(url) {
+            match slots.by_url.get(url) {
                 None => return None,
-                Some(Slot::Ready(_)) => {
-                    return match slots.remove(url) {
-                        Some(Slot::Ready(reader)) => Some(reader),
+                Some(Slot::Ready(..)) => {
+                    return match slots.by_url.remove(url) {
+                        Some(Slot::Ready(_, reader)) => Some(reader),
                         _ => None,
                     }
                 }
@@ -96,9 +132,9 @@ impl OpeningSlot {
     pub(crate) fn provide(self, reader: Box<dyn AudioReader>) {
         let mut slots = self.audible.lock();
         // Replaced by a newer play while opening: the track isn't audible any more.
-        if let Some(slot) = slots.get_mut(&self.url) {
+        if let Some(slot) = slots.by_url.get_mut(&self.url) {
             if matches!(slot, Slot::Opening(serial) if *serial == self.serial) {
-                *slot = Slot::Ready(reader);
+                *slot = Slot::Ready(self.serial, reader);
             }
         }
     }
@@ -107,8 +143,9 @@ impl OpeningSlot {
 impl Drop for OpeningSlot {
     fn drop(&mut self) {
         let mut slots = self.audible.lock();
-        if matches!(slots.get(&self.url), Some(Slot::Opening(serial)) if *serial == self.serial) {
-            slots.remove(&self.url);
+        if matches!(slots.by_url.get(&self.url), Some(Slot::Opening(serial)) if *serial == self.serial)
+        {
+            slots.by_url.remove(&self.url);
         }
         drop(slots);
         self.audible.changed.notify_all();
@@ -168,17 +205,44 @@ mod tests {
         let audible = Arc::new(AudibleBytes::default());
         audible.replace_with("a").provide(reader(b"a"));
         audible.expect("b").provide(reader(b"b"));
-        audible.expect("c").provide(reader(b"c"));
         assert_eq!(
             read_all(audible.take("b", &AtomicBool::new(false), LONG).unwrap()),
             b"b"
         );
+        audible.expect("c").provide(reader(b"c"));
 
         let opening = audible.replace_with("d");
         assert!(audible.take("a", &AtomicBool::new(false), LONG).is_none());
         assert!(audible.take("c", &AtomicBool::new(false), LONG).is_none());
         opening.provide(reader(b"d"));
         assert!(audible.take("d", &AtomicBool::new(false), LONG).is_some());
+    }
+
+    #[test]
+    fn a_gapless_run_keeps_only_the_playing_and_queued_tracks_bytes() {
+        let audible = Arc::new(AudibleBytes::default());
+        audible.replace_with("a").provide(reader(b"a"));
+        audible.expect("b").provide(reader(b"b"));
+        audible.expect("c").provide(reader(b"c"));
+        audible.expect("d").provide(reader(b"d"));
+
+        assert!(audible.take("a", &AtomicBool::new(false), LONG).is_none());
+        assert!(audible.take("b", &AtomicBool::new(false), LONG).is_none());
+        assert!(audible.take("c", &AtomicBool::new(false), LONG).is_some());
+        assert!(audible.take("d", &AtomicBool::new(false), LONG).is_some());
+    }
+
+    #[test]
+    fn a_withdrawn_queued_track_goes_and_the_playing_one_stays() {
+        let audible = Arc::new(AudibleBytes::default());
+        audible.replace_with("a").provide(reader(b"a"));
+        audible.expect("b").provide(reader(b"b"));
+        audible.withdraw_queued();
+        audible.expect("c").provide(reader(b"c"));
+
+        assert!(audible.take("b", &AtomicBool::new(false), LONG).is_none());
+        assert!(audible.take("a", &AtomicBool::new(false), LONG).is_some());
+        assert!(audible.take("c", &AtomicBool::new(false), LONG).is_some());
     }
 
     #[test]

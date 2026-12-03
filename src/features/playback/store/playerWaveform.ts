@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getDb } from "../../../db";
-import { partialWaveformPeaks, waveformStreamUrl } from "../lib/waveformDisplay";
+import { partialWaveformPeaks } from "../lib/waveformDisplay";
 import { endWaveformRun, waveformInFlight, waveformPartials } from "./playerRuntime";
 import type { CurrentTrack, PlayerGet, PlayerSet } from "./playerTypes";
 import { resolveTrack } from "./queueOrder";
@@ -36,6 +36,10 @@ export function createPlayerWaveform(set: PlayerSet, get: PlayerGet) {
     }
   });
 
+  // Bumped on every track start; an extraction asked for under an older one and still on its
+  // way to Rust when the newer keep lands starts cancelled.
+  let keepGeneration = 0;
+
   // The tracks whose waveforms are worth building now: the playing one and the next two.
   function upcomingTracks() {
     const { queue, queueIndex, isShuffled, shuffleOrder } = get();
@@ -48,6 +52,7 @@ export function createPlayerWaveform(set: PlayerSet, get: PlayerGet) {
   async function preloadWaveforms() {
     // The renderer is already streaming from the same server; next tracks' waveforms wait until they play.
     if (get().castDevice) return;
+    const generation = keepGeneration;
     try {
       const db = await getDb();
       const settingRows = await db.select<{ value: string }[]>(
@@ -72,10 +77,12 @@ export function createPlayerWaveform(set: PlayerSet, get: PlayerGet) {
         waveformInFlight.add(track.id);
         void invoke("audio_extract_waveform", {
           trackId: track.id,
-          url: waveformStreamUrl(streamUrl),
+          // What playback downloads: the original file, or the transcode a bitrate cap asks for.
+          url: streamUrl,
           durationSecs: track.duration ?? 0,
           // Already queued for a gapless hand-off, it reads that download instead of its own.
           playbackUrl: streamUrl,
+          generation,
         }).catch(() => {
           // Extraction failed, so no waveform_complete will arrive to clear the marker.
           endWaveformRun(track.id);
@@ -89,7 +96,11 @@ export function createPlayerWaveform(set: PlayerSet, get: PlayerGet) {
   async function fetchWaveform(trackId: string, url: string) {
     // Extractions for tracks skipped past would otherwise keep downloading beside this one.
     const keptIds = [trackId, ...upcomingTracks().map((track) => track.id)];
-    void invoke("audio_keep_waveforms", { trackIds: keptIds }).catch(() => {});
+    keepGeneration += 1;
+    const generation = keepGeneration;
+    void invoke("audio_keep_waveforms", { trackIds: keptIds, generation }).catch((e) => {
+      console.error("Failed to stop waveforms for skipped tracks:", e);
+    });
     try {
       const db = await getDb();
 
@@ -129,9 +140,10 @@ export function createPlayerWaveform(set: PlayerSet, get: PlayerGet) {
       waveformInFlight.add(trackId);
       void invoke("audio_extract_waveform", {
         trackId,
-        url: waveformStreamUrl(url),
+        url,
         durationSecs: get().currentTrack?.duration ?? 0,
         playbackUrl: url,
+        generation,
       }).catch(() => {
         endWaveformRun(trackId);
       });

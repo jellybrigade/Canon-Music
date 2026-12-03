@@ -4,6 +4,7 @@ vi.mock("@tauri-apps/api/event", async () => (await import("../../../test/mocks/
 vi.mock("../../../db", () => ({ getDb: vi.fn() }));
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setStreamMaxBitrate } from "../../../clients/navidromeUrls";
 import { getDb } from "../../../db";
 import type { ServerWithCredential } from "../../../hooks/useServer";
 import { invoke, onInvoke, resetTauriMocks } from "../../../test/mocks/tauri";
@@ -85,10 +86,23 @@ describe("waveform backfill", () => {
 
     expect(extractionCalls().sort()).toEqual(["srv:a", "srv:c"]);
     const url = new URL((invoke.mock.calls.find((c) => c[0] === "audio_extract_waveform")![1] as { url: string }).url);
-    // A transcode is paced by the server (Navidrome 0.65 sends it at about real time); the raw file isn't.
     expect(url.searchParams.has("maxBitRate")).toBe(false);
     expect(url.searchParams.get("format")).toBe("raw");
     expect(useWaveformBackfillStore.getState().progress).toBeNull();
+  });
+
+  it("downloads what playback would under a bitrate cap", async () => {
+    await seedTracks("srv", ["srv:a"]);
+    setStreamMaxBitrate(128);
+    try {
+      await startWaveformBackfill(swc);
+    } finally {
+      setStreamMaxBitrate(0);
+    }
+
+    const url = new URL((invoke.mock.calls.find((c) => c[0] === "audio_extract_waveform")![1] as { url: string }).url);
+    expect(url.searchParams.get("format")).toBe("mp3");
+    expect(url.searchParams.get("maxBitRate")).toBe("128");
   });
 
   it("counts the tracks still missing a waveform for one server", async () => {

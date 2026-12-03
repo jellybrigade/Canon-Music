@@ -1612,7 +1612,7 @@ describe("player store - waveform prefetch gated on audible playback", () => {
       playbackUrl: string;
     };
     expect(extraction.playbackUrl).toBe(playedUrl.url);
-    expect(new URL(extraction.url).searchParams.get("format")).toBe("raw");
+    expect(extraction.url).toBe(playedUrl.url);
   });
 
   it("keeps only the playing and next two tracks' extractions on every track start", async () => {
@@ -1623,11 +1623,32 @@ describe("player store - waveform prefetch gated on audible playback", () => {
     // Skips are debounced before the track loads.
     await vi.advanceTimersByTimeAsync(200);
 
-    const kept = invoke.mock.calls.filter((c) => c[0] === "audio_keep_waveforms").map((c) => c[1]);
-    expect(kept).toEqual([
-      { trackIds: [tracks[0]!.id, tracks[1]!.id, tracks[2]!.id] },
-      { trackIds: [tracks[1]!.id, tracks[2]!.id, tracks[3]!.id] },
+    const kept = invoke.mock.calls
+      .filter((c) => c[0] === "audio_keep_waveforms")
+      .map((c) => c[1] as { trackIds: string[]; generation: number });
+    expect(kept.map((k) => k.trackIds)).toEqual([
+      [tracks[0]!.id, tracks[1]!.id, tracks[2]!.id],
+      [tracks[1]!.id, tracks[2]!.id, tracks[3]!.id],
     ]);
+    expect(kept[1]!.generation).toBe(kept[0]!.generation + 1);
+  });
+
+  it("asks for next tracks' waveforms under the track start that wanted them", async () => {
+    const tracks = makeWfTracks(3);
+    onInvoke("audio_play", () => Promise.resolve(undefined));
+    await usePlayerStore.getState().playQueue(tracks, 0);
+    onInvoke("audio_get_pos", () => Promise.resolve(1));
+    await vi.advanceTimersByTimeAsync(200);
+
+    const keeps = invoke.mock.calls.filter((c) => c[0] === "audio_keep_waveforms");
+    const keep = keeps[keeps.length - 1]![1] as { generation: number };
+    const prefetches = invoke.mock.calls
+      .filter((c) => c[0] === "audio_extract_waveform")
+      .map((c) => c[1] as { trackId: string; generation: number })
+      .filter((call) => call.trackId !== tracks[0]!.id);
+    expect(prefetches.map((call) => call.trackId)).toEqual([tracks[1]!.id, tracks[2]!.id]);
+    expect(keep.generation).toEqual(expect.any(Number));
+    expect(prefetches.map((call) => call.generation)).toEqual([keep.generation, keep.generation]);
   });
 
   function extractedIds() {

@@ -7,9 +7,32 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 
 const CANCELLED: &str = "cancelled";
+const TRUNCATED: &str = "the track's audio ended early";
+
+/// Records whether any read failed; the decoder reports a failed read as the end of the track.
+struct FailureWatch<R> {
+    inner: R,
+    failed: Arc<AtomicBool>,
+}
+
+impl<R: Read> Read for FailureWatch<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.inner.read(buf).inspect_err(|e| {
+            if e.kind() != std::io::ErrorKind::Interrupted {
+                self.failed.store(true, Ordering::Release);
+            }
+        })
+    }
+}
+
+impl<R: Seek> Seek for FailureWatch<R> {
+    fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.inner.seek(pos)
+    }
+}
 
 struct RunningEntry {
     cancelled: Arc<AtomicBool>,
@@ -22,6 +45,8 @@ struct RegistryState {
     /// Stopped batch -> the track it let finish. Kept for the process: an extraction of a
     /// stopped batch can still be on its way here (IPC, a busy blocking pool).
     stopped_batches: HashMap<String, Option<String>>,
+    /// The newest track start's keep: a player extraction asked for before it arrives late.
+    kept_generation: u64,
 }
 
 /// Extractions running now, by track id. Cancelling flags only these, so an id cancelled after
@@ -32,11 +57,15 @@ struct ExtractionRegistry {
 }
 
 impl ExtractionRegistry {
-    fn begin(&self, track_id: &str, batch: Option<&str>) -> Arc<AtomicBool> {
+    fn begin(&self, track_id: &str, batch: Option<&str>, generation: u64) -> Arc<AtomicBool> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let is_stopped = batch
-            .and_then(|batch| state.stopped_batches.get(batch))
-            .is_some_and(|kept| kept.as_deref() != Some(track_id));
+        let is_stopped = match batch {
+            Some(batch) => state
+                .stopped_batches
+                .get(batch)
+                .is_some_and(|kept| kept.as_deref() != Some(track_id)),
+            None => generation < state.kept_generation,
+        };
         let cancelled = Arc::new(AtomicBool::new(is_stopped));
         state.running.insert(
             track_id.to_string(),
@@ -59,8 +88,12 @@ impl ExtractionRegistry {
         }
     }
 
-    fn keep_only(&self, track_ids: &[String]) {
-        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+    fn keep_only(&self, track_ids: &[String], generation: u64) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if generation < state.kept_generation {
+            return;
+        }
+        state.kept_generation = generation;
         for (id, entry) in &state.running {
             if entry.batch.is_none() && !track_ids.contains(id) {
                 entry.cancelled.store(true, Ordering::Release);
@@ -91,8 +124,13 @@ struct RunningExtraction<'a> {
 }
 
 impl<'a> RunningExtraction<'a> {
-    fn start(registry: &'a ExtractionRegistry, track_id: &str, batch: Option<&str>) -> Self {
-        let cancelled = registry.begin(track_id, batch);
+    fn start(
+        registry: &'a ExtractionRegistry,
+        track_id: &str,
+        batch: Option<&str>,
+        generation: u64,
+    ) -> Self {
+        let cancelled = registry.begin(track_id, batch, generation);
         Self {
             registry,
             track_id: track_id.to_string(),
@@ -128,13 +166,26 @@ const ORPHAN_AGE: Duration = Duration::from_secs(10 * 60);
 struct GrowingFileReader {
     file: std::fs::File,
     download_done: Arc<AtomicBool>,
+    download_err: Arc<Mutex<Option<String>>>,
 }
 
 impl Read for GrowingFileReader {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         loop {
             if self.download_done.load(Ordering::Acquire) {
-                return self.file.read(buf);
+                let read = self.file.read(buf)?;
+                // A download that failed partway ends the file early: that is no end of track.
+                if read == 0 && !buf.is_empty() {
+                    if let Some(e) = self
+                        .download_err
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .as_ref()
+                    {
+                        return Err(std::io::Error::other(e.clone()));
+                    }
+                }
+                return Ok(read);
             }
 
             // Compute how many bytes are safely readable without risking EOF.
@@ -189,16 +240,21 @@ impl Drop for DownloadThread {
 #[tauri::command]
 pub async fn audio_extract_waveform(
     app: tauri::AppHandle,
-    state: tauri::State<'_, AudioState>,
     track_id: String,
     url: String,
     duration_secs: f64,
     batch: Option<String>,
     playback_url: Option<String>,
+    generation: Option<u64>,
 ) -> Result<(), String> {
-    let audible = Arc::clone(&state.audible);
+    let audible = Arc::clone(&app.state::<AudioState>().audible);
     tokio::task::spawn_blocking(move || -> Result<(), String> {
-        let run = RunningExtraction::start(&EXTRACTIONS, &track_id, batch.as_deref());
+        let run = RunningExtraction::start(
+            &EXTRACTIONS,
+            &track_id,
+            batch.as_deref(),
+            generation.unwrap_or(0),
+        );
         let cancelled = run.cancelled.clone();
         let emit_chunk = |offset: usize, peaks: &[f32]| {
             let _ = app.emit(
@@ -326,7 +382,7 @@ fn extract_downloaded(
     if let Some(e) = download_err
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .take()
+        .clone()
     {
         return Err(e);
     }
@@ -334,6 +390,7 @@ fn extract_downloaded(
     let reader = GrowingFileReader {
         file: std::fs::File::open(&temp.0).map_err(|e| e.to_string())?,
         download_done,
+        download_err,
     };
     let peaks = extract_peaks(reader, duration_secs, cancelled, on_chunk);
     // Joined before the temp file goes, so the download can't recreate it.
@@ -353,6 +410,11 @@ fn extract_peaks<R>(
 where
     R: Read + Seek + Send + Sync + 'static,
 {
+    let read_failed = Arc::new(AtomicBool::new(false));
+    let reader = FailureWatch {
+        inner: reader,
+        failed: Arc::clone(&read_failed),
+    };
     let source = open_decoder(reader, None).map_err(|e| e.to_string())?;
     let channels = source.channels().get() as usize;
     let sample_rate = source.sample_rate().get() as f64;
@@ -412,6 +474,10 @@ where
     if cancelled.load(Ordering::Acquire) {
         return Err(CANCELLED.to_string());
     }
+    // The decoder ends quietly on a read error, so a track cut off would cache as half silence.
+    if read_failed.load(Ordering::Acquire) {
+        return Err(TRUNCATED.to_string());
+    }
 
     if !pending_batch.is_empty() {
         on_chunk(batch_offset, &pending_batch);
@@ -436,10 +502,11 @@ where
 }
 
 /// Keeps the listed tracks' extractions and cancels every other one not run by a backfill
-/// batch, so tracks skipped past stop downloading.
+/// batch, so tracks skipped past stop downloading; one asked for before `generation` and
+/// still on its way here starts cancelled.
 #[tauri::command]
-pub fn audio_keep_waveforms(track_ids: Vec<String>) {
-    EXTRACTIONS.keep_only(&track_ids);
+pub fn audio_keep_waveforms(track_ids: Vec<String>, generation: u64) {
+    EXTRACTIONS.keep_only(&track_ids, generation);
 }
 
 /// Removes temp files no running extraction owns: one interrupted by a quit or a crash.
@@ -535,6 +602,36 @@ mod tests {
     }
 
     #[test]
+    fn a_download_cut_off_partway_caches_no_waveform() {
+        let bytes = loud_then_silent_wav();
+        let (player, mut writer) = crate::streaming::RangedStream::in_ram(Some(bytes.len() as u64));
+        let tap = player.tap().unwrap();
+        assert!(writer.write_at(0, &bytes[..bytes.len() / 2]).unwrap());
+        writer.end(crate::streaming::DownloadEnd::Failed);
+
+        let (peaks, _) = collect_peaks(tap, &AtomicBool::new(false));
+        drop(player);
+        assert_eq!(peaks.unwrap_err(), TRUNCATED);
+    }
+
+    #[test]
+    fn a_temp_file_whose_download_failed_reads_as_an_error_at_its_end() {
+        let path = std::env::temp_dir().join(format!("canon-wf-failed-{}", std::process::id()));
+        std::fs::write(&path, b"half").unwrap();
+        let mut reader = GrowingFileReader {
+            file: std::fs::File::open(&path).unwrap(),
+            download_done: Arc::new(AtomicBool::new(true)),
+            download_err: Arc::new(Mutex::new(Some("connection reset".to_string()))),
+        };
+        let mut out = Vec::new();
+        let ending = reader.read_to_end(&mut out);
+        let _ = std::fs::remove_file(&path);
+
+        assert_eq!(out, b"half");
+        assert!(ending.is_err());
+    }
+
+    #[test]
     fn a_cancelled_extraction_caches_nothing() {
         let (peaks, _) = collect_peaks(
             std::io::Cursor::new(loud_then_silent_wav()),
@@ -546,17 +643,40 @@ mod tests {
     #[test]
     fn keeping_tracks_cancels_every_other_player_extraction_but_no_backfill_one() {
         let registry = ExtractionRegistry::default();
-        let current = RunningExtraction::start(&registry, "current", None);
-        let next = RunningExtraction::start(&registry, "next", None);
-        let skipped = RunningExtraction::start(&registry, "skipped", None);
-        let backfill = RunningExtraction::start(&registry, "b", Some("run-1"));
+        let current = RunningExtraction::start(&registry, "current", None, 0);
+        let next = RunningExtraction::start(&registry, "next", None, 0);
+        let skipped = RunningExtraction::start(&registry, "skipped", None, 0);
+        let backfill = RunningExtraction::start(&registry, "b", Some("run-1"), 0);
 
-        registry.keep_only(&["current".to_string(), "next".to_string()]);
+        registry.keep_only(&["current".to_string(), "next".to_string()], 1);
 
         assert!(!is_cancelled(&current.cancelled));
         assert!(!is_cancelled(&next.cancelled));
         assert!(is_cancelled(&skipped.cancelled));
         assert!(!is_cancelled(&backfill.cancelled));
+    }
+
+    #[test]
+    fn a_player_extraction_asked_for_before_a_newer_track_start_starts_cancelled() {
+        let registry = ExtractionRegistry::default();
+        registry.keep_only(&["playing".to_string()], 2);
+        let late = RunningExtraction::start(&registry, "skipped", None, 1);
+        let current = RunningExtraction::start(&registry, "playing", None, 2);
+        let backfill = RunningExtraction::start(&registry, "b", Some("run-1"), 0);
+
+        assert!(is_cancelled(&late.cancelled));
+        assert!(!is_cancelled(&current.cancelled));
+        assert!(!is_cancelled(&backfill.cancelled));
+    }
+
+    #[test]
+    fn an_older_keep_arriving_late_changes_nothing() {
+        let registry = ExtractionRegistry::default();
+        registry.keep_only(&["new".to_string()], 2);
+        let new = RunningExtraction::start(&registry, "new", None, 2);
+        registry.keep_only(&["old".to_string()], 1);
+
+        assert!(!is_cancelled(&new.cancelled));
     }
 
     #[test]
@@ -584,10 +704,10 @@ mod tests {
     #[test]
     fn stopping_a_batch_flags_only_its_running_extractions_but_the_kept_one() {
         let registry = ExtractionRegistry::default();
-        let a = RunningExtraction::start(&registry, "a", Some("run-1"));
-        let kept = RunningExtraction::start(&registry, "k", Some("run-1"));
-        let other = RunningExtraction::start(&registry, "b", Some("run-2"));
-        let player = RunningExtraction::start(&registry, "p", None);
+        let a = RunningExtraction::start(&registry, "a", Some("run-1"), 0);
+        let kept = RunningExtraction::start(&registry, "k", Some("run-1"), 0);
+        let other = RunningExtraction::start(&registry, "b", Some("run-2"), 0);
+        let player = RunningExtraction::start(&registry, "p", None, 0);
         registry.stop_batch("run-1", Some("k"));
         assert!(is_cancelled(&a.cancelled));
         assert!(!is_cancelled(&kept.cancelled));
@@ -599,8 +719,8 @@ mod tests {
     fn an_extraction_of_a_stopped_batch_that_arrives_late_starts_cancelled() {
         let registry = ExtractionRegistry::default();
         registry.stop_batch("run-1", Some("k"));
-        let late = RunningExtraction::start(&registry, "a", Some("run-1"));
-        let kept = RunningExtraction::start(&registry, "k", Some("run-1"));
+        let late = RunningExtraction::start(&registry, "a", Some("run-1"), 0);
+        let kept = RunningExtraction::start(&registry, "k", Some("run-1"), 0);
         assert!(is_cancelled(&late.cancelled));
         assert!(!is_cancelled(&kept.cancelled));
     }
@@ -608,17 +728,17 @@ mod tests {
     #[test]
     fn stopping_a_batch_does_not_stop_a_later_run_of_the_same_track_outside_it() {
         let registry = ExtractionRegistry::default();
-        drop(RunningExtraction::start(&registry, "a", Some("run-1")));
+        drop(RunningExtraction::start(&registry, "a", Some("run-1"), 0));
         registry.stop_batch("run-1", None);
-        let again = RunningExtraction::start(&registry, "a", None);
+        let again = RunningExtraction::start(&registry, "a", None, 0);
         assert!(!is_cancelled(&again.cancelled));
     }
 
     #[test]
     fn a_finished_run_leaves_a_newer_run_of_the_same_track_registered() {
         let registry = ExtractionRegistry::default();
-        let first = RunningExtraction::start(&registry, "a", Some("run-1"));
-        let second = RunningExtraction::start(&registry, "a", Some("run-1"));
+        let first = RunningExtraction::start(&registry, "a", Some("run-1"), 0);
+        let second = RunningExtraction::start(&registry, "a", Some("run-1"), 0);
         drop(first);
         registry.stop_batch("run-1", None);
         assert!(is_cancelled(&second.cancelled));
