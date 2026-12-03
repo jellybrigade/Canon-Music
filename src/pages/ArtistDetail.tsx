@@ -17,7 +17,6 @@ import { useSimilarInLibrary } from "../features/enrichment/hooks/useSimilarInLi
 import { useTourEvents } from "../features/enrichment/hooks/useTourEvents";
 import { artistFactsLine, storedArtistFacts } from "../features/enrichment/lib/artistFacts";
 import { usePlayerStore } from "../features/playback/store/player";
-import { StartRadioSubmenu } from "../features/radio/components/StartRadioSubmenu";
 import { useStartRadio } from "../features/radio/hooks/useStartRadio";
 import { useArtistAlbums } from "../hooks/useArtistAlbums";
 import { resolveArtistImageUrl, useArtistImageMap } from "../hooks/useArtistImageCache";
@@ -31,6 +30,7 @@ import { tracksPath } from "../lib/routes";
 import { shuffleArray } from "../lib/shuffle";
 import type { AlbumRow, ArtistRow } from "../types/library";
 import { ContextMenu } from "../ui/ContextMenu";
+import { ArtistTrackContextMenu } from "./artist/ArtistTrackContextMenu";
 import {
   buildTrackObj,
   lastfmOnlyTracks,
@@ -111,7 +111,7 @@ export function ArtistDetail({ artist, serverWithCredential, onClose, onSelectAl
   const addToQueue = usePlayerStore((s) => s.addToQueue);
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
-  const { lovedTrackIds } = useLoved();
+  const { lovedTrackIds, toggleTrackLove } = useLoved();
   const navigate = useNavigate();
 
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; track: TopTrack } | null>(null);
@@ -618,39 +618,17 @@ export function ArtistDetail({ artist, serverWithCredential, onClose, onSelectAl
       {showMerge && <ArtistMergeModal aliasArtistName={artist.name} onClose={() => setShowMerge(false)} />}
 
       {contextMenu && (
-        <ContextMenu x={contextMenu.x} y={contextMenu.y} onClose={() => setContextMenu(null)}>
-          <button
-            onClick={() => {
-              handlePlayTrack(contextMenu.track);
-              setContextMenu(null);
-            }}
-          >
-            Play Now
-          </button>
-          <button
-            onClick={() => {
-              playNext(toTrackObj(contextMenu.track));
-              setContextMenu(null);
-            }}
-          >
-            Play Next
-          </button>
-          <button
-            onClick={() => {
-              addToQueue(toTrackObj(contextMenu.track));
-              setContextMenu(null);
-            }}
-          >
-            Add to Queue
-          </button>
-          <StartRadioSubmenu
-            onSelect={(mode) => {
-              const track = toTrackObj(contextMenu.track);
-              void startRadio({ tracks: [track], mode });
-              setContextMenu(null);
-            }}
-          />
-        </ContextMenu>
+        <ArtistTrackContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          isLoved={lovedTrackIds.has(contextMenu.track.id)}
+          onClose={() => setContextMenu(null)}
+          onPlayNow={() => handlePlayTrack(contextMenu.track)}
+          onPlayNext={() => playNext(toTrackObj(contextMenu.track))}
+          onAddToQueue={() => addToQueue(toTrackObj(contextMenu.track))}
+          onStartRadio={(mode) => void startRadio({ tracks: [toTrackObj(contextMenu.track)], mode })}
+          onToggleLove={() => void toggleTrackLove(contextMenu.track.id, serverWithCredential)}
+        />
       )}
     </div>
   );
