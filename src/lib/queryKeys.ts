@@ -122,6 +122,9 @@ export const QK = {
   userTreeNodes: () => ["user-tree-nodes"] as const,
   /** Under `userTreeNodes`: every user node write busts the tree and refreshes that key. */
   canonTreeNodes: () => ["user-tree-nodes", "canon-tree"] as const,
+  /** Under `userTreeNodes` too; also refreshed after a sync, a normalizer pass and a tag refresh. */
+  genreTree: (serverId: string) => ["user-tree-nodes", "genre-tree", serverId] as const,
+  genreTreeAll: () => ["user-tree-nodes", "genre-tree"] as const,
   userTreeChangelog: () => ["user-tree-changelog"] as const,
 
   settingsLastfmMinTagCount: () => ["settings", "lastfm.min_tag_count"] as const,

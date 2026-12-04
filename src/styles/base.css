@@ -38,11 +38,12 @@ body,
 }
 
 /* Shared underline-tab base (ref impl: .tags-tab-btn in TagsView.css, see AGENTS.md).
-   Component-specific tab classes (.tags-tab-btn, .artist-tab-btn, .foryou-v2-tab) layer
+   Component-specific tab classes (.tags-tab-btn, .artist-tab-btn, .foryou-v2-tab, .genre-tab) layer
    their own font-size/padding/spacing on top of this. */
 .tags-tab-btn,
 .artist-tab-btn,
-.foryou-v2-tab {
+.foryou-v2-tab,
+.genre-tab {
   background: none;
   border: none;
   border-radius: 0;
@@ -56,13 +57,15 @@ body,
 
 .tags-tab-btn:hover,
 .artist-tab-btn:hover,
-.foryou-v2-tab:hover {
+.foryou-v2-tab:hover,
+.genre-tab:hover {
   color: var(--text-primary);
 }
 
 .tags-tab-btn--active,
 .artist-tab-btn--active,
-.foryou-v2-tab--active {
+.foryou-v2-tab--active,
+.genre-tab--active {
   color: var(--text-primary);
   border-bottom-color: var(--accent);
 }

@@ -428,7 +428,12 @@ export default function App() {
   async function handlePlayGenre(canonicalId: string, genreLabel?: string) {
     if (!serverWithCred) return;
     const { server: srv } = serverWithCred;
-    const rows = await loadGenreSeedTracks({ serverId: srv.id, canonicalId, isDirectOnly: false });
+    const rows = await loadGenreSeedTracks({
+      serverId: srv.id,
+      canonicalId,
+      isDirectOnly: false,
+      limit: usePlayerStore.getState().maxQueueSize,
+    });
     if (rows.length === 0) return;
     const tracks = rows.map((t) => currentTrackFromRow(t, srv));
     await startRadio({
