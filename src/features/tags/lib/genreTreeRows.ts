@@ -18,6 +18,11 @@ export function genreRowKey(parentKey: string | null, id: string): string {
   return parentKey === null ? id : `${parentKey}${KEY_SEPARATOR}${id}`;
 }
 
+export function rootIdOfKey(key: string): string {
+  const end = key.indexOf(KEY_SEPARATOR);
+  return end === -1 ? key : key.slice(0, end);
+}
+
 interface WalkOptions {
   rootIds: readonly string[];
   childrenById: ReadonlyMap<string, readonly string[]>;

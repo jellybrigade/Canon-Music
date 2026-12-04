@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type { NodeSection } from "../lib/canonicalize";
+import { rootIdOfKey } from "../lib/genreTreeRows";
 
 interface GenreBrowseSessionState {
   section: NodeSection;
@@ -7,6 +8,7 @@ interface GenreBrowseSessionState {
   expandedKeys: ReadonlySet<string>;
   setSection: (section: NodeSection) => void;
   toggleExpanded: (key: string) => void;
+  collapseUnder: (rootIds: readonly string[]) => void;
 }
 
 export const useGenreBrowseSessionStore = create<GenreBrowseSessionState>((set) => ({
@@ -18,5 +20,10 @@ export const useGenreBrowseSessionStore = create<GenreBrowseSessionState>((set) 
       const expandedKeys = new Set(state.expandedKeys);
       if (!expandedKeys.delete(key)) expandedKeys.add(key);
       return { expandedKeys };
+    }),
+  collapseUnder: (rootIds) =>
+    set((state) => {
+      const roots = new Set(rootIds);
+      return { expandedKeys: new Set([...state.expandedKeys].filter((key) => !roots.has(rootIdOfKey(key)))) };
     }),
 }));

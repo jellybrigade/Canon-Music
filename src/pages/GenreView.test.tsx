@@ -121,6 +121,24 @@ describe("GenreView", () => {
     expect(names(container)).toEqual(["Rock"]);
   });
 
+  it("closes every open genre of a section from its Collapse all button, which is off with nothing open", async () => {
+    await seedAlbums("rock", 1);
+    await seedAlbums("alternative-rock", 1);
+    await seedAlbums("shoegaze", 1);
+    const { container } = await mount();
+    const collapse = container.querySelector<HTMLButtonElement>('[aria-label="Collapse all Genres"]')!;
+    expect(collapse.disabled).toBe(true);
+
+    fireEvent.click(rowNamed(container, "Rock"));
+    fireEvent.click(rowNamed(container, "Alternative Rock"));
+    expect(names(container)).toEqual(["Rock", "Alternative Rock", "Shoegaze"]);
+    expect(collapse.disabled).toBe(false);
+
+    fireEvent.click(collapse);
+    expect(names(container)).toEqual(["Rock"]);
+    expect(collapse.disabled).toBe(true);
+  });
+
   it("keeps what was open and the section shown when the page is left and opened again", async () => {
     await seedAlbums("rock", 1);
     await seedAlbums("alternative-rock", 1);

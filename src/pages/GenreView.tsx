@@ -1,5 +1,5 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ChevronRight, ListFilter, Play, Search, X } from "lucide-react";
+import { ChevronRight, ChevronsDownUp, ListFilter, Play, Search, X } from "lucide-react";
 import {
   type CSSProperties,
   type KeyboardEvent,
@@ -16,6 +16,7 @@ import type { NodeSection } from "../features/tags/lib/canonicalize";
 import {
   flattenGenreTree,
   type GenreTreeRow,
+  rootIdOfKey,
   searchGenreTree,
   treeKeyAction,
 } from "../features/tags/lib/genreTreeRows";
@@ -143,7 +144,11 @@ function GenreSections({ data, search, onSelectGenre, onPlayGenre }: GenreSectio
     <div className="genre-sections">
       {sections.map((section) => (
         <section key={section} className={`genre-section${section === shownSection ? " genre-section--active" : ""}`}>
-          <h2 className="genre-section__title">{SECTION_LABELS[section]}</h2>
+          <SectionHeading
+            section={section}
+            rootIds={data.rootsBySection[section] ?? []}
+            isSearching={search.trim() !== ""}
+          />
           <GenreTree
             data={data}
             section={section}
@@ -153,6 +158,38 @@ function GenreSections({ data, search, onSelectGenre, onPlayGenre }: GenreSectio
           />
         </section>
       ))}
+    </div>
+  );
+}
+
+interface SectionHeadingProps {
+  section: NodeSection;
+  rootIds: readonly string[];
+  isSearching: boolean;
+}
+
+// The title shows only beside other sections (GenreView.css); Collapse all shows always.
+function SectionHeading({ section, rootIds, isSearching }: SectionHeadingProps) {
+  const collapseUnder = useGenreBrowseSessionStore((s) => s.collapseUnder);
+  const hasOpenGenre = useGenreBrowseSessionStore((s) => {
+    const roots = new Set(rootIds);
+    for (const key of s.expandedKeys) if (roots.has(rootIdOfKey(key))) return true;
+    return false;
+  });
+  const label = SECTION_LABELS[section];
+  return (
+    <div className="genre-section__heading">
+      <h2 className="genre-section__title">{label}</h2>
+      <button
+        type="button"
+        className="genre-section__collapse"
+        title="Collapse all"
+        aria-label={`Collapse all ${label}`}
+        disabled={isSearching || !hasOpenGenre}
+        onClick={() => collapseUnder(rootIds)}
+      >
+        <ChevronsDownUp size={15} />
+      </button>
     </div>
   );
 }

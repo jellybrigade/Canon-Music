@@ -22,4 +22,12 @@ describe("genre browse session", () => {
     expect(useGenreBrowseSessionStore.getState()).toMatchObject({ section: "genres" });
     expect([...useGenreBrowseSessionStore.getState().expandedKeys]).toEqual(["rock"]);
   });
+
+  it("closes every open genre under the given roots and leaves the rest open", () => {
+    useGenreBrowseSessionStore.setState({
+      expandedKeys: new Set(["rock", "rock\npunk", "atmosphere", "rockabilly"]),
+    });
+    useGenreBrowseSessionStore.getState().collapseUnder(["rock"]);
+    expect([...useGenreBrowseSessionStore.getState().expandedKeys]).toEqual(["atmosphere", "rockabilly"]);
+  });
 });
