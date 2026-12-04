@@ -1,3 +1,4 @@
+mod artist_image;
 mod audio;
 mod cover;
 mod cover_override;

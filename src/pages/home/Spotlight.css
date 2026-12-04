@@ -194,14 +194,13 @@
   container: spotlight-primary / inline-size;
   flex: 2 1 420px;
   min-width: 0;
-  /* Stretch, not center: the text centers itself beside the art, but once it outgrows the art the art stays on top. */
-  align-items: stretch;
+  align-items: center;
   gap: var(--space-lg);
 }
 
 .home-spotlight--primary .home-spotlight__art-wrap {
-  width: 140px;
-  height: 140px;
+  width: var(--art-spotlight);
+  height: var(--art-spotlight);
   flex-shrink: 0;
   border-radius: var(--radius-lg);
 }
@@ -300,8 +299,8 @@
   }
 
   .home-spotlight--primary .home-spotlight__art-wrap {
-    width: 112px;
-    height: 112px;
+    width: var(--art-spotlight-narrow);
+    height: var(--art-spotlight-narrow);
   }
 
   .home-spotlight--primary .home-spotlight__title {
@@ -355,8 +354,8 @@
   }
 
   .home-spotlight--primary .home-spotlight__art-wrap {
-    width: 88px;
-    height: 88px;
+    width: var(--art-spotlight-compact);
+    height: var(--art-spotlight-compact);
   }
 
   .home-spotlight--primary .home-spotlight__title {

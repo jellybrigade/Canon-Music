@@ -10,7 +10,6 @@ import { useArtistBrowseSessionStore } from "../../store/artistBrowseSessionStor
 import { useGenresSessionStore } from "../../store/genresSessionStore";
 import { useLovedSessionStore } from "../../store/lovedSessionStore";
 import { usePlaylistSessionStore } from "../../store/playlistSessionStore";
-import { invalidateGenreTreeCache } from "../tags/hooks/useGenreTree";
 import type { SyncOptions, SyncProgress } from "./sync";
 import { syncLibrary } from "./sync";
 
@@ -193,7 +192,7 @@ export function useLibrarySync(target: ServerWithCredential | undefined) {
         const libraryChanged = changed.albums || changed.tracks;
         if (libraryChanged) {
           useAlbumBrowseSessionStore.getState().bumpRefresh();
-          invalidateGenreTreeCache();
+          void queryClient.invalidateQueries({ queryKey: QK.genreTreeAll() });
         }
         // A prune drops pins and recents along with their albums, tracks or last album of an artist.
         if (libraryChanged || changed.artists) {

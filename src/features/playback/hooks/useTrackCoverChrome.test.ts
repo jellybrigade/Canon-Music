@@ -7,7 +7,7 @@ vi.mock("@tauri-apps/api/event", async () => (await import("../../../test/mocks/
 const extractAccent = vi.hoisted(() => vi.fn<(url: string) => Promise<string | null>>());
 vi.mock("../../../lib/artColor", () => ({ extractAccent }));
 
-import { initCoverServer, replaceCoverRevisions, setCoverRevision } from "../../../clients/navidromeUrls";
+import { replaceCoverRevisions, setCoverRevision } from "../../../clients/navidromeUrls";
 import { usePlayerStore } from "../store/player";
 import type { CurrentTrack } from "../store/playerTypes";
 import { useTrackAccent } from "./useTrackAccent";
@@ -17,7 +17,6 @@ const storedUrl = "cover://localhost/cover/srv-a/al-abc_ff?size=64";
 const track: CurrentTrack = { id: "srv-a:t1", title: "Track", artist: "Artist", duration: 200, coverArtUrl: storedUrl };
 
 beforeEach(() => {
-  initCoverServer();
   extractAccent.mockReset();
   extractAccent.mockImplementation(async () => "rgb(1, 2, 3)");
 });

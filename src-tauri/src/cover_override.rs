@@ -1,6 +1,6 @@
 use crate::cover::{
-    is_cached_cover_size, sanitize_cache_key, CoverRequest, CoverState, ImageCache,
-    MAX_COVER_CACHE_ENTRIES, ORIGINAL_COVER_SIZE,
+    is_cached_cover_size, remember_in_cache, sanitize_cache_key, CoverRequest, CoverState,
+    ImageCache, ORIGINAL_COVER_SIZE,
 };
 use crate::stream_classify::is_image_response;
 use std::collections::HashMap;
@@ -186,11 +186,7 @@ pub(crate) fn read_override(
     let (bytes, content_type) = scaled_to_fit(bytes, size);
     let entry = (bytes, content_type.to_string());
     if is_cached_cover_size(size) {
-        let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
-        if cache.len() >= MAX_COVER_CACHE_ENTRIES {
-            cache.clear();
-        }
-        cache.insert(cache_key, entry.clone());
+        remember_in_cache(cache, cache_key, entry.clone());
     }
     Some(entry)
 }
@@ -211,7 +207,26 @@ pub(crate) fn scaled_to_fit(bytes: Vec<u8>, size: u32) -> (Vec<u8>, &'static str
     if decoded.width() <= size && decoded.height() <= size {
         return (bytes, content_type);
     }
-    let scaled = decoded.thumbnail(size, size);
+    match encode_scaled(&decoded.thumbnail(size, size)) {
+        Some(scaled) => scaled,
+        None => (bytes, content_type),
+    }
+}
+
+/// A portrait fills a square tile (`object-fit: cover`), so its shorter side is scaled to
+/// `size`. None when it can't be decoded or is already small enough: serve it as is.
+pub(crate) fn scaled_to_cover(bytes: &[u8], size: u32) -> Option<(Vec<u8>, &'static str)> {
+    let decoded = image::load_from_memory(bytes).ok()?;
+    let (width, height) = (decoded.width(), decoded.height());
+    let shorter = width.min(height);
+    if shorter <= size {
+        return None;
+    }
+    let scale = |side: u32| (u64::from(side) * u64::from(size) / u64::from(shorter)).max(1) as u32;
+    encode_scaled(&decoded.thumbnail(scale(width), scale(height)))
+}
+
+fn encode_scaled(scaled: &image::DynamicImage) -> Option<(Vec<u8>, &'static str)> {
     let mut out = std::io::Cursor::new(Vec::new());
     let encoded = if scaled.color().has_alpha() {
         scaled
@@ -222,10 +237,9 @@ pub(crate) fn scaled_to_fit(bytes: Vec<u8>, size: u32) -> (Vec<u8>, &'static str
             .encode_image(&scaled.to_rgb8())
             .map(|()| "image/jpeg")
     };
-    match encoded {
-        Ok(scaled_type) => (out.into_inner(), scaled_type),
-        Err(_) => (bytes, content_type),
-    }
+    encoded
+        .ok()
+        .map(|scaled_type| (out.into_inner(), scaled_type))
 }
 
 fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {

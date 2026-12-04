@@ -129,6 +129,9 @@
   --art-thumb: 64px;
   --art-tile-min: 132px;
   --art-compare: 160px;
+  --art-spotlight: 168px;
+  --art-spotlight-narrow: 136px;
+  --art-spotlight-compact: 104px;
   --dialog-width-sm: 420px;
   --dialog-width-md: 520px;
   --dialog-width-lg: 640px;

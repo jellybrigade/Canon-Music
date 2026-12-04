@@ -23,7 +23,7 @@ import type { Update } from "@tauri-apps/plugin-updater";
 import type { AppViewProps, NavItem } from "./app/AppRoutes";
 import { AppShell } from "./app/AppShell";
 import { DatabaseErrorScreen } from "./app/DatabaseErrorScreen";
-import { getCoverArtUrl, initCoverServer, setStreamMaxBitrate, updateCoverProxyConfig } from "./clients/navidromeUrls";
+import { getCoverArtUrl, setStreamMaxBitrate, updateCoverProxyConfig } from "./clients/navidromeUrls";
 import { getDb } from "./db";
 import { useDiscogsLookups } from "./features/albumFacts/hooks/useDiscogsLookups";
 import { loadCoverOverrides } from "./features/covers/albumCoverOverrides";
@@ -286,7 +286,7 @@ export default function App() {
     void loadSettings();
   }, [loadSettings]);
 
-  // Cover requests for this server wait in Rust until its config lands; artist portraits wait for initCoverServer.
+  // Cover requests for this server wait in Rust until its config lands.
   useEffect(() => {
     if (!serverWithCred) return;
     void (async () => {
@@ -301,7 +301,6 @@ export default function App() {
         await loadCoverOverrides(serverWithCred.server.id).catch((err: unknown) => {
           console.error("Chosen album covers could not be loaded", err);
         });
-        initCoverServer();
       } catch (err: unknown) {
         console.error("The cover proxy could not be configured", err);
       }
@@ -429,7 +428,12 @@ export default function App() {
   async function handlePlayGenre(canonicalId: string, genreLabel?: string) {
     if (!serverWithCred) return;
     const { server: srv } = serverWithCred;
-    const rows = await loadGenreSeedTracks({ serverId: srv.id, canonicalId, isDirectOnly: false });
+    const rows = await loadGenreSeedTracks({
+      serverId: srv.id,
+      canonicalId,
+      isDirectOnly: false,
+      limit: usePlayerStore.getState().maxQueueSize,
+    });
     if (rows.length === 0) return;
     const tracks = rows.map((t) => currentTrackFromRow(t, srv));
     await startRadio({

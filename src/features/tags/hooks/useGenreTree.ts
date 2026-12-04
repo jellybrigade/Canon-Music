@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useMemo } from "react";
 import { getDb } from "../../../db";
-import { errorMessage } from "../../../lib/errorMessage";
+import { QK } from "../../../lib/queryKeys";
 import type { NodeSection, TreeNode } from "../lib/canonicalize";
 import { getCanonTree } from "../lib/canonicalize";
 
@@ -12,12 +13,16 @@ export interface GenreTreeData {
   rootsBySection: Record<NodeSection, string[]>;
 }
 
-// One server's tree at a time, the one the library views show.
-let cached: { serverId: string; data: GenreTreeData } | null = null;
+interface GenreTreeRead {
+  liveNodes: TreeNode[];
+  counts: [string, number][];
+}
+
+const byName = (a: TreeNode, b: TreeNode) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
 
 export function sectionRoots(liveNodes: TreeNode[]): Record<NodeSection, string[]> {
   const sectionsById = new Map(liveNodes.map((n) => [n.id, n.sections]));
-  const sorted = [...liveNodes].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+  const sorted = [...liveNodes].sort(byName);
   const rootsOf = (section: NodeSection) =>
     sorted
       .filter((n) => n.sections.includes(section) && n.parents.every((p) => !sectionsById.get(p)?.includes(section)))
@@ -29,17 +34,10 @@ export function sectionRoots(liveNodes: TreeNode[]): Record<NodeSection, string[
   };
 }
 
-export function invalidateGenreTreeCache(): void {
-  cached = null;
-}
-
-async function buildGenreTree(serverId: string): Promise<GenreTreeData> {
-  if (cached?.serverId === serverId) return cached.data;
-
+// Plain arrays only: React Query's structural sharing mangles a Map returned from a queryFn.
+async function readGenreTree(serverId: string): Promise<GenreTreeRead> {
   const [tree, db] = await Promise.all([getCanonTree(), getDb()]);
-
-  type CountRow = { canonical_id: string; album_count: number };
-  const countRows = await db.select<CountRow[]>(
+  const counts = await db.select<{ canonical_id: string; album_count: number }[]>(
     `SELECT ag.canonical_id, COUNT(DISTINCT ag.album_id) AS album_count
      FROM album_genres ag
      JOIN albums a ON a.id = ag.album_id
@@ -47,75 +45,52 @@ async function buildGenreTree(serverId: string): Promise<GenreTreeData> {
      GROUP BY ag.canonical_id`,
     [serverId],
   );
+  const counted = new Set(counts.filter((row) => row.album_count > 0).map((row) => row.canonical_id));
+  return {
+    liveNodes: tree.nodes.filter((n) => counted.has(n.id)),
+    counts: counts.map((row) => [row.canonical_id, row.album_count]),
+  };
+}
 
-  const countById = new Map<string, number>();
-  for (const row of countRows) {
-    countById.set(row.canonical_id, row.album_count);
-  }
-
-  // Only keep nodes with at least 1 album
-  const liveNodes = tree.nodes.filter((n) => (countById.get(n.id) ?? 0) > 0);
-  const liveIds = new Set(liveNodes.map((n) => n.id));
-
-  const nodeById = new Map<string, TreeNode>();
-  for (const n of liveNodes) nodeById.set(n.id, n);
-
-  // Build children map (from parents[] in each node)
+export function buildGenreTreeData({ liveNodes, counts }: GenreTreeRead): GenreTreeData {
+  const nodeById = new Map(liveNodes.map((n) => [n.id, n]));
   const childrenById = new Map<string, string[]>();
   for (const n of liveNodes) {
     for (const parentId of n.parents) {
-      if (!liveIds.has(parentId)) continue;
+      if (!nodeById.has(parentId)) continue;
       const list = childrenById.get(parentId) ?? [];
       if (!list.includes(n.id)) list.push(n.id);
       childrenById.set(parentId, list);
     }
   }
-
-  // Sort children alphabetically by name
-  for (const [, children] of childrenById) {
+  for (const children of childrenById.values()) {
     children.sort((a, b) => {
-      const na = nodeById.get(a)?.name ?? "";
-      const nb = nodeById.get(b)?.name ?? "";
-      return na.localeCompare(nb, undefined, { sensitivity: "base" });
+      const nodeA = nodeById.get(a);
+      const nodeB = nodeById.get(b);
+      return nodeA && nodeB ? byName(nodeA, nodeB) : 0;
     });
   }
-
-  const rootsBySection = sectionRoots(liveNodes);
-
-  const data = { nodeById, childrenById, countById, rootsBySection };
-  cached = { serverId, data };
-  return data;
+  return { nodeById, childrenById, countById: new Map(counts), rootsBySection: sectionRoots(liveNodes) };
 }
 
+/** The active server's genre tree with album counts, read again on every visit. */
 export function useGenreTree(serverId: string | undefined): {
   data: GenreTreeData | null;
   error: string | null;
   retry: () => void;
 } {
-  const [result, setResult] = useState<{ serverId: string; data: GenreTreeData } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [attempt, setAttempt] = useState(0);
-
-  useEffect(() => {
-    if (!serverId) return;
-    let cancelled = false;
-    buildGenreTree(serverId)
-      .then((d) => {
-        if (!cancelled) setResult({ serverId, data: d });
-      })
-      .catch((err: unknown) => {
-        console.error("useGenreTree: failed to build genre tree", err);
-        if (!cancelled) setError(errorMessage(err));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [serverId, attempt]);
-
-  const retry = useCallback(() => {
-    setError(null);
-    setAttempt((n) => n + 1);
-  }, []);
-
-  return { data: result && result.serverId === serverId ? result.data : null, error, retry };
+  const query = useQuery({
+    queryKey: QK.genreTree(serverId ?? ""),
+    queryFn: () => readGenreTree(serverId ?? ""),
+    enabled: serverId !== undefined,
+    staleTime: 0,
+  });
+  const { data: read, error, refetch } = query;
+  const data = useMemo(() => (read ? buildGenreTreeData(read) : null), [read]);
+  return {
+    data,
+    // A failed re-read keeps the tree already on screen.
+    error: error && !data ? error.message : null,
+    retry: () => void refetch(),
+  };
 }

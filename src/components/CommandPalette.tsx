@@ -548,7 +548,7 @@ export function CommandPalette({
   const artOf = (result: LibraryResult, size: number) => {
     if (result.kind === "artist") {
       return {
-        url: resolveArtistImageUrl(artistImageMap, result.name, resolvePortraitUrl(result)),
+        url: resolveArtistImageUrl(artistImageMap, result.name, resolvePortraitUrl(result), size),
         isRound: true,
         fallback: <User size={16} />,
       };

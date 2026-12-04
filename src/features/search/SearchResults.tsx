@@ -39,6 +39,7 @@ type TrackMenu = { x: number; y: number; track: SearchTrack };
 type ArtistMenu = { x: number; y: number; artist: SearchArtist };
 
 const ARTIST_LIMIT = 12;
+const ROW_IMAGE_SIZE = 64;
 const ALBUM_LIMIT = 12;
 const TRACK_LIMIT = 16;
 
@@ -274,7 +275,7 @@ export function SearchResults({
                 <div className="search-artist-icon">
                   {(() => {
                     const portraitUrl = resolvePortraitUrl(artist);
-                    const imgUrl = resolveArtistImageUrl(artistImageMap, artist.name, portraitUrl);
+                    const imgUrl = resolveArtistImageUrl(artistImageMap, artist.name, portraitUrl, ROW_IMAGE_SIZE);
                     return imgUrl ? <CoverImg src={imgUrl} alt={artist.name} loading="lazy" /> : <User size={16} />;
                   })()}
                 </div>

@@ -28,6 +28,7 @@ import { fetchArtistInfo } from "../../../clients/lastfm";
 import { getDb } from "../../../db";
 import { __resetSettingCache } from "../../../hooks/useSetting";
 import { MB_MAX_ATTEMPTS } from "../../../lib/mbRetry";
+import { QK } from "../../../lib/queryKeys";
 import { createMigratedTestDb, type FakeDatabase, holdSettingReads } from "../../../test/sqlite";
 import { MAX_CONSECUTIVE_IDENTIFY_ERRORS } from "../../enrichment/lib/backgroundIdentify";
 import { normalizeAlbum } from "../lib/tagNormalize";
@@ -256,5 +257,15 @@ describe("runEnrichment", () => {
 
     await runEnrichment(queryClient);
     expect(mbCalls()).toBe(callsAfterFirst);
+  });
+
+  it("has the genre tree read again once a pass ends", async () => {
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    const genreTreeRefreshes = () =>
+      invalidate.mock.calls.filter(([filters]) => filters?.queryKey?.[1] === QK.genreTreeAll()[1]).length;
+
+    await runEnrichment(queryClient);
+
+    expect(genreTreeRefreshes()).toBe(1);
   });
 });

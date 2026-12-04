@@ -34,7 +34,7 @@ cd src-tauri && cargo deny check      # advisories, licenses, sources (deny.toml
 ## Git
 
 - `bash scripts/run-local-checks.sh` runs capped at half the CPU (desktop stays usable), first rewrites files (Biome `--write`, `cargo fmt`, `clippy --fix`) and lists what it changed (re-stage those), then enforces Biome, tests, cargo test, tsc, clippy (`-D warnings`), em/en-dash ban in `src/`, no commits on main, nothing staged from `instructions/`; `scripts/git-hooks/commit-msg` rejects bodies/trailers (`pnpm install` sets `core.hooksPath`); `git config blame.ignoreRevsFile .git-blame-ignore-revs` skips bulk reformats in blame. Add any future reformat commit's hash there.
-- Work on `development`; `main` only via `/release`; multi-session breaking work on its own branch off `development`.
+- Work on `development`; `main` only via `/release`; multi-session breaking work on its own branch off `development`, never off `main` (merging it back drags main's release commits into development).
 - Every commit follows `.claude/skills/commit/SKILL.md` (staging, fold-or-separate, when checks run), no ad-hoc `git commit`.
 - Commit every finished logical unit unasked; changes serving one goal share one commit, unrelated cleanup is its own. Never commit red; pre-existing failure → say so.
 - Subject only, never a body. Imperative, no period, no `feat:` prefix, <=50 chars target, 72 cap.
@@ -118,4 +118,4 @@ cd src-tauri && cargo deny check      # advisories, licenses, sources (deny.toml
 
 ## Status
 
-v0.56.x (`package.json`), schema v77 (max `version` in `src/db/migrations.ts`). Not in scope: writing tags to files, AcoustID, sample-accurate gapless, HTTP seek, package managers, MusicBrainz submission, light theme.
+v0.56.x (`package.json`), schema v78 (max `version` in `src/db/migrations.ts`). Not in scope: writing tags to files, AcoustID, sample-accurate gapless, HTTP seek, package managers, MusicBrainz submission, light theme.

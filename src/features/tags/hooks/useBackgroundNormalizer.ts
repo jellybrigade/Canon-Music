@@ -5,6 +5,7 @@ import { getDb } from "../../../db";
 import { useBoolSetting, useSetting } from "../../../hooks/useSetting";
 import { runPool } from "../../../lib/asyncPool";
 import { parseStalenessDays } from "../../../lib/numberSetting";
+import { QK } from "../../../lib/queryKeys";
 import {
   type IdentifyCandidate,
   readIdentifyCandidates,
@@ -224,6 +225,7 @@ export function useBackgroundNormalizer(activeServerId: string | null | undefine
       .catch((e) => console.warn("Background normalizer: stale check failed", e))
       .finally(() => {
         isRunning = false;
+        void queryClient.invalidateQueries({ queryKey: QK.genreTreeAll() });
       });
 
     // Deliberately no abort-on-cleanup: StrictMode's double mount would otherwise leave the
@@ -260,5 +262,6 @@ export async function runEnrichment(queryClient: QueryClient): Promise<void> {
     await doEnrich(await identifyPassFor(identifyServerId, queryClient), albums, artists);
   } finally {
     isRunning = false;
+    void queryClient.invalidateQueries({ queryKey: QK.genreTreeAll() });
   }
 }

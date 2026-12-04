@@ -5,7 +5,6 @@ vi.mock("@tauri-apps/api/core", async () => (await import("../../test/mocks/taur
 vi.mock("@tauri-apps/api/event", async () => (await import("../../test/mocks/tauri")).eventModule);
 vi.mock("../../db", () => ({ getDb: vi.fn() }));
 vi.mock("./sync", () => ({ syncLibrary: vi.fn() }));
-vi.mock("../tags/hooks/useGenreTree", () => ({ invalidateGenreTreeCache: vi.fn() }));
 vi.mock("../../hooks/useSetting", () => ({ useSetting: vi.fn(() => [intervalSetting, vi.fn(), true]) }));
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -693,6 +692,22 @@ describe("useLibrarySync auto-sync interval", () => {
     act(() => void result.current.runSync(SRV_A));
     await settle(1, { changed: { artists: true } });
     expect([refreshesOf(QK.pinsAll()[0]), refreshesOf(QK.recentsAll()[0])]).toEqual([1, 1]);
+  });
+
+  it("reads the genre tree again once for a run that changed albums or tracks", async () => {
+    queryClient = new QueryClient();
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    const genreTreeRefreshes = () =>
+      invalidate.mock.calls.filter(([filters]) => filters?.queryKey?.[1] === QK.genreTreeAll()[1]).length;
+    const { result } = renderSync(SRV_A);
+    await tick();
+
+    await settle(0, { changed: { artists: true, loved: true } });
+    expect(genreTreeRefreshes()).toBe(0);
+
+    act(() => void result.current.runSync(SRV_A));
+    await settle(1, { changed: { tracks: true } });
+    expect(genreTreeRefreshes()).toBe(1);
   });
 
   it("drops the settle fan-out for a sync that outlives its hook", async () => {

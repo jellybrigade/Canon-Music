@@ -13,7 +13,8 @@ publish = false
 # to make the lib name unique and wouldn't conflict with the bin name.
 # This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
 name = "canon_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# Desktop only: rlib is all main.rs needs. Re-add "staticlib", "cdylib" for iOS/Android.
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -47,3 +48,10 @@ webkit2gtk = { version = "2.0", features = ["v2_20"] }
 # CPU software rendering on every Linux machine.
 webkit2gtk-nvidia-quirk = "2.2"
 
+# Keep debug builds small: line tables for our crate (backtraces keep line numbers),
+# no debuginfo for dependencies.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

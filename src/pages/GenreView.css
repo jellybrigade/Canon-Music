@@ -1,5 +1,4 @@
-/* ── Genre Line (used by HomeView Featured Genres, Variant A) ──────────── */
-/* One flowing typographic line instead of a chip/pill wall. Relevance is carried by
+/* Home's featured genres: one flowing typographic line instead of a chip/pill wall. Relevance is carried by
    size + color tier, not by a box. */
 
 .genre-line__caption {
@@ -61,369 +60,305 @@
   opacity: var(--opacity-60);
 }
 
-/* ── Genre View Page ──────────────────────────────────────────────────────── */
-
 .genre-view {
   display: flex;
   flex-direction: column;
   flex: 1;
+  min-height: 0;
   overflow: hidden;
-  padding: var(--space-lg) var(--space-lg);
+  padding: var(--space-lg);
+  container: genre-view / inline-size;
 }
 
-.genre-view__loading {
-  color: var(--overlay-40);
-  font-size: var(--text-md);
-  padding: var(--space-xl) 0;
+.genre-sections {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: var(--space-2xl);
 }
 
-/* ── Section tabs ── */
+.genre-section {
+  display: none;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.genre-section--active {
+  display: flex;
+}
+
+.genre-section__heading {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-xs);
+  max-width: calc(var(--space-4xl) * 6);
+  margin: 0 0 var(--space-sm);
+  padding: 0 var(--space-sm);
+}
+
+.genre-section__collapse {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2xs);
+  padding: var(--space-2xs) var(--space-sm);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--tint-3);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-base);
+  box-shadow: none;
+  cursor: pointer;
+  transition:
+    background var(--duration-fast),
+    border-color var(--duration-fast);
+}
+
+.genre-section__collapse:hover:not(:disabled),
+.genre-section__collapse:focus-visible {
+  background: var(--tint-5);
+  border-color: var(--tint-6);
+}
+
+.genre-section__collapse:active:not(:disabled) {
+  background: var(--tint-4);
+}
+
+.genre-section__collapse:disabled {
+  opacity: var(--opacity-40);
+  cursor: default;
+}
+
+.genre-section__title {
+  display: none;
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--text-xl);
+  font-weight: 600;
+  color: var(--text-primary);
+}
 
 .genre-tabs {
   display: flex;
-  gap: var(--space-2xs);
+  border-bottom: 1px solid var(--border);
   margin-bottom: var(--space-md);
   flex-shrink: 0;
 }
 
 .genre-tab {
-  padding: var(--space-2xs) var(--space-md);
-  border-radius: var(--radius-2xl);
-  border: 1px solid var(--tint-4);
-  background: transparent;
-  color: var(--overlay-50);
-  font-size: var(--text-base);
-  font-weight: 500;
-  cursor: pointer;
-  transition:
-    background var(--duration-base),
-    color var(--duration-base),
-    border-color var(--duration-base);
+  font: inherit;
+  font-size: var(--text-md);
+  padding: var(--space-sm) var(--space-md);
 }
-
-.genre-tab:hover {
-  background: var(--tint-3);
-  color: var(--overlay-80);
-}
-
-.genre-tab--active {
-  background: var(--tint-4);
-  border-color: var(--tint-6);
-  color: #fff;
-}
-
-/* ── Search ── */
 
 .genre-search {
   position: relative;
   display: flex;
   align-items: center;
+  align-self: flex-start;
   margin-bottom: var(--space-sm);
   flex-shrink: 0;
 }
 
 .genre-search__icon {
   position: absolute;
-  left: 11px;
-  color: var(--overlay-40);
+  left: var(--space-sm);
+  color: var(--text-tertiary);
   pointer-events: none;
 }
 
 .genre-search__input {
-  width: 280px;
-  padding: var(--space-xs) var(--space-xl) var(--space-xs) var(--space-xl);
+  width: calc(var(--space-4xl) * 3);
+  padding: var(--space-xs) var(--space-xl);
   border-radius: var(--radius-md);
   border: 1px solid var(--tint-4);
   background: var(--tint-2);
-  color: #fff;
+  color: var(--text-primary);
   font-size: var(--text-md);
-  outline: none;
 }
 
-.genre-search__input:focus {
+.genre-search__input:focus-visible {
   border-color: var(--tint-6);
   background: var(--tint-3);
 }
 
 .genre-search__input::placeholder {
-  color: var(--overlay-30);
+  color: var(--text-tertiary);
 }
 
 .genre-search__clear {
   position: absolute;
-  left: 256px;
+  right: var(--space-xs);
   display: flex;
   align-items: center;
   justify-content: center;
   background: transparent;
   border: none;
-  color: var(--overlay-40);
+  color: var(--text-tertiary);
   cursor: pointer;
   padding: var(--space-2xs);
 }
 
-.genre-search__clear:hover {
-  color: var(--overlay-80);
+.genre-search__clear:hover,
+.genre-search__clear:focus-visible {
+  color: var(--text-primary);
 }
 
-/* ── Breadcrumb ── */
-
-.genre-breadcrumb {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2xs);
-  margin-bottom: var(--space-sm);
-  flex-shrink: 0;
-  min-height: 22px;
+.genre-search__clear:active {
+  color: var(--text-secondary);
 }
 
-.genre-breadcrumb__item {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2xs);
-}
-
-.genre-breadcrumb__sep {
-  color: var(--overlay-30);
-  font-size: var(--text-md);
-  margin: 0 var(--space-2xs);
-}
-
-.genre-breadcrumb__node {
-  background: transparent;
-  border: none;
-  color: var(--overlay-50);
-  font-size: var(--text-base);
-  cursor: pointer;
-  padding: 0;
-}
-
-.genre-breadcrumb__node:hover {
-  color: var(--overlay-90);
-}
-
-/* ── Miller Columns ── */
-
-.genre-columns {
-  display: flex;
-  flex: 1;
-  overflow-x: auto;
-  overflow-y: hidden;
-  border: 1px solid var(--tint-3);
-  border-radius: var(--radius-md-lg);
-}
-
-.genre-column {
-  flex: 0 0 auto;
-  width: max-content;
-  min-width: 180px;
-  max-width: 460px;
-  min-height: 0;
-  overflow-y: scroll;
-  border-right: 1px solid var(--tint-3);
-}
-
-.genre-column:last-child {
-  border-right: none;
-}
-
-.genre-column::-webkit-scrollbar {
-  width: 4px;
-}
-.genre-column::-webkit-scrollbar-track {
-  background: transparent;
-}
-.genre-column::-webkit-scrollbar-thumb {
-  background: transparent;
-  border-radius: var(--radius-2xs);
-}
-.genre-column:hover::-webkit-scrollbar-thumb {
-  background: var(--tint-5);
-}
-.genre-column:hover::-webkit-scrollbar-thumb:hover {
-  background: var(--tint-6);
-}
-
-/* ── Column rows ── */
-
-.genre-col-row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-xs);
-  padding: var(--space-xs) var(--space-sm);
-  cursor: pointer;
-  user-select: none;
-  transition: background var(--duration-fast);
-  min-height: 44px;
-  position: relative;
-}
-
-.genre-col-row:hover {
-  background: var(--tint-2);
-}
-
-.genre-col-row--selected {
-  background: var(--tint-3);
-}
-
-.genre-col-row--selected:hover {
-  background: var(--tint-4);
-}
-
-.genre-col-name {
-  flex: 1;
-  font-size: var(--text-md);
-  color: var(--overlay-90);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
-}
-
-.genre-col-row--selected .genre-col-name {
-  color: #fff;
-  font-weight: 500;
-}
-
-.genre-col-count {
-  font-size: var(--text-base);
-  color: var(--overlay-30);
-  flex-shrink: 0;
-}
-
-/* Fixed-width chevron slot so count stays aligned on all rows */
-.genre-col-chevron {
-  font-size: var(--text-md);
-  color: var(--overlay-30);
-  flex-shrink: 0;
-  width: 14px;
-  text-align: center;
-  line-height: 1;
-}
-
-.genre-col-chevron--hidden {
-  visibility: hidden;
-}
-
-.genre-col-row--selected .genre-col-chevron {
-  color: var(--overlay-60);
-}
-
-/* ── Hover-only action buttons ── */
-/* Use div not span, avoids WebKit opacity compositing quirks with SVG children */
-/* Position absolute so actions never affect column width measurement or row layout */
-
-/* Fixed-width slot, always reserves space for whichever state is visible */
-.genre-col-right {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--space-2xs);
-  flex-shrink: 0;
-  min-width: 64px;
-}
-
-.genre-col-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2xs);
-  position: absolute;
-  right: 0;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--duration-fast);
-}
-
-.genre-col-row:hover .genre-col-actions {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.genre-col-row:hover .genre-col-count,
-.genre-col-row:hover .genre-col-chevron {
-  opacity: 0;
-  transition: opacity var(--duration-fast);
-}
-
-.genre-col-action-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border-radius: 50%;
-  border: none;
-  background: var(--tint-4);
-  color: var(--overlay-90);
-  cursor: pointer;
-  transition:
-    background var(--duration-fast),
-    color var(--duration-fast);
-  flex-shrink: 0;
-}
-
-.genre-col-action-btn:hover {
-  background: var(--tint-6);
-  color: #fff;
-}
-
-.genre-col-action-btn--play:hover {
-  background: rgba(79, 193, 138, 0.25);
-  color: #4fc18a;
-}
-
-/* ── Search results ── */
-
-.genre-search-results {
-  flex: 1;
-  overflow-y: auto;
-}
-
-.genre-search-results__empty {
-  color: var(--overlay-40);
+.genre-view__no-match {
+  color: var(--text-secondary);
   font-size: var(--text-md);
   padding: var(--space-md) 0;
 }
 
-.genre-search-result-row {
-  border-bottom: 1px solid var(--tint-2);
+.genre-tree {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
 }
 
-/* Search rows have the width to show count and actions side by side, so neither covers the other */
-.genre-search-result-row .genre-col-count {
-  min-width: 10ch;
-  text-align: right;
+/* A narrow column keeps each row's count and buttons in reach of its name. */
+.genre-tree__sizer {
+  position: relative;
+  width: 100%;
+  max-width: calc(var(--space-4xl) * 6);
 }
 
-.genre-search-result-row .genre-col-actions {
-  position: static;
-}
-
-.genre-search-result-row:hover .genre-col-count {
-  opacity: 1;
-}
-
-.genre-col-breadcrumb {
+.genre-row {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
   display: flex;
   align-items: center;
-  gap: var(--space-2xs);
-  font-size: var(--text-sm);
-  color: var(--overlay-30);
-  min-width: 0;
-  max-width: 240px;
-  overflow: hidden;
+  gap: var(--space-xs);
+  padding: 0 var(--space-sm) 0 calc(var(--space-sm) + var(--space-lg) * var(--genre-depth, 0));
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  user-select: none;
+  transition: background var(--duration-fast);
 }
 
-.genre-col-breadcrumb__seg {
+.genre-row--leaf {
+  cursor: default;
+}
+
+.genre-row:hover {
+  background: var(--tint-2);
+}
+
+.genre-row:active {
+  background: var(--tint-3);
+}
+
+.genre-row__chevron {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: var(--space-md);
+  color: var(--text-tertiary);
+  transition: transform var(--duration-moderate) var(--ease-standard);
+}
+
+.genre-row__chevron--open {
+  transform: rotate(90deg);
+}
+
+.genre-row__name {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--text-md);
+  color: var(--text-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  min-width: 0;
 }
 
-.genre-col-breadcrumb__sep {
+.genre-row__count {
   flex-shrink: 0;
-  opacity: var(--opacity-50);
+  font-size: var(--text-base);
+  color: var(--text-tertiary);
+}
+
+/* Hidden rather than removed, so the count never shifts when they appear. */
+.genre-row__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2xs);
+  flex-shrink: 0;
+  visibility: hidden;
+}
+
+.genre-row:hover .genre-row__actions,
+.genre-row:focus-within .genre-row__actions {
+  visibility: visible;
+}
+
+.genre-row__action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--space-lg);
+  height: var(--space-lg);
+  padding: 0;
+  border-radius: var(--radius-full);
+  border: none;
+  background: var(--tint-4);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition:
+    background var(--duration-fast),
+    color var(--duration-fast);
+}
+
+.genre-row__action:hover,
+.genre-row__action:focus-visible {
+  background: var(--tint-6);
+  color: var(--text-primary);
+}
+
+.genre-row__action:active {
+  background: var(--tint-5);
+}
+
+.genre-view__skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+
+.genre-view__skeleton-row {
+  height: var(--space-lg);
+  width: calc(var(--space-4xl) * 3);
+  border-radius: var(--radius-sm);
+  background: var(--tint-4);
+  animation: canon-skeleton-pulse 1.4s ease-in-out infinite;
+}
+
+.genre-view__skeleton-row:nth-child(2n) {
+  width: calc(var(--space-4xl) * 2);
+}
+
+/* Wide enough for three columns: every section side by side, no tabs. Kept last, since it
+   overrides the rules above at equal specificity. */
+@container genre-view (min-width: 1440px) {
+  .genre-tabs {
+    display: none;
+  }
+
+  .genre-section {
+    display: flex;
+  }
+
+  .genre-section__title {
+    display: block;
+  }
 }

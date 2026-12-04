@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@tauri-apps/api/core", async () => (await import("../../../test/mocks/tauri")).coreModule);
 vi.mock("@tauri-apps/api/event", async () => (await import("../../../test/mocks/tauri")).eventModule);
 
-import { initCoverServer, replaceCoverRevisions, setCoverRevision } from "../../../clients/navidromeUrls";
+import { replaceCoverRevisions, setCoverRevision } from "../../../clients/navidromeUrls";
 import type { ServerWithCredential } from "../../../hooks/useServer";
 import { usePlayerStore } from "../store/player";
 import type { CurrentTrack } from "../store/playerTypes";
@@ -85,7 +85,6 @@ describe("useMediaSession", () => {
   });
 
   it("hands the OS a cover chosen while the track plays", () => {
-    initCoverServer();
     const serverWithCred: ServerWithCredential = {
       server: {
         id: "srv-a",

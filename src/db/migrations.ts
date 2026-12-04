@@ -1081,6 +1081,14 @@ export const migrations: Migration[] = [
       UPDATE albums SET tracks_read_scan = NULL;
     `,
   },
+  {
+    // Stored portraits were whole originals (up to 24 MB of base64 each), read into JS and decoded
+    // at full size for a 300px tile. A pure cache: it refills scaled from Settings.
+    version: 78,
+    sql: `
+      DELETE FROM artist_covers;
+    `,
+  },
 ];
 
 /** Each statement of a block on its own; a trigger's body holds its own `;`, so it runs to its `END`. */

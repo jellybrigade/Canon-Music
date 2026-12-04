@@ -121,6 +121,7 @@ export function TagsTab({ searchQuery, serverId, hideTagBadge, setHideTagBadge }
     }
 
     await queryClient.invalidateQueries({ queryKey: QK.normalizedTagsAll() });
+    void queryClient.invalidateQueries({ queryKey: QK.genreTreeAll() });
     void refetchLastRefreshed();
     setPullProgress(null);
   }, [serverId, refetchLastRefreshed, queryClient, setPullProgress]);

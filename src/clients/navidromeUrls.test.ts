@@ -195,7 +195,6 @@ describe("getStreamUrl", () => {
 
 describe("getCoverArtUrl", () => {
   it("builds a cover:// URL naming the server, even before the cover proxy has its config", () => {
-    expect(nav.isCoverServerReady()).toBe(false);
     expect(nav.getCoverArtUrl(SERVER, "al-1", 300)).toBe("cover://localhost/cover/srv-1/al-1?size=300");
   });
 
@@ -316,57 +315,37 @@ describe("getCoverArtUrl for an album with a chosen cover", () => {
   });
 });
 
-describe("isCoverServerReady", () => {
-  it("starts false and is one-way", () => {
-    expect(nav.isCoverServerReady()).toBe(false);
-    nav.initCoverServer();
-    expect(nav.isCoverServerReady()).toBe(true);
-  });
-});
-
 describe("getArtistImageUrl", () => {
-  it("returns the source URL unchanged before the cover server is ready", () => {
-    const src = "https://lastfm.example/img.jpg?x=1";
-    expect(nav.getArtistImageUrl(src)).toBe(src);
-  });
+  const encoded = (url: string) => {
+    const path = url.slice("cover://localhost/artist-image/".length);
+    return decodeURIComponent(path.slice(0, path.indexOf("?")));
+  };
 
-  it("returns an empty string unchanged before ready", () => {
-    // Currently unreachable: both call sites guard on a falsy portrait URL.
-    expect(nav.getArtistImageUrl("")).toBe("");
-  });
-
-  it("collapses the whole source URL into one cover:// path segment once ready", () => {
-    nav.initCoverServer();
-    const src = "https://lastfm.example/img.jpg?x=1";
-    expect(nav.getArtistImageUrl(src)).toBe(
-      "cover://localhost/artist-image/https%3A%2F%2Flastfm.example%2Fimg.jpg%3Fx%3D1",
+  it("routes a portrait through Rust at the size asked for, never as the bare source", () => {
+    const src = "http://commons.wikimedia.org/wiki/Special:FilePath/Slayer.jpg";
+    expect(nav.getArtistImageUrl(src, 300)).toBe(
+      "cover://localhost/artist-image/http%3A%2F%2Fcommons.wikimedia.org%2Fwiki%2FSpecial%3AFilePath%2FSlayer.jpg?size=300",
     );
   });
 
-  it("encodes an ampersand in the source query so it cannot split into a second param", () => {
-    nav.initCoverServer();
-    const url = nav.getArtistImageUrl("https://h/i?a=1&b=2");
-    expect(url).not.toContain("&");
-    expect(decodeURIComponent(url.slice("cover://localhost/artist-image/".length))).toBe("https://h/i?a=1&b=2");
+  it("rounds a computed size and never asks for the original", () => {
+    expect(nav.getArtistImageUrl("https://h/i.jpg", 191.6)).toMatch(/\?size=192$/);
+    expect(nav.getArtistImageUrl("https://h/i.jpg", 0)).toMatch(/\?size=1$/);
+    expect(nav.getArtistImageUrl("https://h/i.jpg", Number.NaN)).toMatch(/\?size=300$/);
+  });
+
+  it("encodes the source's own query so it cannot split into a second param", () => {
+    const url = nav.getArtistImageUrl("https://h/i?a=1&size=9", 64);
+    expect(url.split("?")).toHaveLength(2);
+    expect(url.endsWith("?size=64")).toBe(true);
+    expect(encoded(url)).toBe("https://h/i?a=1&size=9");
   });
 
   it("double-encodes an already-percent-encoded source, and Rust's single decode undoes it", () => {
-    nav.initCoverServer();
     const src = "https://h/Bj%C3%B6rk.jpg";
-    const url = nav.getArtistImageUrl(src);
+    const url = nav.getArtistImageUrl(src, 64);
     expect(url).toContain("Bj%25C3%25B6rk.jpg");
-    expect(decodeURIComponent(url.slice("cover://localhost/artist-image/".length))).toBe(src);
-  });
-
-  it("never leaves a bare % that is not the start of an escape", () => {
-    nav.initCoverServer();
-    const url = nav.getArtistImageUrl("https://h/a%.jpg");
-    expect(/%(?![0-9A-Fa-f]{2})/.test(url)).toBe(false);
-  });
-
-  it("produces an empty trailing segment for an empty source once ready", () => {
-    nav.initCoverServer();
-    expect(nav.getArtistImageUrl("")).toBe("cover://localhost/artist-image/");
+    expect(encoded(url)).toBe(src);
   });
 });
 

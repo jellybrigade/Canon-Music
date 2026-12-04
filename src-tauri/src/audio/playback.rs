@@ -1259,6 +1259,54 @@ mod tests {
         decoder.try_seek(Duration::from_millis(500)).unwrap();
     }
 
+    /// 22.05 kHz mono VBR MP3: a quiet tone until 20 s, then loud noise. Its bitrate swings, so a
+    /// byte-proportional seek estimate lands far from the requested time.
+    fn quiet_then_noise_mp3() -> Vec<u8> {
+        include_bytes!("fixtures/quiet_then_noise.mp3").to_vec()
+    }
+
+    fn loudness_after_seek(seek_to: Duration, listen_from: Duration, listen_for: Duration) -> f32 {
+        let bytes = quiet_then_noise_mp3();
+        let len = bytes.len() as u64;
+        let mut decoder = open_decoder(Cursor::new(bytes), Some(len)).unwrap();
+        let rate = decoder.sample_rate().get() as f32;
+        decoder.try_seek(seek_to).unwrap();
+        let skip = (listen_from.as_secs_f32() * rate) as usize;
+        let take = (listen_for.as_secs_f32() * rate) as usize;
+        let samples: Vec<f32> = decoder.skip(skip).take(take).collect();
+        (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt()
+    }
+
+    #[test]
+    fn a_seek_in_a_vbr_mp3_lands_on_the_requested_time() {
+        let before = Duration::from_millis(500);
+        let quiet = loudness_after_seek(Duration::from_secs(15), Duration::ZERO, before);
+        let loud = loudness_after_seek(Duration::from_secs(25), Duration::ZERO, before);
+        assert!(
+            quiet < 0.05,
+            "15 s should still be the quiet tone, was {quiet}"
+        );
+        assert!(loud > 0.1, "25 s should be the loud noise, was {loud}");
+        let edge_quiet = loudness_after_seek(
+            Duration::from_millis(19_000),
+            Duration::from_millis(500),
+            before,
+        );
+        let edge_loud = loudness_after_seek(
+            Duration::from_millis(19_000),
+            Duration::from_millis(1_200),
+            before,
+        );
+        assert!(
+            edge_quiet < 0.05,
+            "19.5 s is before the onset, was {edge_quiet}"
+        );
+        assert!(
+            edge_loud > 0.1,
+            "20.2 s is after the onset, was {edge_loud}"
+        );
+    }
+
     const RAW_URL: &str = "https://music.example/rest/stream?id=1&format=raw&u=me&t=x&s=y";
     const CAPPED_URL: &str =
         "https://music.example/rest/stream?id=1&format=mp3&maxBitRate=192&estimateContentLength=true";
