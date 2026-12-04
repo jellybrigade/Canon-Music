@@ -183,12 +183,12 @@ function SectionHeading({ section, rootIds, isSearching }: SectionHeadingProps) 
       <button
         type="button"
         className="genre-section__collapse"
-        title="Collapse all"
         aria-label={`Collapse all ${label}`}
         disabled={isSearching || !hasOpenGenre}
         onClick={() => collapseUnder(rootIds)}
       >
-        <ChevronsDownUp size={15} />
+        <ChevronsDownUp size={15} aria-hidden />
+        Collapse all
       </button>
     </div>
   );
