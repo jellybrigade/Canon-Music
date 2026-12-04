@@ -30,12 +30,13 @@ export const useLibraryFiltersStore = create<LibraryFiltersState>((set) => ({
   lovedOnly: false,
   yearFromInput: "",
   yearToInput: "",
-  setCanonicalIdFilters: (ids) => set({ canonicalIdFilters: ids }),
+  setCanonicalIdFilters: (ids) => set({ canonicalIdFilters: ids, genreOrigin: null }),
   toggleCanonicalIdFilter: (id) =>
     set((s) => ({
       canonicalIdFilters: s.canonicalIdFilters.includes(id)
         ? s.canonicalIdFilters.filter((x) => x !== id)
         : [...s.canonicalIdFilters, id],
+      genreOrigin: null,
     })),
   toggleLovedOnly: () => set((s) => ({ lovedOnly: !s.lovedOnly })),
   setYearFromInput: (v) => set({ yearFromInput: v }),

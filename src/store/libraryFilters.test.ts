@@ -24,6 +24,13 @@ describe("library filters opened from Genres", () => {
     expect(isFilteredFromGenres(state())).toBe(false);
   });
 
+  it("does not come back when the same genre is picked again by hand", () => {
+    state().filterFromGenres("rock");
+    state().setCanonicalIdFilters([]);
+    state().toggleCanonicalIdFilter("rock");
+    expect(isFilteredFromGenres(state())).toBe(false);
+  });
+
   it("is not from Genres when the filter was set anywhere else", () => {
     state().setCanonicalIdFilters(["rock"]);
     expect(isFilteredFromGenres(state())).toBe(false);
