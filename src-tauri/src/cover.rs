@@ -122,8 +122,12 @@ pub(crate) fn remember_in_cache(cache: &ImageCache, key: String, entry: (Vec<u8>
         return;
     }
     let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
-    let held: usize = cache.values().map(|(bytes, _)| bytes.len()).sum();
-    if cache.len() >= MAX_COVER_CACHE_ENTRIES || held + entry.0.len() > MAX_COVER_CACHE_BYTES {
+    let replaced = cache.get(&key).map_or(0, |(bytes, _)| bytes.len());
+    let held: usize = cache.values().map(|(bytes, _)| bytes.len()).sum::<usize>() - replaced;
+    let is_new_key = !cache.contains_key(&key);
+    if (is_new_key && cache.len() >= MAX_COVER_CACHE_ENTRIES)
+        || held + entry.0.len() > MAX_COVER_CACHE_BYTES
+    {
         cache.clear();
     }
     cache.insert(key, entry);
@@ -591,6 +595,16 @@ mod tests {
             remember_in_cache(&cache, format!("k{n}"), entry_of(1));
         }
         assert!(cache.lock().unwrap().len() <= MAX_COVER_CACHE_ENTRIES);
+    }
+
+    #[test]
+    fn recaching_a_held_key_at_the_entry_cap_keeps_the_others() {
+        let cache: ImageCache = Arc::default();
+        for n in 0..MAX_COVER_CACHE_ENTRIES {
+            remember_in_cache(&cache, format!("k{n}"), entry_of(1));
+        }
+        remember_in_cache(&cache, "k0".into(), entry_of(2));
+        assert_eq!(cache.lock().unwrap().len(), MAX_COVER_CACHE_ENTRIES);
     }
 
     // ── sanitize_cache_key ────────────────────────────────────────────────────
