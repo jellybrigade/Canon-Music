@@ -58,6 +58,15 @@ export function flattenGenreTree(options: {
   });
 }
 
+/** The key of every row that can open, at every depth: what Expand all opens. */
+export function expandableGenreKeys(
+  rootIds: readonly string[],
+  childrenById: ReadonlyMap<string, readonly string[]>,
+): Set<string> {
+  const rows = walk({ rootIds, childrenById, isExpanded: () => true, shownChildren: (_id, children) => children });
+  return new Set(rows.filter((row) => row.hasChildren).map((row) => row.key));
+}
+
 /**
  * Every genre whose name holds the query, under its ancestors. Ancestors start open down to
  * the matches, showing only the branches that lead to one; a toggled key flips that.

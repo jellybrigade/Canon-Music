@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { NodeSection, TreeNode } from "./canonicalize";
-import { flattenGenreTree, type GenreTreeRow, genreRowKey, searchGenreTree, treeKeyAction } from "./genreTreeRows";
+import {
+  expandableGenreKeys,
+  flattenGenreTree,
+  type GenreTreeRow,
+  genreRowKey,
+  searchGenreTree,
+  treeKeyAction,
+} from "./genreTreeRows";
 
 function node(id: string, parents: string[] = [], sections: NodeSection[] = ["genres"]): TreeNode {
   return { id, name: id, type: "genre", canonical_key: id, parents, sections };
@@ -76,6 +83,16 @@ describe("flattenGenreTree", () => {
     });
     expect(summary(rows)).toEqual(["a-", "  b"]);
     expect(rows[1]?.hasChildren).toBe(false);
+  });
+});
+
+describe("expandableGenreKeys", () => {
+  it("names every row that has children, at every depth and under every parent", () => {
+    const tree = treeOf([rock, punk, shoegaze, pop, hardcore]);
+    const keys = expandableGenreKeys(["pop", "rock"], tree.childrenById);
+    expect([...keys]).toEqual(["pop", "rock", genreRowKey(genreRowKey(null, "rock"), "punk")]);
+    const rows = flattenGenreTree({ rootIds: ["pop", "rock"], childrenById: tree.childrenById, expandedKeys: keys });
+    expect(summary(rows)).toEqual(["pop-", "  shoegaze", "rock-", "  punk-", "    hardcore", "  shoegaze"]);
   });
 });
 

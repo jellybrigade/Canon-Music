@@ -121,22 +121,33 @@ describe("GenreView", () => {
     expect(names(container)).toEqual(["Rock"]);
   });
 
-  it("closes every open genre of a section from its Collapse all button, which is off with nothing open", async () => {
+  it("expands a fully closed section at every depth, then collapses it from the same button", async () => {
     await seedAlbums("rock", 1);
     await seedAlbums("alternative-rock", 1);
     await seedAlbums("shoegaze", 1);
     const { container } = await mount();
-    const collapse = container.querySelector<HTMLButtonElement>('[aria-label="Collapse all Genres"]')!;
-    expect(collapse.disabled).toBe(true);
+    const toggleAll = () => container.querySelector<HTMLButtonElement>(".genre-section__collapse")!;
+    expect(toggleAll().textContent).toBe("Expand all");
 
-    fireEvent.click(rowNamed(container, "Rock"));
-    fireEvent.click(rowNamed(container, "Alternative Rock"));
+    fireEvent.click(toggleAll());
     expect(names(container)).toEqual(["Rock", "Alternative Rock", "Shoegaze"]);
-    expect(collapse.disabled).toBe(false);
+    expect(toggleAll().getAttribute("aria-label")).toBe("Collapse all Genres");
 
-    fireEvent.click(collapse);
+    fireEvent.click(rowNamed(container, "Alternative Rock"));
+    expect(toggleAll().textContent).toBe("Collapse all");
+    fireEvent.click(toggleAll());
     expect(names(container)).toEqual(["Rock"]);
-    expect(collapse.disabled).toBe(true);
+    expect(toggleAll().getAttribute("aria-label")).toBe("Expand all Genres");
+  });
+
+  it("leaves the expand and collapse button off during a search", async () => {
+    await seedAlbums("rock", 1);
+    await seedAlbums("alternative-rock", 1);
+    const { container } = await mount();
+
+    fireEvent.change(container.querySelector(".genre-search__input")!, { target: { value: "alt" } });
+
+    expect(container.querySelector<HTMLButtonElement>(".genre-section__collapse")?.disabled).toBe(true);
   });
 
   it("keeps what was open and the section shown when the page is left and opened again", async () => {

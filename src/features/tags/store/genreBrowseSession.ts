@@ -9,6 +9,7 @@ interface GenreBrowseSessionState {
   setSection: (section: NodeSection) => void;
   toggleExpanded: (key: string) => void;
   collapseUnder: (rootIds: readonly string[]) => void;
+  expandKeys: (keys: Iterable<string>) => void;
 }
 
 export const useGenreBrowseSessionStore = create<GenreBrowseSessionState>((set) => ({
@@ -21,6 +22,7 @@ export const useGenreBrowseSessionStore = create<GenreBrowseSessionState>((set) 
       if (!expandedKeys.delete(key)) expandedKeys.add(key);
       return { expandedKeys };
     }),
+  expandKeys: (keys) => set((state) => ({ expandedKeys: new Set([...state.expandedKeys, ...keys]) })),
   collapseUnder: (rootIds) =>
     set((state) => {
       const roots = new Set(rootIds);

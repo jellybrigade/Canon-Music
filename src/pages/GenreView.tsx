@@ -1,5 +1,5 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ChevronRight, ChevronsDownUp, ListFilter, Play, Search, X } from "lucide-react";
+import { ChevronRight, ChevronsDownUp, ChevronsUpDown, ListFilter, Play, Search, X } from "lucide-react";
 import {
   type CSSProperties,
   type KeyboardEvent,
@@ -14,6 +14,7 @@ import { LoadError } from "../components/LoadError";
 import { type GenreTreeData, useGenreTree } from "../features/tags/hooks/useGenreTree";
 import type { NodeSection } from "../features/tags/lib/canonicalize";
 import {
+  expandableGenreKeys,
   flattenGenreTree,
   type GenreTreeRow,
   rootIdOfKey,
@@ -144,11 +145,7 @@ function GenreSections({ data, search, onSelectGenre, onPlayGenre }: GenreSectio
     <div className="genre-sections">
       {sections.map((section) => (
         <section key={section} className={`genre-section${section === shownSection ? " genre-section--active" : ""}`}>
-          <SectionHeading
-            section={section}
-            rootIds={data.rootsBySection[section] ?? []}
-            isSearching={search.trim() !== ""}
-          />
+          <SectionHeading data={data} section={section} isSearching={search.trim() !== ""} />
           <GenreTree
             data={data}
             section={section}
@@ -163,32 +160,37 @@ function GenreSections({ data, search, onSelectGenre, onPlayGenre }: GenreSectio
 }
 
 interface SectionHeadingProps {
+  data: GenreTreeData;
   section: NodeSection;
-  rootIds: readonly string[];
   isSearching: boolean;
 }
 
-// The title shows only beside other sections (GenreView.css); Collapse all shows always.
-function SectionHeading({ section, rootIds, isSearching }: SectionHeadingProps) {
+// The title shows only beside other sections (GenreView.css); the button shows always.
+function SectionHeading({ data, section, isSearching }: SectionHeadingProps) {
+  const rootIds = data.rootsBySection[section] ?? [];
   const collapseUnder = useGenreBrowseSessionStore((s) => s.collapseUnder);
+  const expandKeys = useGenreBrowseSessionStore((s) => s.expandKeys);
   const hasOpenGenre = useGenreBrowseSessionStore((s) => {
     const roots = new Set(rootIds);
     for (const key of s.expandedKeys) if (roots.has(rootIdOfKey(key))) return true;
     return false;
   });
   const label = SECTION_LABELS[section];
+  const action = hasOpenGenre ? "Collapse all" : "Expand all";
   return (
     <div className="genre-section__heading">
       <h2 className="genre-section__title">{label}</h2>
       <button
         type="button"
         className="genre-section__collapse"
-        aria-label={`Collapse all ${label}`}
-        disabled={isSearching || !hasOpenGenre}
-        onClick={() => collapseUnder(rootIds)}
+        aria-label={`${action} ${label}`}
+        disabled={isSearching}
+        onClick={() =>
+          hasOpenGenre ? collapseUnder(rootIds) : expandKeys(expandableGenreKeys(rootIds, data.childrenById))
+        }
       >
-        <ChevronsDownUp size={15} aria-hidden />
-        Collapse all
+        {hasOpenGenre ? <ChevronsDownUp size={15} aria-hidden /> : <ChevronsUpDown size={15} aria-hidden />}
+        {action}
       </button>
     </div>
   );
