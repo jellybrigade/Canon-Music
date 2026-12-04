@@ -71,7 +71,7 @@ async function fetchAndStoreArtistImage(artistName: string, portraitUrl: string)
     const blob = await res!.blob();
     const dataUrl = await blobToDataUrl(blob);
     if (dataUrl.length > MAX_PORTRAIT_DATA_URL_CHARS) {
-      console.error(`Artist image cache: ${artistName} portrait is too large to store (${dataUrl.length} chars)`);
+      console.error(`Artist image cache: ${artistName} portrait is too large to store (length ${dataUrl.length})`);
       return false;
     }
     const db = await getDb();
