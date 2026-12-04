@@ -24,7 +24,6 @@ beforeEach(async () => {
   db = await createMigratedTestDb();
   vi.mocked(getDb).mockResolvedValue(db as never);
   resetTauriMocks();
-  nav.initCoverServer();
   nav.replaceCoverRevisions(null, new Map());
 });
 

@@ -2,16 +2,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { lastAnsweringRoute } from "../lib/transportHealth";
 
 let _streamMaxBitrate = 0;
-let _coverServerReady = false;
-
-export function initCoverServer(): void {
-  _coverServerReady = true;
-}
-
-/** True once the Rust `cover://` scheme handler has a confirmed proxy config; artist portraits wait for it. */
-export function isCoverServerReady(): boolean {
-  return _coverServerReady;
-}
 
 // Server id -> album key -> when its chosen cover was picked. The webview keeps an image by URL
 // for the life of the process, so a cover served in place of the server's must also change the URL.
@@ -135,14 +125,12 @@ export function getCoverArtUrl(serverId: string, coverArtId: string, size = 300)
   );
 }
 
-/** Routes an external artist portrait URL (Last.fm/Wikidata) through the Rust
- * `cover://` scheme handler so it's fetched once and cached, instead of hitting the
- * external host on every render. Falls back to the raw URL if not ready yet. */
-export function getArtistImageUrl(sourceUrl: string): string {
-  if (_coverServerReady) {
-    return `cover://localhost/artist-image/${encodeURIComponent(sourceUrl)}`;
-  }
-  return sourceUrl;
+/** Routes an external artist portrait URL (Wikidata, fanart.tv, TheAudioDB, the server) through
+ * Rust's `cover://` handler, which caches it and scales it so its shorter side is `size`:
+ * portraits are often multi-megapixel originals, and a tile must never decode one. */
+export function getArtistImageUrl(sourceUrl: string, size: number): string {
+  const px = Number.isFinite(size) ? Math.max(1, Math.round(size)) : 300;
+  return `cover://localhost/artist-image/${encodeURIComponent(sourceUrl)}?size=${px}`;
 }
 
 /** Names the format outright: without one, a server-side transcoding rule for the player

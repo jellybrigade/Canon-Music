@@ -51,6 +51,8 @@ import { formatCount, TrackRow } from "./artist/TrackRow";
 import "./ArtistDetail.css";
 import { CoverImg } from "../components/CoverImg";
 
+const HERO_IMAGE_SIZE = 500;
+
 interface Props {
   artist: ArtistRow;
   serverWithCredential: ServerWithCredential;
@@ -159,7 +161,7 @@ export function ArtistDetail({ artist, serverWithCredential, onClose, onSelectAl
 
   const artistImageMap = useArtistImageMap();
   const rawPortraitUrl = resolvePortraitUrl(enrichment);
-  const portraitUrl = resolveArtistImageUrl(artistImageMap, artist.name, rawPortraitUrl);
+  const portraitUrl = resolveArtistImageUrl(artistImageMap, artist.name, rawPortraitUrl, HERO_IMAGE_SIZE);
 
   const [accentColor, setAccentColor] = useState<string | null>(null);
   useEffect(() => {

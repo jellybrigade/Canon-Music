@@ -135,3 +135,14 @@ describe("ArtistGrid", () => {
     expect(paintedCols()).toBe(EXPECTED_COLS);
   });
 });
+
+describe("ArtistGrid portraits", () => {
+  it("asks for every portrait at tile size, never the source original", () => {
+    const source = "http://commons.wikimedia.org/wiki/Special:FilePath/Slayer.jpg";
+    renderGrid({ artists: [{ ...artist("Slayer"), wikidata_image_url: source }, artist("Slowdive")] });
+    const sources = [...document.querySelectorAll<HTMLImageElement>(".album-grid-scroller img")].map((img) =>
+      img.getAttribute("src"),
+    );
+    expect(sources).toEqual([`cover://localhost/artist-image/${encodeURIComponent(source)}?size=300`]);
+  });
+});

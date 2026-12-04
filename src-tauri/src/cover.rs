@@ -1,3 +1,4 @@
+use crate::artist_image::{artist_image_size, load_artist_image};
 use crate::cover_override::{read_override, CoverOverrides};
 use crate::stream_classify::is_image_response;
 use sha2::{Digest, Sha256};
@@ -107,10 +108,26 @@ pub(crate) const MAX_COVER_REQUESTS: usize = 16;
 // avoids LRU overhead). Disk cache (unbounded lookup, bounded by eviction
 // sweep in `evict_disk_cache_if_needed`) backs it for cross-restart persistence.
 pub(crate) const MAX_COVER_CACHE_ENTRIES: usize = 500;
+// An entry count is no memory bound when one image can be 1000x another.
+pub(crate) const MAX_COVER_CACHE_BYTES: usize = 64 * 1024 * 1024;
 pub(crate) const MAX_DISK_CACHE_ENTRIES: usize = 2000;
 
 /// Cache key -> (image bytes, content type), shared across the scheme handler threads.
 pub(crate) type ImageCache = Arc<Mutex<HashMap<String, (Vec<u8>, String)>>>;
+
+/// Stores `entry`, clearing the cache first if it would pass the entry or byte cap. An entry
+/// bigger than the whole byte budget is not kept.
+pub(crate) fn remember_in_cache(cache: &ImageCache, key: String, entry: (Vec<u8>, String)) {
+    if entry.0.len() > MAX_COVER_CACHE_BYTES {
+        return;
+    }
+    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+    let held: usize = cache.values().map(|(bytes, _)| bytes.len()).sum();
+    if cache.len() >= MAX_COVER_CACHE_ENTRIES || held + entry.0.len() > MAX_COVER_CACHE_BYTES {
+        cache.clear();
+    }
+    cache.insert(key, entry);
+}
 
 #[derive(Clone)]
 pub(crate) struct CoverState {
@@ -299,6 +316,32 @@ pub(crate) fn cover_image_response(
         .unwrap_or_else(|_| cover_error_response(500))
 }
 
+fn fetch_artist_original(
+    client: &reqwest::blocking::Client,
+    source_url: &str,
+) -> Result<(Vec<u8>, String), u16> {
+    let resp = client.get(source_url).send().map_err(|_| 502u16)?;
+    if !resp.status().is_success() {
+        return Err(resp.status().as_u16());
+    }
+    let declared_ct = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let bytes = resp.bytes().map_err(|_| 502u16)?.to_vec();
+    // Subsonic answers a rejected id with a 200 and a JSON envelope, and the caches are keyed
+    // by URL, so one bad answer would be served as the artist's portrait until cleared.
+    if !is_image_response(declared_ct.as_deref(), &bytes) {
+        return Err(502);
+    }
+    // The stand-in only names the cache entry; the guard above saw what was declared.
+    Ok((
+        bytes,
+        declared_ct.unwrap_or_else(|| "image/jpeg".to_string()),
+    ))
+}
+
 /// A cover missing from both caches whose server's config hasn't been handed over yet.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct NeedsProxyConfig {
@@ -320,70 +363,17 @@ pub(crate) fn handle_cover_request(
         if source_url.is_empty() {
             return Ok(cover_error_response(400));
         }
-        let cached = state
-            .artist_image_cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&source_url)
-            .cloned();
-        let (bytes, content_type) = if let Some(entry) = cached {
-            entry
-        } else if let Some(entry) = COVER_CACHE_DIR
-            .get()
-            .and_then(|dir| disk_cache_read(dir, "artist", &source_url))
-        {
-            let mut cache = state
-                .artist_image_cache
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if cache.len() >= MAX_COVER_CACHE_ENTRIES {
-                cache.clear();
-            }
-            cache.insert(source_url.clone(), entry.clone());
-            entry
-        } else {
-            match state.http_client.get(&source_url).send() {
-                Ok(resp) if resp.status().is_success() => {
-                    let declared_ct = resp
-                        .headers()
-                        .get(reqwest::header::CONTENT_TYPE)
-                        .and_then(|v| v.to_str().ok())
-                        .map(str::to_string);
-                    // The stand-in is only what gets stored beside the bytes; the guard below
-                    // is handed what the server actually declared, or nothing.
-                    let ct = declared_ct
-                        .clone()
-                        .unwrap_or_else(|| "image/jpeg".to_string());
-                    match resp.bytes() {
-                        Ok(b) => {
-                            let b = b.to_vec();
-                            // Subsonic answers a rejected id with a 200 and a JSON envelope, and
-                            // both caches below are keyed by URL, so one bad answer would be
-                            // served as the artist's portrait until the cache is cleared.
-                            if !is_image_response(declared_ct.as_deref(), &b) {
-                                return Ok(cover_error_response(502));
-                            }
-                            if let Some(dir) = COVER_CACHE_DIR.get() {
-                                disk_cache_write(dir, "artist", &source_url, &b, &ct);
-                            }
-                            let mut cache = state
-                                .artist_image_cache
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner());
-                            if cache.len() >= MAX_COVER_CACHE_ENTRIES {
-                                cache.clear();
-                            }
-                            cache.insert(source_url.clone(), (b.clone(), ct.clone()));
-                            (b, ct)
-                        }
-                        Err(_) => return Ok(cover_error_response(502)),
-                    }
-                }
-                Ok(resp) => return Ok(cover_error_response(resp.status().as_u16())),
-                Err(_) => return Ok(cover_error_response(502)),
-            }
-        };
-        return Ok(cover_image_response(bytes, &content_type));
+        let loaded = load_artist_image(
+            &state.artist_image_cache,
+            COVER_CACHE_DIR.get().map(std::path::PathBuf::as_path),
+            &source_url,
+            artist_image_size(query),
+            || fetch_artist_original(&state.http_client, &source_url),
+        );
+        return Ok(match loaded {
+            Ok((bytes, content_type)) => cover_image_response(bytes, &content_type),
+            Err(status) => cover_error_response(status),
+        });
     }
 
     let Some((server_id, id)) = parse_cover_path(path) else {
@@ -422,11 +412,7 @@ pub(crate) fn handle_cover_request(
         .filter(|_| is_cached)
         .and_then(|dir| disk_cache_read(dir, "cover", &cache_key))
     {
-        let mut cache = state.cache.lock().unwrap_or_else(|e| e.into_inner());
-        if cache.len() >= MAX_COVER_CACHE_ENTRIES {
-            cache.clear();
-        }
-        cache.insert(cache_key.clone(), entry.clone());
+        remember_in_cache(&state.cache, cache_key.clone(), entry.clone());
         entry
     } else {
         match state.proxy_configs.get(&server_id) {
@@ -462,7 +448,7 @@ pub(crate) fn handle_cover_request(
                         match resp.bytes() {
                             Ok(b) => {
                                 let b = b.to_vec();
-                                // Same guard as the artist branch above: the disk cache under
+                                // Same guard as `fetch_artist_original`: the disk cache under
                                 // `{id}:{size}` outlives the session, so an error envelope
                                 // written here is a permanently broken cover.
                                 if !is_image_response(declared_ct.as_deref(), &b) {
@@ -472,12 +458,11 @@ pub(crate) fn handle_cover_request(
                                     if let Some(dir) = COVER_CACHE_DIR.get() {
                                         disk_cache_write(dir, "cover", &cache_key, &b, &ct);
                                     }
-                                    let mut cache =
-                                        state.cache.lock().unwrap_or_else(|e| e.into_inner());
-                                    if cache.len() >= MAX_COVER_CACHE_ENTRIES {
-                                        cache.clear();
-                                    }
-                                    cache.insert(cache_key.clone(), (b.clone(), ct.clone()));
+                                    remember_in_cache(
+                                        &state.cache,
+                                        cache_key.clone(),
+                                        (b.clone(), ct.clone()),
+                                    );
                                 }
                                 (b, ct)
                             }
@@ -535,8 +520,10 @@ mod tests {
     use super::{
         cover_routes, disk_cache_read, disk_cache_write, evict_disk_cache_if_needed,
         handle_cover_request, is_cached_cover_size, parse_cover_path, percent_decode,
-        promote_route, sanitize_cache_key, serve_cover_request, CoverProxyConfig, CoverState,
-        NeedsProxyConfig, ProxyConfigs, MAX_CACHE_FILE_NAME_BYTES, MAX_DISK_CACHE_ENTRIES,
+        promote_route, remember_in_cache, sanitize_cache_key, serve_cover_request,
+        CoverProxyConfig, CoverState, ImageCache, NeedsProxyConfig, ProxyConfigs,
+        MAX_CACHE_FILE_NAME_BYTES, MAX_COVER_CACHE_BYTES, MAX_COVER_CACHE_ENTRIES,
+        MAX_DISK_CACHE_ENTRIES,
     };
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -569,6 +556,41 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    fn entry_of(len: usize) -> (Vec<u8>, String) {
+        (vec![0u8; len], "image/jpeg".to_string())
+    }
+
+    #[test]
+    fn the_memory_cache_stays_within_its_byte_budget() {
+        let cache: ImageCache = Arc::default();
+        let quarter = MAX_COVER_CACHE_BYTES / 4;
+        for n in 0..6 {
+            remember_in_cache(&cache, format!("k{n}"), entry_of(quarter));
+            let held: usize = cache.lock().unwrap().values().map(|(b, _)| b.len()).sum();
+            assert!(held <= MAX_COVER_CACHE_BYTES);
+            assert!(cache.lock().unwrap().contains_key(&format!("k{n}")));
+        }
+    }
+
+    #[test]
+    fn an_image_bigger_than_the_whole_budget_is_not_kept() {
+        let cache: ImageCache = Arc::default();
+        remember_in_cache(&cache, "small".into(), entry_of(10));
+        remember_in_cache(&cache, "huge".into(), entry_of(MAX_COVER_CACHE_BYTES + 1));
+        let cache = cache.lock().unwrap();
+        assert!(!cache.contains_key("huge"));
+        assert!(cache.contains_key("small"));
+    }
+
+    #[test]
+    fn the_memory_cache_still_caps_its_entry_count() {
+        let cache: ImageCache = Arc::default();
+        for n in 0..=MAX_COVER_CACHE_ENTRIES {
+            remember_in_cache(&cache, format!("k{n}"), entry_of(1));
+        }
+        assert!(cache.lock().unwrap().len() <= MAX_COVER_CACHE_ENTRIES);
     }
 
     // ── sanitize_cache_key ────────────────────────────────────────────────────

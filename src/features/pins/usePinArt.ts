@@ -15,7 +15,7 @@ export function usePinArt({ server }: ServerWithCredential, thumbSize: number) {
     item.kind === "artist" ? item.artist.name : albumDisplayName(item.album.name, item.album.id);
   const thumbOf = (item: PinnedItem) => {
     if (item.kind === "artist") {
-      return resolveArtistImageUrl(artistImageMap, item.artist.name, resolvePortraitUrl(item.artist));
+      return resolveArtistImageUrl(artistImageMap, item.artist.name, resolvePortraitUrl(item.artist), thumbSize);
     }
     const { id, artwork_url } = item.album;
     return coverMap.get(id) ?? (artwork_url ? getCoverArtUrl(server.id, artwork_url, thumbSize) : null);

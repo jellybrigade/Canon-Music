@@ -63,6 +63,7 @@ const PADDING = 20;
 const COL_GAP = 16;
 const ROW_GAP = 24;
 const CARD_MIN = 190;
+const CARD_IMAGE_SIZE = 300;
 
 interface Props {
   artists: ArtistRow[];
@@ -279,11 +280,14 @@ const ArtistGridCard = memo(function ArtistGridCard({
   // fresh strings per call, which would otherwise defeat this component's React.memo.
   const portraitUrl = useMemo(() => resolvePortraitUrl(artist), [artist]);
   const fallbackUrl = useMemo(
-    () => (artist.artwork_url ? getCoverArtUrl(server.id, artist.artwork_url, 300) : null),
+    () => (artist.artwork_url ? getCoverArtUrl(server.id, artist.artwork_url, CARD_IMAGE_SIZE) : null),
     [artist.artwork_url, server.url, server.username, credential],
   );
   const imgUrl = useMemo(
-    () => (portraitUrl && !portraitFailed ? (cachedImageUrl ?? getArtistImageUrl(portraitUrl)) : fallbackUrl),
+    () =>
+      portraitUrl && !portraitFailed
+        ? (cachedImageUrl ?? getArtistImageUrl(portraitUrl, CARD_IMAGE_SIZE))
+        : fallbackUrl,
     [portraitUrl, portraitFailed, cachedImageUrl, fallbackUrl],
   );
   const hasPortrait = !!portraitUrl;

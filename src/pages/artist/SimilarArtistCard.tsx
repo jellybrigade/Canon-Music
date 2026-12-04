@@ -11,6 +11,8 @@ import type { Server } from "../../types/server";
 import { ContextMenu } from "../../ui/ContextMenu";
 import { buildTrackObj, useArtistSeedTrack } from "./artistQueries";
 
+const AVATAR_IMAGE_SIZE = 192;
+
 interface SimilarArtistCardProps {
   name: string;
   owned: boolean;
@@ -50,7 +52,7 @@ export const SimilarArtistCard = memo(function SimilarArtistCard({
   });
   const artistImageMap = useArtistImageMap();
   const rawPortraitUrl = resolvePortraitUrl(enrichment);
-  const portraitUrl = resolveArtistImageUrl(artistImageMap, name, rawPortraitUrl);
+  const portraitUrl = resolveArtistImageUrl(artistImageMap, name, rawPortraitUrl, AVATAR_IMAGE_SIZE);
 
   const { data: seedTrack } = useArtistSeedTrack(name, server.id, { enabled: inView });
   const startRadio = useStartRadio();

@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { boundedFetch } from "../clients/boundedFetch";
 import { resolvePortraitUrl } from "../clients/lastfm";
-import { getArtistImageUrl, isCoverServerReady } from "../clients/navidromeUrls";
+import { getArtistImageUrl } from "../clients/navidromeUrls";
 import { getDb } from "../db";
 import { runPool } from "../lib/asyncPool";
 import { awaitHostBudget, type HostBudget, makeHostBudget } from "../lib/hostBudget";
@@ -43,24 +43,16 @@ async function blobToDataUrl(blob: Blob): Promise<string> {
   });
 }
 
-const PROXY_WAIT_TIMEOUT_MS = 5000;
-const PROXY_WAIT_POLL_MS = 200;
-
-// Portraits (Wikidata/Last.fm) lack CORS headers so must go through the Rust loopback proxy, whose
-// port is assigned asynchronously on app start; a cache-all run kicked off too early would fail every image.
-async function waitForCoverServer(signal: AbortSignal): Promise<boolean> {
-  const deadline = Date.now() + PROXY_WAIT_TIMEOUT_MS;
-  while (!isCoverServerReady()) {
-    if (signal.aborted || Date.now() >= deadline) return isCoverServerReady();
-    await new Promise((r) => setTimeout(r, PROXY_WAIT_POLL_MS));
-  }
-  return true;
-}
+// One stored size serves every surface; the largest portrait shown is the artist page's.
+export const CACHED_PORTRAIT_SIZE = 500;
+// Rust scales every decodable portrait, so only an image it can't decode arrives this big; a
+// data URL that size would be read into JS whole on every load.
+export const MAX_PORTRAIT_DATA_URL_CHARS = 1_000_000;
 
 async function fetchAndStoreArtistImage(artistName: string, portraitUrl: string): Promise<boolean> {
   let url = "";
   try {
-    url = getArtistImageUrl(portraitUrl);
+    url = getArtistImageUrl(portraitUrl, CACHED_PORTRAIT_SIZE);
     const budget = hostBudgetFor(portraitUrl);
     let res: Response | null = null;
     for (let attempt = 0; attempt <= MAX_RETRIES_429; attempt++) {
@@ -78,6 +70,10 @@ async function fetchAndStoreArtistImage(artistName: string, portraitUrl: string)
     }
     const blob = await res!.blob();
     const dataUrl = await blobToDataUrl(blob);
+    if (dataUrl.length > MAX_PORTRAIT_DATA_URL_CHARS) {
+      console.error(`Artist image cache: ${artistName} portrait is too large to store (${dataUrl.length} chars)`);
+      return false;
+    }
     const db = await getDb();
     await db.execute(`INSERT OR REPLACE INTO artist_covers (artist_name, data_url, cached_at) VALUES (?, ?, ?)`, [
       artistName,
@@ -124,14 +120,6 @@ async function populateMissingArtistImages(
 ): Promise<void> {
   const rows = await getMissingArtistImageRows();
   onProgress?.(0, rows.length);
-
-  const ready = await waitForCoverServer(signal);
-  if (signal.aborted) return;
-  if (!ready) {
-    console.error("Artist image cache: cover proxy never became ready; aborting run");
-    onDone(rows.length);
-    return;
-  }
 
   let failed = 0;
 
@@ -281,13 +269,14 @@ export function useArtistImageMap(): Pick<Map<string, string>, "get"> {
 }
 
 /** Resolves the URL to render for an artist portrait: prefer the locally
- * cached data URL, falling back to the loopback-routed source URL. Returns
+ * cached data URL, falling back to the source scaled to `size` by Rust. Returns
  * null when there's no source portrait URL at all. */
 export function resolveArtistImageUrl(
   imageMap: Pick<Map<string, string>, "get">,
   artistName: string,
   rawPortraitUrl: string | null,
+  size: number,
 ): string | null {
   if (!rawPortraitUrl) return null;
-  return imageMap.get(artistName) ?? getArtistImageUrl(rawPortraitUrl);
+  return imageMap.get(artistName) ?? getArtistImageUrl(rawPortraitUrl, size);
 }
