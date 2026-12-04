@@ -17,6 +17,7 @@ import type { AlbumTrackTarget } from "../lib/routes";
 import { LibraryView } from "../pages/LibraryView";
 import { useAllTracksSessionStore } from "../store/allTracksSessionStore";
 import { useArtistBrowseSessionStore } from "../store/artistBrowseSessionStore";
+import { useLibraryFiltersStore } from "../store/libraryFilters";
 import type { AlbumRow, AlbumSort, ArtistRow } from "../types/library";
 import type { Server } from "../types/server";
 import { AlbumDetailRoute, ArtistDetailRoute, PlaylistDetailRoute } from "./DetailRoutes";
@@ -392,7 +393,7 @@ export function AppRoutes(props: AppViewProps) {
               <GenreView
                 serverId={server?.id}
                 onSelectGenre={(canonicalId) => {
-                  setCanonicalIdFilters([canonicalId]);
+                  useLibraryFiltersStore.getState().filterFromGenres(canonicalId);
                   navigateTo("library");
                 }}
                 onPlayGenre={(canonicalId, label) => {

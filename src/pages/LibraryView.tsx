@@ -8,6 +8,7 @@ import { plural } from "../lib/plural";
 import { useAlbumBrowseSessionStore } from "../store/albumBrowseSessionStore";
 import type { AlbumSort } from "../types/library";
 import { CanonLockup } from "../ui/CanonIcon";
+import { BackToGenresButton } from "./library/BackToGenresButton";
 
 const SORT_OPTIONS: { value: AlbumSort; label: string }[] = [
   { value: "recently_added", label: "Recent" },
@@ -150,6 +151,7 @@ export function LibraryView({
     <main className={`library${queueClass}`}>
       <header className="library-header library-header--browse">
         <div className="library-header-zone library-header-zone--start">
+          <BackToGenresButton onBack={() => navigateTo("genres")} />
           <CanonLockup height={22} className="library-header-logo" />
           <span className="server-name">{server?.display_name}</span>
           {syncStatus === "syncing" && (
