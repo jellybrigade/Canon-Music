@@ -35,11 +35,8 @@ pub(crate) fn http_client_long() -> reqwest::blocking::Client {
         .expect("failed to build HTTP client")
 }
 
-/// rodio's plain `Decoder::new` marks the reader unseekable, so every backward seek fails.
-/// Seeks are exact, never coarse: coarse MP3 seek estimates the offset from the byte length, so
-/// a variable-bitrate file landed up to ~17 s from the request while the clock showed the
-/// request, and the audio ran ahead of the clock and the waveform. FLAC refuses every seek
-/// without a byte length.
+/// rodio's plain `Decoder::new` marks the reader unseekable, so backward seeks fail. Seeks are
+/// exact, never coarse: coarse MP3 seek lands seconds off on VBR, and FLAC needs the byte length.
 pub(crate) fn open_decoder<R>(reader: R, byte_len: Option<u64>) -> Result<Decoder<R>, DecoderError>
 where
     R: Read + Seek + Send + Sync + 'static,
