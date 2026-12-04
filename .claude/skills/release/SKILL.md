@@ -64,17 +64,11 @@ Release Canon to main. Run these steps in order — do not skip any.
 
 6. **Merge to main**:
 
-   These branches have unrelated histories, so `--allow-unrelated-histories` is required. It usually produces add/add conflicts on every file; resolve them by taking development's version, then write the commit message explicitly with `-m`. **Never use `git commit --no-edit` after resolving conflicts**: git appends a `# Conflicts:` block to `MERGE_MSG` that ends up in the stored commit message.
-
-   **The merge can also land clean** (once main already carries a previous merge of the same history). Then git has already committed it with the default `Merge branch 'development'` subject and there is nothing to resolve - do **not** run `git checkout --theirs`, just amend the message using the same heredoc shown below. Either way, confirm the trees match before writing the message: `git diff development main --stat` must print nothing.
+   main already carries development's history (each release merge has development as a parent), so this is a plain merge that lands clean. Write the message explicitly with `-m`; never `--no-edit`. Confirm the trees match before pushing: `git diff development main --stat` must print nothing. Never use `--allow-unrelated-histories` or `git checkout --theirs` here: a conflict means main has a commit development lacks, so stop and ask.
 
    ```bash
    git checkout main
-   git merge --no-ff --allow-unrelated-histories development
-   # If it reports add/add conflicts on every file, that's expected - take development's side:
-   git checkout --theirs -- .
-   git add -A
-   # If it merged clean, skip the two lines above and use --amend on the commit git just made.
+   git merge --no-ff --no-commit development
    git commit -m "$(cat <<'EOF'
    Canon vX.Y.Z
 
