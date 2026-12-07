@@ -36,7 +36,7 @@ function sameFields(a: ConnectionFields, b: ConnectionFields): boolean {
 }
 
 // Only the primary gates saving: the alternate is often a LAN address that can't
-// answer from where the test runs, so its result is reported beside it (D-1).
+// answer from where the test runs, so its result is reported beside it.
 export function useConnectionTest() {
   const [state, setState] = useState<TestState>("idle");
   const [error, setError] = useState("");

@@ -1,4 +1,4 @@
-/** Each genre in a file's list counts this share of the one before it (D-18). */
+/** Each genre in a file's list counts this share of the one before it. */
 const FILE_GENRE_FALLOFF = 0.75;
 // Past this position every genre weighs the same; SQLite here has no POWER(), so the SQL lists each step.
 const LAST_DISTINCT_POSITION = 12;

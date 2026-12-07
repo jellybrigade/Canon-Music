@@ -225,6 +225,10 @@ pub async fn audio_play(
         let current_speed = *speed_arc.lock().unwrap_or_else(|e| e.into_inner());
         sink.set_volume(current_volume);
         sink.set_speed(current_speed);
+        // Paused before the first sample is queued, so a pause asked during decode has no blip.
+        if pause_pending_arc.load(Ordering::Relaxed) {
+            sink.pause();
+        }
 
         sink.append(Tapped::new(
             with_replay_gain(source, replay_gain, replay_gain_arc),
@@ -261,6 +265,7 @@ pub async fn audio_play(
         let gapless_queued_watcher = Arc::clone(&gapless_queued_arc);
         let gapless_started_watcher = Arc::clone(&gapless_started_arc);
         let pos_watcher = Arc::clone(&pos_arc);
+        let pause_pending_watcher = Arc::clone(&pause_pending_arc);
         let app_watcher = app.clone();
         std::thread::spawn(move || {
             let mut reported_rebuffering = false;
@@ -292,7 +297,7 @@ pub async fn audio_play(
                 let rebuffering = rebuffering_arc.load(Ordering::Acquire);
                 {
                     let may_run =
-                        !sink_watcher.is_paused() && !pause_pending_arc.load(Ordering::Relaxed);
+                        !sink_watcher.is_paused() && !pause_pending_watcher.load(Ordering::Relaxed);
                     let mut pos = pos_watcher.lock().unwrap_or_else(|e| e.into_inner());
                     hold_position_while_rebuffering(
                         &mut pos,
@@ -320,10 +325,50 @@ pub async fn audio_play(
             }
         });
 
-        *sink_arc.lock().unwrap_or_else(|e| e.into_inner()) = Some(sink);
+        reconcile_pause(&sink, &pause_pending_arc, &pos_arc);
+        // A skip or Stop since the output check already took the slot; publishing now would
+        // leave this sink playing under the newer state.
+        if !publish_if_current(&sink_arc, Arc::clone(&sink), is_current.as_ref()) {
+            sink.stop();
+            return;
+        }
+        // A pause or resume between the check above and the publish saw no sink.
+        reconcile_pause(&sink, &pause_pending_arc, &pos_arc);
     });
 
     Ok(())
+}
+
+/// Stores `value` in `slot` only while its play is still current, checked under the slot's lock
+/// so a newer play or a stop, which take the slot after bumping the play id, can't be overwritten.
+fn publish_if_current<T>(
+    slot: &Mutex<Option<Arc<T>>>,
+    value: Arc<T>,
+    is_current: &(dyn Fn() -> bool + Send + Sync),
+) -> bool {
+    let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if !is_current() {
+        return false;
+    }
+    *slot = Some(value);
+    true
+}
+
+/// Makes a freshly built sink agree with the user's latest pause or resume. `audio_pause` and
+/// `audio_resume` that landed while the track was still decoding found no sink to act on.
+fn reconcile_pause(sink: &Player, pause_pending: &AtomicBool, pos: &Mutex<PosTracker>) {
+    let mut pos = pos.lock().unwrap_or_else(|e| e.into_inner());
+    if pause_pending.load(Ordering::Relaxed) {
+        sink.pause();
+        if let Some(started) = pos.play_start.take() {
+            pos.offset += started.elapsed().as_secs_f64() * f64::from(pos.speed);
+        }
+    } else if sink.is_paused() {
+        sink.play();
+        if pos.play_start.is_none() {
+            pos.play_start = Some(Instant::now());
+        }
+    }
 }
 
 /// Stops the reported position while the output plays rebuffering silence, and restarts it
@@ -1017,6 +1062,15 @@ mod tests {
         SamplesBuffer::new(nz!(1), nz!(44_100), vec![0.5; samples])
     }
 
+    #[test]
+    fn a_sink_built_for_a_play_that_was_replaced_is_not_published() {
+        let slot = Mutex::new(None);
+        assert!(!publish_if_current(&slot, Arc::new(1), &|| false));
+        assert!(slot.lock().unwrap().is_none());
+        assert!(publish_if_current(&slot, Arc::new(2), &|| true));
+        assert_eq!(slot.lock().unwrap().as_deref(), Some(&2));
+    }
+
     fn pending() -> Arc<AtomicU8> {
         Arc::new(AtomicU8::new(HANDOFF_PENDING))
     }
@@ -1350,6 +1404,55 @@ mod tests {
             trusted_byte_len("https://music.example/rest/stream?id=1", Some(1_000)),
             None
         );
+    }
+
+    fn started_clock() -> Mutex<PosTracker> {
+        Mutex::new(PosTracker {
+            play_start: Some(Instant::now()),
+            offset: 0.0,
+            speed: 1.0,
+        })
+    }
+
+    #[test]
+    fn a_pause_asked_while_the_track_decoded_pauses_the_new_sink() {
+        let (sink, _output) = Player::new();
+        let pending = AtomicBool::new(true);
+        let pos = started_clock();
+
+        reconcile_pause(&sink, &pending, &pos);
+
+        assert!(sink.is_paused());
+        assert!(pos.lock().unwrap().play_start.is_none());
+    }
+
+    #[test]
+    fn a_resume_asked_after_the_early_pause_plays_the_new_sink() {
+        let (sink, _output) = Player::new();
+        sink.pause();
+        let pending = AtomicBool::new(false);
+        let pos = Mutex::new(PosTracker {
+            play_start: None,
+            offset: 3.0,
+            speed: 1.0,
+        });
+
+        reconcile_pause(&sink, &pending, &pos);
+
+        assert!(!sink.is_paused());
+        assert!(pos.lock().unwrap().play_start.is_some());
+    }
+
+    #[test]
+    fn no_pause_asked_leaves_the_new_sink_playing() {
+        let (sink, _output) = Player::new();
+        let pending = AtomicBool::new(false);
+        let pos = started_clock();
+
+        reconcile_pause(&sink, &pending, &pos);
+
+        assert!(!sink.is_paused());
+        assert!(pos.lock().unwrap().play_start.is_some());
     }
 
     #[test]

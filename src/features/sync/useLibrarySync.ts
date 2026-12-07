@@ -119,9 +119,15 @@ export function useLibrarySync(target: ServerWithCredential | undefined) {
   function queueSync(s: ServerWithCredential, { onSettled, queueIfBusy: _, ...syncOptions }: RunSyncOptions) {
     const queued = queuedRef.current?.target.server.id === s.server.id ? queuedRef.current : null;
     const isForced = queued?.syncOptions.forceTrackPass === true || syncOptions.forceTrackPass === true;
+    // A quick request is a subset of a full one, so one full request in the batch makes the run full.
+    const isNewAlbumsOnly =
+      !isForced && (queued ? queued.syncOptions.newAlbumsOnly === true : true) && syncOptions.newAlbumsOnly === true;
+    let mergedOptions: SyncOptions = {};
+    if (isForced) mergedOptions = { forceTrackPass: true };
+    else if (isNewAlbumsOnly) mergedOptions = { newAlbumsOnly: true };
     queuedRef.current = {
       target: s,
-      syncOptions: isForced ? { ...syncOptions, forceTrackPass: true } : syncOptions,
+      syncOptions: mergedOptions,
       settleCallbacks: [...(queued?.settleCallbacks ?? []), ...(onSettled ? [onSettled] : [])],
     };
   }
@@ -133,7 +139,11 @@ export function useLibrarySync(target: ServerWithCredential | undefined) {
       queueSync(s, options);
       return true;
     }
-    const { onSettled, queueIfBusy: _, ...syncOptions } = options ?? {};
+    const { onSettled, queueIfBusy: _, ...requested } = options ?? {};
+    // A quick run leaves prune, loved and playlists to a full one, so it can't stand in for
+    // a full run that failed: its success would end the retries.
+    const isAfterFailure = retryRef.current?.id === s.server.id;
+    const syncOptions = isAfterFailure ? { ...requested, newAlbumsOnly: false } : requested;
     syncingRef.current = true;
     const controller = new AbortController();
     runRef.current = { serverId: s.server.id, controller };

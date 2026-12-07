@@ -33,6 +33,45 @@ function generateSalt(): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+const ALBUM_PAGE_SIZE = 500;
+// A server that ignores `offset` answers every request with the same full page, so the
+// short-page exit never fires. The ceiling and the repeated-first-id check turn that hang into a failed sync.
+const MAX_ALBUMS = 500_000;
+
+interface AlbumListRequest {
+  baseUrl: string;
+  username: string;
+  credential: NavidromeCredential;
+  altUrl?: string;
+  signal?: AbortSignal;
+}
+
+async function fetchAlbumListPage(
+  request: AlbumListRequest,
+  page: { type: "alphabeticalByName" | "newest"; size: number; offset: number },
+): Promise<NavidromeAlbum[]> {
+  const { baseUrl, username, credential, altUrl, signal } = request;
+  const params = buildAuthParams(username, credential);
+  params.set("type", page.type);
+  params.set("size", String(page.size));
+  params.set("offset", String(page.offset));
+
+  const res = await apiPost(baseUrl, "getAlbumList2", params, altUrl, signal);
+  if (!res.ok) throw new Error(`getAlbumList2 returned ${res.status}`);
+
+  const data = (await res.json()) as {
+    "subsonic-response": {
+      status: string;
+      error?: { code: number; message: string };
+      albumList2?: { album?: NavidromeAlbum[] };
+    };
+  };
+
+  const response = data["subsonic-response"];
+  checkEnvelope(baseUrl, "getAlbumList2", response, "Failed to fetch albums");
+  return response.albumList2?.album ?? [];
+}
+
 export async function fetchAllAlbums(
   baseUrl: string,
   username: string,
@@ -40,35 +79,13 @@ export async function fetchAllAlbums(
   altUrl?: string,
   signal?: AbortSignal,
 ): Promise<NavidromeAlbum[]> {
-  const PAGE_SIZE = 500;
-  // A server that ignores `offset` answers every request with the same full page, so the
-  // short-page exit never fires. Both guards below turn that hang into a failed sync.
-  const MAX_ALBUMS = 500_000;
+  const request = { baseUrl, username, credential, altUrl, signal };
   const albums: NavidromeAlbum[] = [];
   let offset = 0;
   let previousFirstId: string | undefined;
 
   while (true) {
-    const params = buildAuthParams(username, credential);
-    params.set("type", "alphabeticalByName");
-    params.set("size", String(PAGE_SIZE));
-    params.set("offset", String(offset));
-
-    const res = await apiPost(baseUrl, "getAlbumList2", params, altUrl, signal);
-    if (!res.ok) throw new Error(`getAlbumList2 returned ${res.status}`);
-
-    const data = (await res.json()) as {
-      "subsonic-response": {
-        status: string;
-        error?: { code: number; message: string };
-        albumList2?: { album?: NavidromeAlbum[] };
-      };
-    };
-
-    const response = data["subsonic-response"];
-    checkEnvelope(baseUrl, "getAlbumList2", response, "Failed to fetch albums");
-
-    const page = response.albumList2?.album ?? [];
+    const page = await fetchAlbumListPage(request, { type: "alphabeticalByName", size: ALBUM_PAGE_SIZE, offset });
     const firstId = page[0]?.id;
     if (firstId !== undefined && firstId === previousFirstId) {
       throw new Error(`getAlbumList2 ignored the offset: the page at ${offset} repeated the last`);
@@ -76,14 +93,67 @@ export async function fetchAllAlbums(
     previousFirstId = firstId;
     albums.push(...page);
 
-    if (page.length < PAGE_SIZE) break;
-    offset += PAGE_SIZE;
+    if (page.length < ALBUM_PAGE_SIZE) break;
+    offset += ALBUM_PAGE_SIZE;
     if (offset >= MAX_ALBUMS) {
       throw new Error(`getAlbumList2 exceeded the ${MAX_ALBUMS} album ceiling`);
     }
   }
 
   return albums;
+}
+
+// Small pages: the first one nearly always holds the whole answer, and a refresh with nothing new should stay cheap.
+const NEWEST_PAGE_SIZE = 50;
+// `newest` is not strict add order: a retagged stored album can rise above a new one, and files
+// copied with old timestamps sort a new album behind stored ones. Only a page's worth of stored
+// albums in a row is taken as "everything after this is stored".
+const KNOWN_RUN_TO_STOP = NEWEST_PAGE_SIZE;
+
+export interface NewestAlbumsWalk {
+  /** Albums `isKnown` refused, newest first. */
+  albums: NavidromeAlbum[];
+  /** False when no listed album was known: the stored library and the server share no id. */
+  sawKnown: boolean;
+}
+
+/**
+ * Albums the server lists newest first that `isKnown` doesn't recognise, until a run of
+ * known ones, so a refresh with nothing new costs one small request instead of the whole list.
+ */
+export async function fetchNewAlbumsUntilKnown(
+  request: AlbumListRequest & { isKnown: (album: NavidromeAlbum) => boolean },
+): Promise<NewestAlbumsWalk> {
+  const fresh: NavidromeAlbum[] = [];
+  let sawKnown = false;
+  let knownRun = 0;
+  let offset = 0;
+  let previousFirstId: string | undefined;
+
+  while (true) {
+    const page = await fetchAlbumListPage(request, { type: "newest", size: NEWEST_PAGE_SIZE, offset });
+    const firstId = page[0]?.id;
+    if (firstId !== undefined && firstId === previousFirstId) {
+      throw new Error(`getAlbumList2 ignored the offset: the page at ${offset} repeated the last`);
+    }
+    previousFirstId = firstId;
+    for (const album of page) {
+      if (request.isKnown(album)) {
+        sawKnown = true;
+        knownRun++;
+        if (knownRun >= KNOWN_RUN_TO_STOP) return { albums: fresh, sawKnown };
+      } else {
+        knownRun = 0;
+        fresh.push(album);
+      }
+    }
+
+    if (page.length < NEWEST_PAGE_SIZE) return { albums: fresh, sawKnown };
+    offset += NEWEST_PAGE_SIZE;
+    if (offset >= MAX_ALBUMS) {
+      throw new Error(`getAlbumList2 exceeded the ${MAX_ALBUMS} album ceiling`);
+    }
+  }
 }
 
 export async function fetchAlbumListByType(

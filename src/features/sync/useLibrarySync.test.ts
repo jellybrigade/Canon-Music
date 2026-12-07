@@ -251,6 +251,53 @@ describe("useLibrarySync queued request", () => {
     expect(second).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps a queued quick refresh quick only while every request in the batch is quick", async () => {
+    const { result } = renderSync(SRV_A);
+    await tick();
+
+    act(() => {
+      result.current.runSync(SRV_A, { queueIfBusy: true, newAlbumsOnly: true });
+      result.current.runSync(SRV_A, { queueIfBusy: true, newAlbumsOnly: true });
+    });
+    await settle(0);
+    expect(syncOptionsOf(1)).toEqual({ newAlbumsOnly: true });
+    await settle(1);
+
+    act(() => {
+      result.current.runSync(SRV_A, { queueIfBusy: true, newAlbumsOnly: true });
+      result.current.runSync(SRV_A, { queueIfBusy: true });
+    });
+    await settle(2);
+    expect(syncOptionsOf(3)).toEqual({});
+  });
+
+  it("makes a queued run full when a full request came before a quick one", async () => {
+    const { result } = renderSync(SRV_A);
+    await tick();
+
+    act(() => {
+      result.current.runSync(SRV_A, { queueIfBusy: true });
+      result.current.runSync(SRV_A, { queueIfBusy: true, newAlbumsOnly: true });
+    });
+    await settle(0);
+
+    expect(syncOptionsOf(1)).toEqual({});
+  });
+
+  it("runs a quick request made after a failed run as a full one", async () => {
+    intervalSetting = "0";
+    const { result } = renderSync(SRV_A);
+    await tick();
+    await failRun(0, new Error("down"));
+
+    act(() => {
+      result.current.runSync(SRV_A, { newAlbumsOnly: true });
+    });
+
+    expect(syncLibrary).toHaveBeenCalledTimes(2);
+    expect(syncOptionsOf(1).newAlbumsOnly).not.toBe(true);
+  });
+
   it("runs the request after a failed run instead of waiting out the backoff", async () => {
     const { result } = renderSync(SRV_A);
     await tick();

@@ -58,6 +58,14 @@ describe("useNewAlbumsCheck sync", () => {
     expect(runSync.mock.calls[0]?.[0]).toBe(SERVER);
   });
 
+  it("asks for a quick refresh, not a whole-library sync", () => {
+    const { hook, runSync } = setup();
+
+    act(() => hook.result.current.checkForNewAlbums());
+
+    expect(runSync.mock.calls[0]?.[1]?.newAlbumsOnly).toBe(true);
+  });
+
   it("asks a sync already running to check again after it, since it read the server before the click", () => {
     const { hook, runSync } = setup();
     hook.rerender({ items: albums("old-1"), syncStatus: "syncing" });

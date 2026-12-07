@@ -20,6 +20,7 @@ import {
   authenticateWithApiKey,
   fetchAlbumListByType,
   fetchAllAlbums,
+  fetchNewAlbumsUntilKnown,
   fetchScanStatus,
   fetchStarred2,
   getPlayQueue,
@@ -788,6 +789,67 @@ describe("a refused saved credential", () => {
     await settle(authenticate(BASE, "alice", "typo").catch(() => undefined));
 
     expect(isCredentialRejected(BASE)).toBe(false);
+  });
+});
+
+describe("fetchNewAlbumsUntilKnown", () => {
+  // Mirrors NEWEST_PAGE_SIZE (and the known run that ends the walk) inside fetchNewAlbumsUntilKnown.
+  const PAGE_SIZE = 50;
+
+  function walk(isKnown: (id: string) => boolean) {
+    return settle(
+      fetchNewAlbumsUntilKnown({ baseUrl: BASE, username: "alice", credential: cred, isKnown: (a) => isKnown(a.id) }),
+    );
+  }
+
+  it("asks for the newest albums and stops after a page of known ones, in one request", async () => {
+    fetchMock.mockResolvedValue(albumPage(PAGE_SIZE));
+
+    await expect(walk(() => true)).resolves.toEqual({ albums: [], sawKnown: true });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(body().get("type")).toBe("newest");
+    expect(body().get("size")).toBe(String(PAGE_SIZE));
+  });
+
+  it("keeps the new albums listed behind a known one", async () => {
+    fetchMock.mockResolvedValue(albumPage(10));
+
+    const result = await walk((id) => id === "al-0" || id === "al-5");
+
+    expect(result.albums.map((a) => a.id)).toEqual(["al-1", "al-2", "al-3", "al-4", "al-6", "al-7", "al-8", "al-9"]);
+    expect(result.sawKnown).toBe(true);
+  });
+
+  it("reads the next page when a whole page is new, and stops at a page of known albums", async () => {
+    fetchMock.mockResolvedValueOnce(albumPage(PAGE_SIZE, 0)).mockResolvedValueOnce(albumPage(PAGE_SIZE, PAGE_SIZE));
+
+    const result = await walk((id) => Number(id.slice(3)) >= PAGE_SIZE);
+
+    expect(result.albums).toHaveLength(PAGE_SIZE);
+    expect(bodies().map((b) => b.get("offset"))).toEqual(["0", String(PAGE_SIZE)]);
+  });
+
+  it("says no album was known when the list ends without one", async () => {
+    fetchMock.mockResolvedValue(albumPage(4));
+
+    const result = await walk(() => false);
+
+    expect(result).toMatchObject({ sawKnown: false });
+    expect(result.albums).toHaveLength(4);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("throws rather than looping when the server ignores the offset", async () => {
+    fetchMock.mockImplementation(async () => albumPage(PAGE_SIZE));
+
+    await expect(walk(() => false)).rejects.toThrow("ignored the offset");
+  });
+
+  it("throws when a page fails instead of returning the albums found so far", async () => {
+    fetchMock.mockResolvedValueOnce(albumPage(PAGE_SIZE)).mockResolvedValue(httpStatus(500));
+
+    await expect(walk(() => false)).rejects.toThrow("getAlbumList2 returned 500");
   });
 });
 

@@ -13,10 +13,10 @@ Desktop music player + tag manager for self-hosted Navidrome. Tauri (Rust: audio
 
 ## Docs
 
-`docs/ARCHITECTURE.md` file/data map, invariants, migrations · `docs/known-issues.md` shipped bug classes + greps, read the matching section before touching that area · `docs/decisions.md` settled behavior choices, read before changing behavior · `instructions/donow.md` work queue (untracked) · `instructions/what-to-do.md` backlog (untracked) · `README.md`.
+`docs/ARCHITECTURE.md` file/data map, invariants, migrations · `docs/known-issues.md` shipped bug classes + greps, read the matching section before touching that area · `instructions/donow.md` work queue (untracked) · `instructions/what-to-do.md` backlog (untracked) · `README.md`.
 
 - "donow" = work the top task of `instructions/donow.md`.
-- Behavior choice no doc settles (what the user sees, ordering, defaults, edge cases) → ask, never invent; the answer becomes a `docs/decisions.md` entry in the same commit as the code.
+- Behavior choice no test or doc settles (what the user sees, ordering, defaults, edge cases) → ask, never invent; the answer is pinned by a test named for the behavior, same commit.
 - Every work item has 1-3 checkable `Done when` points; it is done only when each is proven.
 
 ## Commands
@@ -50,7 +50,7 @@ cd src-tauri && cargo deny check      # advisories, licenses, sources (deny.toml
 - Test first; a bugfix test must fail on unfixed code. Unreproducible (needs WebKit/audio) → say so, no fake test.
 - Always test: pure fns, store actions, DB/sync against in-memory SQLite (incl. prune), Rust pure fns. Components: behavior only. No snapshots. Mock boundaries only (`invoke`/`fetch`/DB).
 - Waste assertions, exact counts only: re-renders per store slice, `invoke`/query call counts, timers/listeners armed once and torn down, debounce on input fetches, second sync over unchanged data writes nothing. Harness: `src/test/perf.ts`, `src/test/sqlite.ts`. Prove the probe can fail.
-- New bug → `docs/known-issues.md` entry (bold lesson, 1-2 sentence cause + fix, class-wide grep) + regression test, same commit. Fix every grep hit.
+- New bug → `docs/known-issues.md` entry + regression test, same commit. Entry = one line, <=220 chars: bold lesson, cause, fix, optional `grep:` pattern. File cap 99 lines (`docShapeGuard.test.ts`): merge or drop an entry a test now guards. Fix every grep hit.
 - Bug reports come from the installed build: check `git tag --contains` before fixing.
 - Done = `pnpm test:run`, `cargo test`, `pnpm tsc --noEmit` green + `docs/ARCHITECTURE.md` updated.
 
