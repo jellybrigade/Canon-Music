@@ -175,23 +175,29 @@ function SectionHeading({ data, section, isSearching }: SectionHeadingProps) {
     for (const key of s.expandedKeys) if (roots.has(rootIdOfKey(key))) return true;
     return false;
   });
+  const hasSubgenres = useMemo(
+    () => expandableGenreKeys(rootIds, data.childrenById).size > 0,
+    [rootIds, data.childrenById],
+  );
   const label = SECTION_LABELS[section];
   const action = hasOpenGenre ? "Collapse all" : "Expand all";
   return (
     <div className="genre-section__heading">
       <h2 className="genre-section__title">{label}</h2>
-      <button
-        type="button"
-        className="genre-section__collapse"
-        aria-label={`${action} ${label}`}
-        disabled={isSearching}
-        onClick={() =>
-          hasOpenGenre ? collapseUnder(rootIds) : expandKeys(expandableGenreKeys(rootIds, data.childrenById))
-        }
-      >
-        {hasOpenGenre ? <ChevronsDownUp size={15} aria-hidden /> : <ChevronsUpDown size={15} aria-hidden />}
-        {action}
-      </button>
+      {hasSubgenres && (
+        <button
+          type="button"
+          className="genre-section__collapse"
+          aria-label={`${action} ${label}`}
+          disabled={isSearching}
+          onClick={() =>
+            hasOpenGenre ? collapseUnder(rootIds) : expandKeys(expandableGenreKeys(rootIds, data.childrenById))
+          }
+        >
+          {hasOpenGenre ? <ChevronsDownUp size={15} aria-hidden /> : <ChevronsUpDown size={15} aria-hidden />}
+          {action}
+        </button>
+      )}
     </div>
   );
 }
