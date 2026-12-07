@@ -27,6 +27,7 @@ Classes a sweep test guards have no entry: see `src/lib/*Guard.test.ts`, `server
 - **Late listeners miss what was sent.** One app-wide waveform listener keeps every run's chunks; single-writer temp files need TS enforcement (`waveformInFlight`).
 - **Resuming after an await checks intent, not state.** `pauseRequestedDuringLoad`, `awaitHostBudget`, `DlnaTarget`'s position epoch and one-at-a-time Pause/Play; a fast path around `next()` skipped its guards.
 - **A command that returns early can't be acted on yet.** `audio_play` returns before the sink exists (`reconcile_pause`); a poller diffing readings misses out-and-back (`EmptyCallback` records `play_id`).
+- **Publish a thread's result under the lock that checks it is still current.** A skip or Stop while a sink was built left it playing; `publish_if_current`. grep: `sink_arc.lock\(\)`
 - **An optimistic local write needs the remote answer and an undo.** `toggleLove` awaits the call and restores the row; `latestWrite` withdraws older ratings and queue saves.
 - **A file served before its record exists can be cached, swept or lost.** A cover choice is served only to a URL naming its revision; TS runs saves, clears and loads one at a time.
 - **Cancel work by batch, not id, and cap it.** `audio_keep_waveforms` keeps the playing and next two tracks; waveforms read the player's own bytes (`StreamTap`), never a transcode per track.

@@ -326,12 +326,32 @@ pub async fn audio_play(
         });
 
         reconcile_pause(&sink, &pause_pending_arc, &pos_arc);
-        *sink_arc.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&sink));
+        // A skip or Stop since the output check already took the slot; publishing now would
+        // leave this sink playing under the newer state.
+        if !publish_if_current(&sink_arc, Arc::clone(&sink), is_current.as_ref()) {
+            sink.stop();
+            return;
+        }
         // A pause or resume between the check above and the publish saw no sink.
         reconcile_pause(&sink, &pause_pending_arc, &pos_arc);
     });
 
     Ok(())
+}
+
+/// Stores `value` in `slot` only while its play is still current, checked under the slot's lock
+/// so a newer play or a stop, which take the slot after bumping the play id, can't be overwritten.
+fn publish_if_current<T>(
+    slot: &Mutex<Option<Arc<T>>>,
+    value: Arc<T>,
+    is_current: &(dyn Fn() -> bool + Send + Sync),
+) -> bool {
+    let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if !is_current() {
+        return false;
+    }
+    *slot = Some(value);
+    true
 }
 
 /// Makes a freshly built sink agree with the user's latest pause or resume. `audio_pause` and
@@ -1040,6 +1060,15 @@ mod tests {
 
     fn tone(samples: usize) -> SamplesBuffer {
         SamplesBuffer::new(nz!(1), nz!(44_100), vec![0.5; samples])
+    }
+
+    #[test]
+    fn a_sink_built_for_a_play_that_was_replaced_is_not_published() {
+        let slot = Mutex::new(None);
+        assert!(!publish_if_current(&slot, Arc::new(1), &|| false));
+        assert!(slot.lock().unwrap().is_none());
+        assert!(publish_if_current(&slot, Arc::new(2), &|| true));
+        assert_eq!(slot.lock().unwrap().as_deref(), Some(&2));
     }
 
     fn pending() -> Arc<AtomicU8> {
