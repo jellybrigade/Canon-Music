@@ -10,14 +10,14 @@ Paths are relative to the repo root, never this skill's dir.
 - **Announce the item first.** Before any other work, tell the user which item this run works on, by its donow/what-to-do title, and which track (direct or feature-dev). Item swapped mid-run (already fixed, rewritten): announce the new one too.
 - **One item per session.** This session already finished an item → recommend `/clear` and stop.
 - **File every finding.** Any problem you hit that is not your item (failing/flaky test, red check, bug noticed in passing, stale donow entry) goes into `instructions/donow.md` before the run ends. Don't silently fix or ignore it. Stash and re-run to say whether it reproduces on a clean tree. File it under the right tier in donow's item format, with a `Done when:` line; a class gets its grep.
-- **Never invent behavior.** A choice the item, `docs/decisions.md` and AGENTS.md don't settle (what the user sees, ordering, defaults, edge cases) → ask, then add a `docs/decisions.md` entry in the same commit as the code.
+- **Never invent behavior.** A choice the item, existing tests and AGENTS.md don't settle (what the user sees, ordering, defaults, edge cases) → ask, then pin the answer with a test named for the behavior in the same commit.
 - **Done when.** Every item ends with 1-3 checkable points (a test that fails today, a command and its output, a user-visible behavior). Item has none → write them before implementing. The run is done only when each one is proven in the report.
 
 ## 1. Pick the item
 
 1. Top item of `instructions/donow.md`, tier by tier. Only that one.
 2. donow empty → top row of `instructions/what-to-do.md`, High priority first, user impact first. Take its detail section as the request.
-3. Read the `docs/known-issues.md` sections matching the area and `docs/decisions.md`.
+3. Read the `docs/known-issues.md` lines matching the area and the tests of the code you touch.
 
 ## 2. Verify bugs
 
@@ -41,7 +41,7 @@ Invoke the `feature-dev:feature-dev` skill with the item text (title, detail sec
 
 - **Phase 1 Discovery**: the item is the request. Don't ask the user to confirm an understanding that the item already states; draft the `Done when` points here.
 - **Phase 2 Exploration**: `pi-research` runs cover (a) precedent in the reference projects: files, pattern, gotchas; (b) where it slots into Canon: what data exists, schema/API changes, the store or query layer it touches; (c) for UI, the closest existing component and its tokens. Give each the AGENTS.md rules that apply to its area.
-- **Phase 3 Questions**: ask everything in one message, together with the drafted `Done when` points so the user can correct them. Each answer that fixes behavior becomes a `docs/decisions.md` entry. No open questions → say so and move on.
+- **Phase 3 Questions**: ask everything in one message, together with the drafted `Done when` points so the user can correct them. Each answer that fixes behavior becomes a test. No open questions → say so and move on.
 - **Phase 4 Architecture**: the `code-architect` agents get the AGENTS.md constraints that bind this change (Rust scope, keychain, migrations, `library_write/` transactions, tokens, Biome/clippy rules). Present the recommendation and wait for approval. Work too big for one session → write the approved plan as `instructions/<slug>.md` (section 6) and implement only its first phase now.
 - **Phase 5 Implementation**: test-first per AGENTS.md, waste assertions where they apply. Don't launch the app or screenshot.
 - **Phase 6 Review**: fix every finding the `code-reviewer` agents return without asking, the same as `/release`. Ask only when a fix needs a behavior choice. Findings outside this item go to donow.
@@ -74,4 +74,4 @@ Add one donow item at the top of the matching tier: `**<Feature>, next phase.** 
 1. **Done gate**: targeted only: `pnpm vitest run <touched areas>`, `pnpm tsc --noEmit` if TS changed, `cargo test` if Rust changed, ARCHITECTURE updated. Full `bash scripts/run-local-checks.sh` only when `/commit` step 4 calls for it (huge or possibly breaking). Prove each `Done when` point; one not met → the item stays, its open points are written back into it.
 2. **Remove the item** from donow.md (and its row + detail section from what-to-do.md if it came from there); add this run's findings in the same edit.
 3. **Commit** via `/commit`.
-4. **Report**: what was built, each `Done when` point with its proof, decisions recorded, one-line `/release` suggestion if the work is user-visible, plus every failure hit, whether it's pre-existing, and that it's filed.
+4. **Report**: what was built, each `Done when` point with its proof, behavior answers pinned, one-line `/release` suggestion if the work is user-visible, plus every failure hit, whether it's pre-existing, and that it's filed.
