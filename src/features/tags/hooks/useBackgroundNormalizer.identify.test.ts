@@ -31,6 +31,7 @@ import { MB_MAX_ATTEMPTS } from "../../../lib/mbRetry";
 import { QK } from "../../../lib/queryKeys";
 import { createMigratedTestDb, type FakeDatabase, holdSettingReads } from "../../../test/sqlite";
 import { MAX_CONSECUTIVE_IDENTIFY_ERRORS } from "../../enrichment/lib/backgroundIdentify";
+import { stopPullRuns } from "../lib/pullRun";
 import { normalizeAlbum } from "../lib/tagNormalize";
 import { useTagsStore } from "../store/tags";
 import { runEnrichment, useBackgroundNormalizer } from "./useBackgroundNormalizer";
@@ -257,6 +258,32 @@ describe("runEnrichment", () => {
 
     await runEnrichment(queryClient);
     expect(mbCalls()).toBe(callsAfterFirst);
+  });
+
+  it("normalizes no further album once stopped, and clears its progress", async () => {
+    db.raw.prepare("INSERT INTO settings (key, value) VALUES ('mb.auto_identify', 'false')").run();
+    for (let index = 0; index < 8; index++) addAlbum(`stale-${index}`, { isStale: true });
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.mocked(normalizeAlbum).mockImplementation(async () => {
+      await held;
+      return { genres: [], descriptors: [], scenes: [], computed_at: 0 };
+    });
+
+    const run = runEnrichment(queryClient);
+    await waitFor(() => expect(normalizeAlbum).toHaveBeenCalled());
+    const startedBeforeStop = vi.mocked(normalizeAlbum).mock.calls.length;
+    stopPullRuns();
+    expect(useTagsStore.getState().pullProgress).toBeNull();
+    release();
+    await run;
+
+    expect(vi.mocked(normalizeAlbum).mock.calls.length).toBe(startedBeforeStop);
+    expect(startedBeforeStop).toBeLessThan(8);
+    expect(useTagsStore.getState().pullProgress).toBeNull();
+    vi.mocked(normalizeAlbum).mockResolvedValue({ genres: [], descriptors: [], scenes: [], computed_at: 0 });
   });
 
   it("has the genre tree read again once a pass ends", async () => {

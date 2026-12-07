@@ -28,6 +28,7 @@ import { popoverAbove } from "../lib/popoverAbove";
 import { sleepTimerCountdown } from "../lib/sleepTimer";
 import { usePlayerStore } from "../store/player";
 import { isNextDisabled, repeatModeLabel } from "../store/playerTypes";
+import { BackgroundActivity } from "./BackgroundActivity";
 import { BottomNotices } from "./BottomNotices";
 import { PlayerMoreControls } from "./PlayerMoreControls";
 import { PlayerProgress } from "./PlayerProgress";
@@ -212,7 +213,9 @@ export function PlayerBar({ onNowPlaying, onOpenResync, onSelectArtist, onSelect
   return (
     <>
       <BottomNotices onOpenResync={onOpenResync} />
-      {!currentTrack ? null : (
+      {!currentTrack ? (
+        <BackgroundActivity isDocked={false} />
+      ) : (
         <div className="player-bar">
           <div className="player-section player-section--left">
             <div className="player-thumb-wrap">
@@ -388,6 +391,7 @@ export function PlayerBar({ onNowPlaying, onOpenResync, onSelectArtist, onSelect
               }}
               onNowPlaying={onNowPlaying}
             />
+            <BackgroundActivity isDocked />
           </div>
         </div>
       )}

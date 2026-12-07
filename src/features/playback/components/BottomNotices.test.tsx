@@ -8,10 +8,6 @@ vi.mock("../../../hooks/useSetting", () => ({
   useSetting: (_key: string, def: string) => [def, async () => {}, true],
 }));
 vi.mock("../../tags/hooks/useBackgroundNormalizer", () => ({ runEnrichment: vi.fn() }));
-vi.mock("../store/waveformBackfill", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../store/waveformBackfill")>()),
-  stopWaveformBackfill: vi.fn(),
-}));
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render as rtlRender } from "@testing-library/react";
@@ -21,7 +17,7 @@ import { useDismissibleNoticeStore } from "../../../store/dismissibleNotice";
 import { useTagsStore } from "../../tags/store/tags";
 import { usePlayerStore } from "../store/player";
 import type { CurrentTrack } from "../store/playerTypes";
-import { stopWaveformBackfill, useWaveformBackfillStore } from "../store/waveformBackfill";
+import { useWaveformBackfillStore } from "../store/waveformBackfill";
 import { BottomNotices } from "./BottomNotices";
 
 const render = (ui: ReactElement) =>
@@ -109,52 +105,26 @@ describe("BottomNotices", () => {
     expect(reservedRows()).toBe("0");
   });
 
-  it("stacks metadata progress above the error and reserves both rows", () => {
+  it("gives background progress no row of its own", () => {
     useTagsStore.setState({ pullProgress: { done: 12, total: 300 } });
+    useWaveformBackfillStore.setState({ progress: { done: 3, total: 40 } });
     render(<BottomNotices onOpenResync={() => {}} />);
+    expect(rows()).toEqual([]);
+    expect(reservedRows()).toBe("0");
     showError();
-    const [first, second] = rows();
-    expect(rows()).toHaveLength(2);
-    expect(first?.textContent).toContain("Fetching metadata");
-    expect(second?.getAttribute("role")).toBe("alert");
-    expect(reservedRows()).toBe("2");
+    expect(rows()).toHaveLength(1);
+    expect(reservedRows()).toBe("1");
   });
 
-  it("keeps one info row, in the existing order of precedence", () => {
-    useTagsStore.setState({ pullProgress: { done: 1, total: 2 }, enrichmentPending: 5 });
+  it("keeps one info row, the notice ahead of the metadata reminder", () => {
+    useTagsStore.setState({ enrichmentPending: 5 });
     render(<BottomNotices onOpenResync={() => {}} />);
-    expect(rows()).toHaveLength(1);
-    expect(rows()[0]?.textContent).toContain("Fetching metadata");
-
     act(() => useDismissibleNoticeStore.getState().report("Couldn't get the tracks for Blue Train"));
     expect(rows()).toHaveLength(1);
     expect(rows()[0]?.textContent).toContain("Blue Train");
 
-    act(() => {
-      useDismissibleNoticeStore.setState({ notice: null });
-      useTagsStore.setState({ pullProgress: null });
-    });
+    act(() => useDismissibleNoticeStore.setState({ notice: null }));
     expect(rows()[0]?.textContent).toContain("Metadata not fetched for 5 albums");
-  });
-
-  it("shows waveform extraction progress with a Stop that stops it", () => {
-    useWaveformBackfillStore.setState({ progress: { done: 3, total: 40 } });
-    render(<BottomNotices onOpenResync={() => {}} />);
-    const [row] = rows();
-    expect(row?.textContent).toContain("Extracting waveforms… 3 / 40");
-    fireEvent.click(row!.querySelector("button")!);
-    expect(stopWaveformBackfill).toHaveBeenCalledTimes(1);
-  });
-
-  it("ranks waveform extraction below metadata progress and above the metadata reminder", () => {
-    useTagsStore.setState({ pullProgress: { done: 1, total: 2 }, enrichmentPending: 5 });
-    useWaveformBackfillStore.setState({ progress: { done: 3, total: 40 } });
-    render(<BottomNotices onOpenResync={() => {}} />);
-    expect(rows()).toHaveLength(1);
-    expect(rows()[0]?.textContent).toContain("Fetching metadata");
-
-    act(() => useTagsStore.setState({ pullProgress: null }));
-    expect(rows()[0]?.textContent).toContain("Extracting waveforms");
   });
 
   it("sits above the player bar only while a track is loaded", () => {
