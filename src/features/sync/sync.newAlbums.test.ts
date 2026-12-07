@@ -57,16 +57,12 @@ async function albumIds(): Promise<string[]> {
   return rows.map((r) => r.id);
 }
 
-/** What the server lists newest first: `mNewAlbums` stops at the first album the caller already stores. */
+/** What the server lists newest first: `mNewAlbums` returns every album the caller doesn't call known. */
 function serveNewest(listed: NavidromeAlbum[], tracksByAlbumId: Record<string, NavidromeTrack[]>): void {
-  mNewAlbums.mockImplementation(async (_url, _user, _cred, isKnown) => {
-    const fresh: NavidromeAlbum[] = [];
-    for (const listedAlbum of listed) {
-      if (isKnown(listedAlbum.id)) break;
-      fresh.push(listedAlbum);
-    }
-    return fresh;
-  });
+  mNewAlbums.mockImplementation(async ({ isKnown }) => ({
+    albums: listed.filter((listedAlbum) => !isKnown(listedAlbum)),
+    sawKnown: listed.some((listedAlbum) => isKnown(listedAlbum)),
+  }));
   mAlbumTracks.mockImplementation(async (_url, _user, _cred, albumId) => tracksByAlbumId[albumId] ?? []);
 }
 
@@ -169,6 +165,44 @@ describe("syncLibrary newAlbumsOnly", () => {
     expect(mPlaylists).not.toHaveBeenCalled();
   });
 
+  it("reads the tracks of a stored album that holds fewer than the server lists", async () => {
+    db().raw.exec(
+      `INSERT INTO albums (id, server_id, server_type, name, artist) VALUES ('${SRV}:al-far', '${SRV}', 'navidrome', 'Far', 'Artist One')`,
+    );
+    const far = album("al-far", { songCount: undefined });
+    serveNewest([album("al-new", { songCount: 1 }), album("al-old", { songCount: 2 }), far], {
+      "al-new": [track("t-new", "al-new")],
+      "al-old": [track("t-old", "al-old"), track("t-old-2", "al-old")],
+    });
+
+    await syncLibrary(server(), CRED, undefined, { newAlbumsOnly: true });
+
+    expect(mAlbumTracks.mock.calls.map((call) => call[3]).sort()).toEqual(["al-new", "al-old"]);
+  });
+
+  it("runs a full sync, prune included, when no listed album is stored", async () => {
+    serveNewest([album("al-rewritten", { songCount: 1 })], {});
+    mAllAlbums.mockResolvedValue([album("al-rewritten", { songCount: 1 })]);
+    mAlbumTracks.mockResolvedValue([track("t-rewritten", "al-rewritten")]);
+
+    const result = await syncLibrary(server(), CRED, undefined, { newAlbumsOnly: true });
+
+    expect(mAllAlbums).toHaveBeenCalledTimes(1);
+    expect(await albumIds()).toEqual([`${SRV}:al-rewritten`]);
+    expect(result.prunedAlbums).toBe(1);
+  });
+
+  it("runs a full sync when nothing is stored yet", async () => {
+    db().raw.exec(`DELETE FROM tracks; DELETE FROM albums;`);
+    mAllAlbums.mockResolvedValue([album("al-old", { songCount: 1 })]);
+    mAlbumTracks.mockResolvedValue([track("t-old", "al-old")]);
+
+    await syncLibrary(server(), CRED, undefined, { newAlbumsOnly: true });
+
+    expect(mNewAlbums).not.toHaveBeenCalled();
+    expect(mAllAlbums).toHaveBeenCalledTimes(1);
+  });
+
   it("runs a full sync when a resync is forced too", async () => {
     mAllAlbums.mockResolvedValue([album("al-old", { songCount: 1 })]);
     mAlbumTracks.mockResolvedValue([track("t-old", "al-old")]);
@@ -177,5 +211,24 @@ describe("syncLibrary newAlbumsOnly", () => {
 
     expect(mNewAlbums).not.toHaveBeenCalled();
     expect(mAllAlbums).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("syncLibrary full run", () => {
+  it("counts an album stored while the album list was fetched as stored", async () => {
+    mScanStatus.mockResolvedValue({ serverVersion: "0.64.0", lastScan: "2026-12-07T10:59:00Z", songCount: 3 });
+    mAllAlbums.mockImplementation(async () => {
+      db().raw.exec(`
+        INSERT INTO albums (id, server_id, server_type, name, artist, navidrome_created, tracks_read_scan)
+          SELECT '${SRV}:al-mid', '${SRV}', 'navidrome', 'Mid', 'Artist One', '2026-01-01T00:00:00Z', tracks_read_scan
+          FROM albums WHERE id = '${SRV}:al-old';
+        INSERT INTO tracks (id, server_id, server_type, title, album_id) VALUES ('${SRV}:t-mid', '${SRV}', 'navidrome', 'T', '${SRV}:al-mid');
+      `);
+      return [album("al-old", { songCount: 1 }), album("al-mid", { songCount: 1 })];
+    });
+
+    await syncLibrary(server(), CRED);
+
+    expect(mAlbumTracks.mock.calls.map((call) => call[3])).not.toContain("al-mid");
   });
 });

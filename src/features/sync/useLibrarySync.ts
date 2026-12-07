@@ -121,7 +121,7 @@ export function useLibrarySync(target: ServerWithCredential | undefined) {
     const isForced = queued?.syncOptions.forceTrackPass === true || syncOptions.forceTrackPass === true;
     // A quick request is a subset of a full one, so one full request in the batch makes the run full.
     const isNewAlbumsOnly =
-      !isForced && (queued?.syncOptions.newAlbumsOnly ?? true) && syncOptions.newAlbumsOnly === true;
+      !isForced && (queued ? queued.syncOptions.newAlbumsOnly === true : true) && syncOptions.newAlbumsOnly === true;
     let mergedOptions: SyncOptions = {};
     if (isForced) mergedOptions = { forceTrackPass: true };
     else if (isNewAlbumsOnly) mergedOptions = { newAlbumsOnly: true };
@@ -139,7 +139,11 @@ export function useLibrarySync(target: ServerWithCredential | undefined) {
       queueSync(s, options);
       return true;
     }
-    const { onSettled, queueIfBusy: _, ...syncOptions } = options ?? {};
+    const { onSettled, queueIfBusy: _, ...requested } = options ?? {};
+    // A quick run leaves prune, loved and playlists to a full one, so it can't stand in for
+    // a full run that failed: its success would end the retries.
+    const isAfterFailure = retryRef.current?.id === s.server.id;
+    const syncOptions = isAfterFailure ? { ...requested, newAlbumsOnly: false } : requested;
     syncingRef.current = true;
     const controller = new AbortController();
     runRef.current = { serverId: s.server.id, controller };

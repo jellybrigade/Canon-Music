@@ -1,9 +1,12 @@
+import type Database from "@tauri-apps/plugin-sql";
 import {
   fetchAlbumTracks,
   fetchAllAlbums,
   fetchAndStoreOpenSubsonicExtensions,
   fetchNewAlbumsUntilKnown,
   fetchScanStatus,
+  type NavidromeAlbum,
+  type NavidromeScanStatus,
 } from "../../clients/navidrome";
 import type { NavidromeCredential } from "../../clients/navidromeUrls";
 import { getDb } from "../../db";
@@ -59,6 +62,44 @@ export interface SyncOptions {
   signal?: AbortSignal;
 }
 
+// Every column the upsert writes, so an unchanged album can skip the write and stay out of the change flags.
+type StoredAlbumRow = {
+  id: string;
+  server_type: string;
+  name: string;
+  artist: string | null;
+  year: number | null;
+  artwork_url: string | null;
+  navidrome_created: string | null;
+  play_count: number | null;
+  played_at: string | null;
+  release_type: string | null;
+  mb_release_id: string | null;
+  release_date: string | null;
+  original_release_date: string | null;
+  tracks_read_scan: string | null;
+};
+
+/** The server's stored albums and track counts, read in bulk instead of per album. */
+async function readStoredAlbums(db: Database, serverId: string) {
+  const [rows, trackCountRows] = await Promise.all([
+    db.select<StoredAlbumRow[]>(
+      `SELECT id, server_type, name, artist, year, artwork_url, navidrome_created, play_count, played_at, release_type, mb_release_id, release_date, original_release_date, tracks_read_scan
+       FROM albums WHERE server_id = ?`,
+      [serverId],
+    ),
+    db.select<{ album_id: string; c: number }[]>(
+      "SELECT album_id, COUNT(*) AS c FROM tracks WHERE server_id = ? GROUP BY album_id",
+      [serverId],
+    ),
+  ]);
+  return {
+    rows,
+    byId: new Map(rows.map((r) => [r.id, r])),
+    trackCountById: new Map(trackCountRows.map((r) => [r.album_id, r.c])),
+  };
+}
+
 function stopIfAborted(signal: AbortSignal | undefined): void {
   if (signal?.aborted) throw new DOMException("Sync stopped", "AbortError");
 }
@@ -98,62 +139,47 @@ export async function syncLibrary(
   );
 
   const db = await getDb();
-  // Bulk-prefetch existing album state once instead of a per-album SELECT, fetching every
-  // column the upsert writes so an unchanged album can skip the write and stay out of the change flags.
-  type ExistingAlbumRow = {
-    id: string;
-    server_type: string;
-    name: string;
-    artist: string | null;
-    year: number | null;
-    artwork_url: string | null;
-    navidrome_created: string | null;
-    play_count: number | null;
-    played_at: string | null;
-    release_type: string | null;
-    mb_release_id: string | null;
-    release_date: string | null;
-    original_release_date: string | null;
-    tracks_read_scan: string | null;
-  };
-  type TrackCountRow = { album_id: string; c: number };
-  const [existingAlbumRows, trackCountRows] = await Promise.all([
-    db.select<ExistingAlbumRow[]>(
-      `SELECT id, server_type, name, artist, year, artwork_url, navidrome_created, play_count, played_at, release_type, mb_release_id, release_date, original_release_date, tracks_read_scan
-       FROM albums WHERE server_id = ?`,
-      [server.id],
-    ),
-    db.select<TrackCountRow[]>("SELECT album_id, COUNT(*) AS c FROM tracks WHERE server_id = ? GROUP BY album_id", [
-      server.id,
-    ]),
-  ]);
-  const existingAlbumById = new Map(existingAlbumRows.map((r) => [r.id, r]));
-  const trackCountByAlbumId = new Map(trackCountRows.map((r) => [r.album_id, r.c]));
+  let stored = await readStoredAlbums(db, server.id);
+  // A quick run needs a stored library to stop at: an empty one is a first sync.
+  let isQuick = options?.newAlbumsOnly === true && options.forceTrackPass !== true && stored.rows.length > 0;
+  let albums: NavidromeAlbum[] = [];
+  let scanStatus: NavidromeScanStatus | null = null;
 
-  const isQuick = options?.newAlbumsOnly === true && options.forceTrackPass !== true;
-
-  // Fatal by design: without the album list there is no sync to run. Scan status is
-  // survivable (some deployments restrict it to admins); its failure falls through to the id probe, not "nothing changed".
-  // A quick run reads neither the whole list nor the scan status: it stops at the first stored album.
-  const [albums, scanStatus] = isQuick
-    ? [
-        await fetchNewAlbumsUntilKnown(
-          server.url,
-          server.username,
-          credential,
-          (albumId) => existingAlbumById.has(`${server.id}:${albumId}`),
-          altUrl,
-          signal,
-        ),
-        null,
-      ]
-    : await Promise.all([
-        fetchAllAlbums(server.url, server.username, credential, altUrl, signal),
-        fetchScanStatus(server.url, server.username, credential, altUrl).catch((err: unknown) => {
-          console.error("sync: failed to read the server scan status, falling back to the id probe:", err);
-          return null;
-        }),
-      ]);
+  if (isQuick) {
+    // A stored album missing tracks counts as new, so a run that failed or was stopped after
+    // writing its album rows is finished by the next one.
+    const walk = await fetchNewAlbumsUntilKnown({
+      baseUrl: server.url,
+      username: server.username,
+      credential,
+      altUrl,
+      signal,
+      isKnown: (album) => {
+        const albumDbId = `${server.id}:${album.id}`;
+        if (!stored.byId.has(albumDbId)) return false;
+        return album.songCount === undefined || stored.trackCountById.get(albumDbId) === album.songCount;
+      },
+    });
+    albums = walk.albums;
+    // No listed album is stored: the server rewrote its ids, which only a full run can carry and prune.
+    if (!walk.sawKnown) isQuick = false;
+  }
+  if (!isQuick) {
+    // Fatal by design: without the album list there is no sync to run. Scan status is
+    // survivable (some deployments restrict it to admins); its failure falls through to the id probe, not "nothing changed".
+    [albums, scanStatus] = await Promise.all([
+      fetchAllAlbums(server.url, server.username, credential, altUrl, signal),
+      fetchScanStatus(server.url, server.username, credential, altUrl).catch((err: unknown) => {
+        console.error("sync: failed to read the server scan status, falling back to the id probe:", err);
+        return null;
+      }),
+    ]);
+    // After the list: rows written while a long list fetch ran must count as stored.
+    stored = await readStoredAlbums(db, server.id);
+  }
+  const existingAlbumRows = stored.rows;
+  const existingAlbumById = stored.byId;
+  const trackCountByAlbumId = stored.trackCountById;
 
   stopIfAborted(signal);
   // Inside the run, not before it: a clear made while another sync ran was written back by

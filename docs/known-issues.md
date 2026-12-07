@@ -47,6 +47,7 @@ Classes a sweep test guards have no entry: see `src/lib/*Guard.test.ts`, `server
 - **Claims stamped on start and cleared on success stick.** Every terminal path decides the flag; refs hold the id, not a boolean. grep: `useRef\(false\)`
 - **A request refused because work runs is lost.** `queueIfBusy` runs one follow-up; `forceTrackPass` is a parameter the forced run applies itself. grep: `runSync\(|clearSyncWatermark`
 - **Queue invariants hold at every writer.** `normalizeShuffleOrder` before any index (restore too); restore uses state-only `restoreQueue`, `resume()` errors on null `streamUrl`. grep: `shuffleOrder\[.*\]!`
+- **A walk that stops at the first known item trusts the order.** `newest` isn't add order, so a quick sync stops only after a page of stored albums, and runs full when none is stored.
 - **A paging loop bounded only by the server is unbounded.** `fetchAllAlbums` caps offset; reads feeding a capped list carry the cap (`loadGenreSeedTracks` needs `limit`). grep: `while \(true\)`
 - **Clearing a cache on refetch blanks the screen.** Keep loaded entries, drop gone ids; cap bytes not entries; Rust scales portraits (`artist_image.rs`). grep: `\.clear\(\)`
 - **Filter in SQL; a retried rejected write assumes it never landed.** `useScrobbleFlush` re-reads the row; timestamp once per play.
