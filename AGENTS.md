@@ -50,7 +50,7 @@ cd src-tauri && cargo deny check      # advisories, licenses, sources (deny.toml
 - Test first; a bugfix test must fail on unfixed code. Unreproducible (needs WebKit/audio) → say so, no fake test.
 - Always test: pure fns, store actions, DB/sync against in-memory SQLite (incl. prune), Rust pure fns. Components: behavior only. No snapshots. Mock boundaries only (`invoke`/`fetch`/DB).
 - Waste assertions, exact counts only: re-renders per store slice, `invoke`/query call counts, timers/listeners armed once and torn down, debounce on input fetches, second sync over unchanged data writes nothing. Harness: `src/test/perf.ts`, `src/test/sqlite.ts`. Prove the probe can fail.
-- New bug → `docs/known-issues.md` entry (bold lesson, 1-2 sentence cause + fix, class-wide grep) + regression test, same commit. Fix every grep hit.
+- New bug → `docs/known-issues.md` entry + regression test, same commit. Entry = one line, <=220 chars: bold lesson, cause, fix, optional `grep:` pattern. File cap 99 lines (`docShapeGuard.test.ts`): merge or drop an entry a test now guards. Fix every grep hit.
 - Bug reports come from the installed build: check `git tag --contains` before fixing.
 - Done = `pnpm test:run`, `cargo test`, `pnpm tsc --noEmit` green + `docs/ARCHITECTURE.md` updated.
 
