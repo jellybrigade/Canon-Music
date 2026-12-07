@@ -37,13 +37,17 @@ Release Canon to main. Run these steps in order — do not skip any.
 
    Subjects follow the AGENTS.md Git rules (subject only, no body, no trailer); the `commit-msg` hook still runs. If a reorder conflicts, `git rebase --abort`, `git reset --hard release-backup`, and drop that group rather than resolving by hand. Report the before/after commit count in the summary.
 
-3. **Verify green** — run the full check suite before anything else touches the version or `main`:
+3. **Verify green** — run the full check suite on GitHub before anything else touches the version or `main` (a dispatch checks every area, unlike path-filtered pushes):
 
    ```bash
-   bash scripts/run-local-checks.sh
+   git push
+   gh workflow run checks.yml --ref development
+   SHA=$(git rev-parse HEAD)
+   until RUN=$(gh run list --workflow checks.yml --event workflow_dispatch --commit "$SHA" --limit 1 --json databaseId -q '.[0].databaseId') && [ -n "$RUN" ]; do sleep 3; done
+   gh run watch "$RUN" --exit-status
    ```
 
-   Every task must pass. **A red suite stops the release** — fix it and re-run, do not proceed and do not push. A pre-existing unrelated failure blocks the release too; say so and ask before continuing.
+   Every job must pass (`gh run view "$RUN" --log-failed` for details). **A red suite stops the release** — fix it and re-run, do not proceed and do not push. A pre-existing unrelated failure blocks the release too; say so and ask before continuing.
 
 4. **Determine next version** — read the current version from `src-tauri/tauri.conf.json`. Run `git log main..development --oneline` to survey all unreleased commits. Then pick the correct bump:
 
