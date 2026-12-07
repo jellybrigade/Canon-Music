@@ -190,7 +190,11 @@ export function LibraryView({
             Search…
           </button>
           {serverWithCred && (
-            <button className="rescan-btn" onClick={() => runSync(serverWithCred)} disabled={syncStatus === "syncing"}>
+            <button
+              className="rescan-btn"
+              onClick={() => runSync(serverWithCred, { newAlbumsOnly: true })}
+              disabled={syncStatus === "syncing"}
+            >
               Rescan
             </button>
           )}

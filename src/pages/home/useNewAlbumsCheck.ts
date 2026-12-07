@@ -64,6 +64,7 @@ export function useNewAlbumsCheck({ serverWithCred, runSync, items, syncStatus }
     const idsAtClick = new Set(items?.map((album) => album.id));
     const isStarted = runSync(serverWithCred, {
       queueIfBusy: true,
+      newAlbumsOnly: true,
       onSettled: (outcome) => {
         setCheckRun({ serverId, phase: "settled", outcome });
         setWatch((current) =>

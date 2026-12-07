@@ -2,6 +2,7 @@ import {
   fetchAlbumTracks,
   fetchAllAlbums,
   fetchAndStoreOpenSubsonicExtensions,
+  fetchNewAlbumsUntilKnown,
   fetchScanStatus,
 } from "../../clients/navidrome";
 import type { NavidromeCredential } from "../../clients/navidromeUrls";
@@ -51,6 +52,9 @@ export interface SyncProgress {
 export interface SyncOptions {
   /** Read every album's tracks whatever the watermark and the probe say. */
   forceTrackPass?: boolean;
+  /** Add only the albums the server lists newer than the newest one already stored: no prune,
+   *  no track re-read of known albums, no loved or playlist pass. The full sync still owns those. */
+  newAlbumsOnly?: boolean;
   /** Stops the run between stages and albums, e.g. when the user switches server. */
   signal?: AbortSignal;
 }
@@ -93,46 +97,7 @@ export async function syncLibrary(
     },
   );
 
-  // Fatal by design: without the album list there is no sync to run. Scan status is
-  // survivable (some deployments restrict it to admins); its failure falls through to the id probe, not "nothing changed".
-  const [albums, scanStatus] = await Promise.all([
-    fetchAllAlbums(server.url, server.username, credential, altUrl, signal),
-    fetchScanStatus(server.url, server.username, credential, altUrl).catch((err: unknown) => {
-      console.error("sync: failed to read the server scan status, falling back to the id probe:", err);
-      return null;
-    }),
-  ]);
-
-  stopIfAborted(signal);
   const db = await getDb();
-  // Inside the run, not before it: a clear made while another sync ran was written back by
-  // that sync's own watermark, losing the resync. Cleared up front so an interrupted resync
-  // leaves the next sync to finish it.
-  if (options?.forceTrackPass === true) await clearSyncWatermark(db, server.id);
-
-  // Decide once, before the album loop, whether anything may be skipped at all. A server
-  // version bump is exactly when a migration rewrites ids, and a scan stamp or song count
-  // that moved means rows were rewritten under album metadata that can look unchanged.
-  const storedWatermark = (
-    await db.select<ServerWatermark[]>("SELECT last_scan_at, server_version, song_count FROM servers WHERE id = ?", [
-      server.id,
-    ])
-  )[0];
-  const serverIdentityMoved = watermarkMoved(storedWatermark, scanStatus);
-  // The caller's flag comes first, not a cleared watermark: `watermarkMoved` reads "no scan
-  // status" as "no evidence", which would flatten an explicit resync into the same skipped sync.
-  const passIdentity = scanStatus === null ? null : scanIdentity(scanStatus);
-  // Only a pass forced by the identity alone may resume. An explicit resync is a request to
-  // read everything, and a failed id probe under an unchanged identity is evidence against
-  // albums already stamped with that identity.
-  const resumable = serverIdentityMoved && options?.forceTrackPass !== true && passIdentity !== null;
-  const forceTrackPass =
-    options?.forceTrackPass === true ||
-    serverIdentityMoved ||
-    !(await mirroredTrackIdsStillResolve(db, server, credential, altUrl));
-  let failedAlbums = 0;
-  let skippedAlbums = 0;
-
   // Bulk-prefetch existing album state once instead of a per-album SELECT, fetching every
   // column the upsert writes so an unchanged album can skip the write and stay out of the change flags.
   type ExistingAlbumRow = {
@@ -164,6 +129,60 @@ export async function syncLibrary(
   ]);
   const existingAlbumById = new Map(existingAlbumRows.map((r) => [r.id, r]));
   const trackCountByAlbumId = new Map(trackCountRows.map((r) => [r.album_id, r.c]));
+
+  const isQuick = options?.newAlbumsOnly === true && options.forceTrackPass !== true;
+
+  // Fatal by design: without the album list there is no sync to run. Scan status is
+  // survivable (some deployments restrict it to admins); its failure falls through to the id probe, not "nothing changed".
+  // A quick run reads neither the whole list nor the scan status: it stops at the first stored album.
+  const [albums, scanStatus] = isQuick
+    ? [
+        await fetchNewAlbumsUntilKnown(
+          server.url,
+          server.username,
+          credential,
+          (albumId) => existingAlbumById.has(`${server.id}:${albumId}`),
+          altUrl,
+          signal,
+        ),
+        null,
+      ]
+    : await Promise.all([
+        fetchAllAlbums(server.url, server.username, credential, altUrl, signal),
+        fetchScanStatus(server.url, server.username, credential, altUrl).catch((err: unknown) => {
+          console.error("sync: failed to read the server scan status, falling back to the id probe:", err);
+          return null;
+        }),
+      ]);
+
+  stopIfAborted(signal);
+  // Inside the run, not before it: a clear made while another sync ran was written back by
+  // that sync's own watermark, losing the resync. Cleared up front so an interrupted resync
+  // leaves the next sync to finish it.
+  if (options?.forceTrackPass === true) await clearSyncWatermark(db, server.id);
+
+  // Decide once, before the album loop, whether anything may be skipped at all. A server
+  // version bump is exactly when a migration rewrites ids, and a scan stamp or song count
+  // that moved means rows were rewritten under album metadata that can look unchanged.
+  const storedWatermark = (
+    await db.select<ServerWatermark[]>("SELECT last_scan_at, server_version, song_count FROM servers WHERE id = ?", [
+      server.id,
+    ])
+  )[0];
+  const serverIdentityMoved = watermarkMoved(storedWatermark, scanStatus);
+  // The caller's flag comes first, not a cleared watermark: `watermarkMoved` reads "no scan
+  // status" as "no evidence", which would flatten an explicit resync into the same skipped sync.
+  const passIdentity = scanStatus === null ? null : scanIdentity(scanStatus);
+  // Only a pass forced by the identity alone may resume. An explicit resync is a request to
+  // read everything, and a failed id probe under an unchanged identity is evidence against
+  // albums already stamped with that identity.
+  const resumable = serverIdentityMoved && options?.forceTrackPass !== true && passIdentity !== null;
+  const forceTrackPass =
+    options?.forceTrackPass === true ||
+    serverIdentityMoved ||
+    (!isQuick && !(await mirroredTrackIdsStillResolve(db, server, credential, altUrl)));
+  let failedAlbums = 0;
+  let skippedAlbums = 0;
 
   const albumUpsertParams: unknown[][] = [];
   const albumsNeedingTracks: {
@@ -283,7 +302,8 @@ export async function syncLibrary(
   let prunedAlbums = 0;
   let prunedTracks = 0;
   let remappedTracks = 0;
-  if (albums.length > 0 && staleAlbumIds.length > 0) {
+  // A quick run holds only the newest albums, so "not listed" says nothing about the rest.
+  if (!isQuick && albums.length > 0 && staleAlbumIds.length > 0) {
     await pruneAlbums(db, staleAlbumIds);
     prunedAlbums = staleAlbumIds.length;
     // artists is a GROUP BY over albums, so losing albums can drop an artist
@@ -406,9 +426,11 @@ export async function syncLibrary(
 
   stopIfAborted(signal);
   const stage = { db, server, credential, altUrl, skippedStages };
-  const lovedChanged = await syncLoved(stage);
+  const lovedChanged = isQuick ? false : await syncLoved(stage);
   stopIfAborted(signal);
-  const { failedPlaylists, playlistsChanged } = await syncPlaylists(stage);
+  const { failedPlaylists, playlistsChanged } = isQuick
+    ? { failedPlaylists: 0, playlistsChanged: false }
+    : await syncPlaylists(stage);
   stopIfAborted(signal);
 
   // Only a pass that actually finished may move the watermark: storing it after a run that

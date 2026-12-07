@@ -119,9 +119,15 @@ export function useLibrarySync(target: ServerWithCredential | undefined) {
   function queueSync(s: ServerWithCredential, { onSettled, queueIfBusy: _, ...syncOptions }: RunSyncOptions) {
     const queued = queuedRef.current?.target.server.id === s.server.id ? queuedRef.current : null;
     const isForced = queued?.syncOptions.forceTrackPass === true || syncOptions.forceTrackPass === true;
+    // A quick request is a subset of a full one, so one full request in the batch makes the run full.
+    const isNewAlbumsOnly =
+      !isForced && (queued?.syncOptions.newAlbumsOnly ?? true) && syncOptions.newAlbumsOnly === true;
+    let mergedOptions: SyncOptions = {};
+    if (isForced) mergedOptions = { forceTrackPass: true };
+    else if (isNewAlbumsOnly) mergedOptions = { newAlbumsOnly: true };
     queuedRef.current = {
       target: s,
-      syncOptions: isForced ? { ...syncOptions, forceTrackPass: true } : syncOptions,
+      syncOptions: mergedOptions,
       settleCallbacks: [...(queued?.settleCallbacks ?? []), ...(onSettled ? [onSettled] : [])],
     };
   }
