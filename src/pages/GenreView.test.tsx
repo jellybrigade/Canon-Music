@@ -140,6 +140,14 @@ describe("GenreView", () => {
     expect(toggleAll().getAttribute("aria-label")).toBe("Expand all Genres");
   });
 
+  it("shows no expand or collapse button for a section where no genre has subgenres", async () => {
+    await seedAlbums("rock", 1);
+    const { container } = await mount();
+
+    expect(names(container)).toEqual(["Rock"]);
+    expect(container.querySelector(".genre-section__collapse")).toBeNull();
+  });
+
   it("leaves the expand and collapse button off during a search", async () => {
     await seedAlbums("rock", 1);
     await seedAlbums("alternative-rock", 1);

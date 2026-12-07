@@ -6,6 +6,7 @@ import {
   type MbReleaseDetail,
   type MbReleaseGroupCandidate,
   type MbReleaseGroupDetail,
+  type MbReleaseSummary,
   type MbReleaseTrack,
   MusicBrainzError,
   searchReleaseGroups,
@@ -36,17 +37,23 @@ export interface AutoIdentifyResult {
 }
 
 export const AUTO_CONFIRM_THRESHOLD = 0.9;
-const MIN_SCORE_GAP = 0.1;
+export const MIN_SCORE_GAP = 0.1;
 // Artist and title must each reach this alone to be auto-confirmed, whatever the score says.
-const AUTO_CONFIRM_NAME_FLOOR = 0.75;
-/** Releases of a matched group looked up for one whose track count fits; each is a MusicBrainz request. */
+export const AUTO_CONFIRM_NAME_FLOOR = 0.75;
+/** Releases of a group looked up while each one's own track count contradicts the group's list. */
 const MAX_RELEASES_TRIED = 3;
 /** Under this name score no tracklist is worth its MusicBrainz requests. */
 const TRACK_CHECK_MIN_SCORE = 0.7;
-/** Candidates whose tracks automatic identify compares; each costs two to four MusicBrainz requests. */
+/** Candidates whose tracks automatic identify compares; each costs two MusicBrainz requests. */
 const AUTO_TRACK_CHECKS = 2;
 /** Candidates whose tracks the Identify dialog compares, one after another. */
 export const DIALOG_TRACK_CHECKS = 4;
+/** Under this name score the dialog lists a candidate only on request, and never compares its tracks. */
+export const DIALOG_MIN_SCORE = 0.5;
+/** Under this name score the dialog compares no tracks: the match is too weak for them to be worth their requests. */
+export const DIALOG_COMPARE_MIN_SCORE = 0.75;
+/** The dialog compares tracks only of candidates this close to the best name score, which a worse one can't overtake. */
+export const DIALOG_COMPARE_WINDOW = 0.15;
 
 /** No release group and no confirmation yet: automatic identify should try, on every chance it gets. */
 export function isAlbumUnidentified(
@@ -77,7 +84,7 @@ export async function lookupTaggedRelease(releaseMbid: string): Promise<TaggedRe
   }
 }
 
-function trackCountDiff(release: MbReleaseDetail, trackCount: number): number {
+function trackCountDiff(release: { trackCount: number | null }, trackCount: number): number {
   // Unknown on either side can't tell editions apart, so it counts as a fit.
   if (trackCount <= 0 || !release.trackCount) return 0;
   return Math.abs(release.trackCount - trackCount);
@@ -95,22 +102,31 @@ export function pickClosestRelease(releases: MbReleaseDetail[], trackCount: numb
   return closest;
 }
 
-/** A release group and its release closest to the local track count; the dated one first, a few more on a mismatch.
+/** The group's releases, dated one first, then every fitting one in that order, then the rest closest first. */
+function releasesByFit(releases: MbReleaseSummary[], trackCount: number): MbReleaseSummary[] {
+  const dated = releases.find((r) => r.date);
+  const ordered = dated ? [dated, ...releases.filter((r) => r !== dated)] : releases;
+  const misfit = (release: MbReleaseSummary) => {
+    const diff = trackCountDiff(release, trackCount);
+    return diff <= 1 ? 0 : diff;
+  };
+  return [...ordered].sort((a, b) => misfit(a) - misfit(b));
+}
+
+/** A release group and its release closest to the local track count, picked from the group's listed track counts.
  *  Only an unknown release is skipped: any other failure rejects, so a busy server never yields a group-only match. */
 export async function resolveReleaseGroup(
   releaseGroupId: string,
   trackCount: number,
 ): Promise<{ detail: MbReleaseGroupDetail; release: MbReleaseDetail | null }> {
   const detail = await lookupReleaseGroup(releaseGroupId);
-  const releaseIds = [detail.releases.find((r) => r.date)?.id, ...detail.releases.map((r) => r.id)].filter(
-    (id, i, arr): id is string => id != null && arr.indexOf(id) === i,
-  );
   const tried: MbReleaseDetail[] = [];
-  for (const releaseId of releaseIds.slice(0, MAX_RELEASES_TRIED)) {
+  for (const listed of releasesByFit(detail.releases, trackCount).slice(0, MAX_RELEASES_TRIED)) {
     try {
-      const release = await lookupRelease(releaseId);
+      const release = await lookupRelease(listed.id);
       tried.push(release);
-      if (trackCountDiff(release, trackCount) <= 1) break;
+      // A listed count the lookup confirms means no other release fits better.
+      if (trackCountDiff(release, trackCount) <= 1 || release.trackCount === listed.trackCount) break;
     } catch (e) {
       if (!isUnknownId(e)) throw e;
     }
@@ -124,12 +140,12 @@ export async function resolveReleaseGroup(
  * searches without them too.
  */
 export async function searchRankedReleaseGroups(local: LocalAlbum, confidentScore: number): Promise<RankedCandidate[]> {
-  const candidates = await searchReleaseGroups(local.artist, local.title);
+  const candidates = await searchReleaseGroups(local.artist, local.title, local.year ?? null);
   const ranked = rankCandidates(candidates, local);
   const stripped = stripTrailingBrackets(local.title);
   if (!stripped || (ranked[0]?.score ?? 0) >= confidentScore) return ranked;
   const seen = new Set(candidates.map((c) => c.id));
-  const strippedCandidates = await searchReleaseGroups(local.artist, stripped);
+  const strippedCandidates = await searchReleaseGroups(local.artist, stripped, local.year ?? null);
   return rankCandidates(candidates.concat(strippedCandidates.filter((c) => !seen.has(c.id))), local);
 }
 

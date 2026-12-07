@@ -51,6 +51,8 @@ export interface MbReleaseSummary {
   title: string;
   date: string | null;
   country: string | null;
+  /** Summed across every disc, as `MbReleaseDetail.trackCount`; null if MB listed no media. */
+  trackCount: number | null;
 }
 
 export interface MbReleaseDetail {
@@ -165,7 +167,26 @@ interface MbSearchRGResponse {
   }>;
 }
 
-export async function searchReleaseGroups(artist: string, album: string): Promise<MbReleaseGroupCandidate[]> {
+// Optional clauses only reorder the required ones' hits, so a wrong tag year or artist spelling can't hide the album.
+function yearClause(year: number | null): string {
+  return year ? ` firstreleasedate:[${year - 1} TO ${year + 1}-12-31]` : "";
+}
+
+// Lowercased so a word like "and" or "or" is never read as an operator.
+function artistWordsClause(artist: string): string {
+  const words = artist
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((word) => /[\p{L}\p{N}]/u.test(word))
+    .map((word) => word.replace(/[+\-&|!(){}[\]^"~*?:\\/]/g, "\\$&"));
+  return words.length > 0 ? ` artist:(${words.join(" OR ")})` : "";
+}
+
+export async function searchReleaseGroups(
+  artist: string,
+  album: string,
+  year: number | null = null,
+): Promise<MbReleaseGroupCandidate[]> {
   type RgHit = NonNullable<MbSearchRGResponse["release-groups"]>[number];
   const toCandidate = (rg: RgHit): MbReleaseGroupCandidate => {
     const credits = rg["artist-credit"] ?? [];
@@ -181,9 +202,9 @@ export async function searchReleaseGroups(artist: string, album: string): Promis
     };
   };
 
-  const fullQuery = `releasegroup:${JSON.stringify(album)} AND artist:${JSON.stringify(artist)}`;
+  const titleClause = `+releasegroup:${JSON.stringify(album)}`;
   const data = await mbGet<MbSearchRGResponse>("release-group", {
-    query: fullQuery,
+    query: `${titleClause} +artist:${JSON.stringify(artist)}${yearClause(year)}`,
     limit: "25",
   });
 
@@ -191,11 +212,10 @@ export async function searchReleaseGroups(artist: string, album: string): Promis
   const bestScore = results.length > 0 ? Math.max(...results.map((r) => r.score ?? 0)) : 0;
   if (bestScore >= 50) return results.map(toCandidate);
 
-  // Fallback: artist-name exact match can fail for aliases/credits (e.g. "Brian Eno" vs "Eno"),
-  // or when MB returns hits with score < 50 that don't actually match.
-  // Retry with album title only; caller's rankCandidates will filter by artist similarity.
+  // Fallback for artist aliases/credits ("Brian Eno" vs "Eno"): title only, rankCandidates filters by artist.
+  // Any shared artist word lifts a group into the capped page ("Simon and Garfunkel" vs "Simon & Garfunkel").
   const albumOnlyData = await mbGet<MbSearchRGResponse>("release-group", {
-    query: `releasegroup:${JSON.stringify(album)}`,
+    query: `${titleClause}${artistWordsClause(artist)}${yearClause(year)}`,
     limit: "25",
   });
   return (albumOnlyData["release-groups"] ?? []).map(toCandidate);
@@ -214,12 +234,22 @@ interface MbLookupRGResponse {
     title: string;
     date?: string;
     country?: string;
+    media?: MbMediumCount[];
   }>;
+}
+
+interface MbMediumCount {
+  "track-count"?: number;
+}
+
+function totalTrackCount(media: MbMediumCount[] | undefined): number | null {
+  const total = media?.reduce((sum, m) => sum + (m["track-count"] ?? 0), 0) ?? 0;
+  return total > 0 ? total : null;
 }
 
 export async function lookupReleaseGroup(rgMbid: string): Promise<MbReleaseGroupDetail> {
   const data = await mbGet<MbLookupRGResponse>(`release-group/${rgMbid}`, {
-    inc: "genres+tags+releases+artist-credits",
+    inc: "genres+tags+releases+artist-credits+media",
   });
 
   const credit = data["artist-credit"]?.[0]?.artist;
@@ -237,6 +267,7 @@ export async function lookupReleaseGroup(rgMbid: string): Promise<MbReleaseGroup
       title: r.title,
       date: r.date ?? null,
       country: r.country ?? null,
+      trackCount: totalTrackCount(r.media),
     })),
   };
 }
@@ -253,11 +284,12 @@ interface MbLookupReleaseResponse {
     label?: { name: string };
     "catalog-number"?: string;
   }>;
-  media?: Array<{
-    position?: number;
-    "track-count"?: number;
-    tracks?: Array<{ position?: number; title?: string; length?: number | null }>;
-  }>;
+  media?: Array<
+    MbMediumCount & {
+      position?: number;
+      tracks?: Array<{ position?: number; title?: string; length?: number | null }>;
+    }
+  >;
   "release-group"?: { id: string };
 }
 
@@ -280,7 +312,6 @@ export async function lookupRelease(releaseMbid: string): Promise<MbReleaseDetai
   });
 
   const labelInfo = data["label-info"]?.[0];
-  const trackCount = data.media ? data.media.reduce((sum, m) => sum + (m["track-count"] ?? 0), 0) : null;
   return {
     id: data.id,
     releaseGroupId: data["release-group"]?.id ?? null,
@@ -292,7 +323,7 @@ export async function lookupRelease(releaseMbid: string): Promise<MbReleaseDetai
     barcode: data.barcode ?? null,
     genres: (data.genres ?? []).map((g) => ({ name: g.name, count: g.count })),
     tags: (data.tags ?? []).map((t) => ({ name: t.name, count: t.count })),
-    trackCount: trackCount && trackCount > 0 ? trackCount : null,
+    trackCount: totalTrackCount(data.media),
     tracks: data.media ? releaseTracksOf(data.media) : null,
   };
 }

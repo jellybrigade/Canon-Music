@@ -101,10 +101,13 @@ export const QK = {
 
   albumIdentity: (albumId: string) => ["album-identity", albumId] as const,
   albumEnrichment: (albumId: string) => ["album-enrichment", albumId] as const,
+  albumIdentifyCandidatesAll: () => ["album-identify-candidates"] as const,
   albumIdentifyCandidates: <Search extends { albumId: string }>(search: Search) =>
     ["album-identify-candidates", search.albumId, search] as const,
+  releaseGroupTracksAll: () => ["release-group-tracks"] as const,
   releaseGroupTracks: (releaseGroupId: string, trackCount: number) =>
     ["release-group-tracks", releaseGroupId, trackCount] as const,
+  autoIdentifyAlbumAll: () => ["auto-identify-album"] as const,
   autoIdentifyAlbum: <Lookup extends { albumId: string }>(lookup: Lookup) =>
     ["auto-identify-album", lookup.albumId, lookup] as const,
   failedLookupAlbumIds: () => ["failed-lookup-album-ids"] as const,

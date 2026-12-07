@@ -50,6 +50,9 @@ describe("QK", () => {
     expect(QK.normalizedTags("al-1").slice(0, 1)).toEqual([...QK.normalizedTagsAll()]);
     expect(QK.lyricsTrack("t-1").slice(0, 1)).toEqual(["lyrics"]);
     expect(QK.settingsMbAutoIdentify().slice(0, 1)).toEqual([...QK.settingsAll()]);
+    expect(QK.albumIdentifyCandidates({ albumId: "al-1" }).slice(0, 1)).toEqual([...QK.albumIdentifyCandidatesAll()]);
+    expect(QK.releaseGroupTracks("rg-1", 10).slice(0, 1)).toEqual([...QK.releaseGroupTracksAll()]);
+    expect(QK.autoIdentifyAlbum({ albumId: "al-1" }).slice(0, 1)).toEqual([...QK.autoIdentifyAlbumAll()]);
   });
 
   it("keeps the single-row artist probe out of the artist top-tracks list key", () => {

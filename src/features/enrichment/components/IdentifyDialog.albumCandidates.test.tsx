@@ -48,6 +48,13 @@ const candidate = (id: string, title: string): MbReleaseGroupCandidate => ({
   score: 100,
 });
 
+const weakCandidate = (id: string): MbReleaseGroupCandidate => ({
+  ...candidate(id, "Something Else Entirely"),
+  artistName: "Unrelated Band",
+  artistMbid: "other-mbid",
+  firstReleaseDate: "1971-01-01",
+});
+
 const groupDetail = (id: string): MbReleaseGroupDetail => ({
   id,
   title: "Fresh Album",
@@ -57,7 +64,7 @@ const groupDetail = (id: string): MbReleaseGroupDetail => ({
   artistMbid: "artist-mbid",
   genres: [{ name: "shoegaze", count: 3 }],
   tags: [],
-  releases: [{ id: `${id}-release`, title: "Fresh Album", date: "2026-09-01", country: "XW" }],
+  releases: [{ id: `${id}-release`, title: "Fresh Album", date: "2026-09-01", country: "XW", trackCount: 1 }],
 });
 
 const releaseDetail = (id: string, releaseGroupId: string): MbReleaseDetail => ({
@@ -135,7 +142,8 @@ async function findCandidates(): Promise<HTMLButtonElement[]> {
 
 // Tracks of the best candidates are compared on open; what Confirm asks MusicBrainz is counted after that.
 async function settleTrackChecks() {
-  await waitFor(() => expect(document.body.textContent).not.toContain("comparing tracks"));
+  await findCandidates();
+  await waitFor(() => expect(document.body.textContent).not.toMatch(/comparing tracks/i));
   vi.mocked(lookupRelease).mockClear();
   vi.mocked(lookupReleaseGroup).mockClear();
 }
@@ -220,7 +228,7 @@ describe("AlbumIdentifyDialog candidates", () => {
     fireEvent.change(screen.getByPlaceholderText("Some Artist"), { target: { value: "Other Artist" } });
     fireEvent.click(screen.getByRole("button", { name: "Search again" }));
 
-    await waitFor(() => expect(searchReleaseGroups).toHaveBeenLastCalledWith("Other Artist", "Fresh Album"));
+    await waitFor(() => expect(searchReleaseGroups).toHaveBeenLastCalledWith("Other Artist", "Fresh Album", null));
     await waitFor(async () =>
       expect((await findCandidates()).some((r) => r.textContent?.includes("tagged-group"))).toBe(false),
     );
@@ -242,6 +250,8 @@ describe("AlbumIdentifyDialog candidates", () => {
   });
 
   it("disables Confirm while the choice saves", async () => {
+    renderDialog();
+    await settleTrackChecks();
     let finishLookup: (detail: MbReleaseGroupDetail) => void = () => {};
     vi.mocked(lookupReleaseGroup).mockImplementation(
       () =>
@@ -249,8 +259,6 @@ describe("AlbumIdentifyDialog candidates", () => {
           finishLookup = resolve;
         }),
     );
-    renderDialog();
-    await findCandidates();
 
     fireEvent.click(confirmButton());
 
@@ -364,5 +372,125 @@ describe("AlbumIdentifyDialog match breakdown", () => {
     await findCandidates();
 
     expect(lookupReleaseGroup).not.toHaveBeenCalled();
+  });
+
+  const rowIds = () =>
+    Array.from(document.querySelectorAll(".identify-candidate-mbid")).map((element) => element.textContent);
+
+  function deferTracklists(byGroup: Record<string, ReturnType<typeof tracksOf>>) {
+    const pending = new Map<string, () => void>();
+    vi.mocked(lookupRelease).mockImplementation(
+      (id) =>
+        new Promise((resolve) => {
+          const groupId = id.replace(/-release$/, "");
+          pending.set(groupId, () => resolve({ ...releaseDetail(id, groupId), tracks: byGroup[groupId] ?? null }));
+        }),
+    );
+    return async (groupId: string) => {
+      await waitFor(() => expect(pending.has(groupId)).toBe(true));
+      pending.get(groupId)?.();
+    };
+  }
+
+  it("shows the list only once every comparison settles, already in its final order", async () => {
+    vi.mocked(searchReleaseGroups).mockResolvedValue([
+      { ...candidate("wrong", "Fresh Album"), score: 100 },
+      { ...candidate("right", "Fresh Album"), score: 90 },
+      weakCandidate("faint"),
+    ]);
+    const finish = deferTracklists({ wrong: tracksOf("Nothing Alike", "Other"), right: tracksOf("One") });
+    renderDialog();
+
+    expect(await screen.findByText("Comparing tracks…")).toBeTruthy();
+    expect(document.querySelectorAll(".identify-candidate-skeleton")).toHaveLength(2);
+    await waitFor(() => expect(lookupRelease).toHaveBeenCalledWith("wrong-release"));
+    expect(vi.mocked(lookupReleaseGroup).mock.calls.map(([id]) => id)).toEqual(["wrong"]);
+    await finish("wrong");
+    await waitFor(() => expect(lookupRelease).toHaveBeenCalledWith("right-release"));
+    expect(rowIds()).toEqual([]);
+    expect(screen.queryByText(/No results found/)).toBeNull();
+    expect(confirmButton().hasAttribute("disabled")).toBe(true);
+
+    await finish("right");
+
+    await waitFor(() => expect(rowIds()).toEqual(["right", "wrong"]));
+    expect(screen.queryByText("Comparing tracks…")).toBeNull();
+    expect(document.querySelector(".identify-candidate")?.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("stops comparing once the first candidate's tracks make it a clear winner", async () => {
+    vi.mocked(searchReleaseGroups).mockResolvedValue([
+      candidate("a", "Fresh Album"),
+      ...["b", "c", "d", "e"].map(weakCandidate),
+    ]);
+    serveTracklists({ a: tracksOf("One") });
+    renderDialog();
+
+    await waitFor(() => expect(rowIds()).toEqual(["a"]));
+    expect(vi.mocked(lookupReleaseGroup).mock.calls.map(([id]) => id)).toEqual(["a"]);
+    fireEvent.click(screen.getByRole("button", { name: "Show 4 weaker matches" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Why?" })[1] as HTMLElement);
+    expect(screen.getByText("Tracks not compared: a better match already won.")).toBeTruthy();
+  });
+
+  it("hides matches under the floor, compares only the near ones, and shows the rest on request", async () => {
+    vi.mocked(searchReleaseGroups).mockResolvedValue([
+      candidate("a", "Fresh Album"),
+      ...["b", "c", "d", "e"].map(weakCandidate),
+    ]);
+    serveTracklists({ a: tracksOf("Nothing", "Alike", "At", "All") });
+    renderDialog();
+
+    await waitFor(() => expect(rowIds()).toEqual(["a"]));
+    expect(vi.mocked(lookupReleaseGroup).mock.calls.map(([id]) => id)).toEqual(["a"]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Show 4 weaker matches" }));
+
+    expect(rowIds()).toEqual(["a", "b", "c", "d", "e"]);
+    expect(screen.queryByRole("button", { name: /weaker matches/ })).toBeNull();
+    expect(lookupReleaseGroup).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getAllByRole("button", { name: "Why?" })[1] as HTMLElement);
+    expect(screen.getByText("Tracks not compared: only the closest name matches are checked.")).toBeTruthy();
+  });
+
+  it("compares no tracks when even the best name match is under the comparing floor", async () => {
+    vi.mocked(searchReleaseGroups).mockResolvedValue(
+      ["b", "c", "d"].map((id) => candidate(id, "Something Else Entirely")),
+    );
+    serveTracklists({});
+    renderDialog();
+
+    await waitFor(() => expect(rowIds()).toEqual(["b", "c", "d"]));
+    expect(lookupReleaseGroup).not.toHaveBeenCalled();
+  });
+
+  it("says no close matches, not no results, when only weak ones were found", async () => {
+    vi.mocked(searchReleaseGroups).mockResolvedValue([weakCandidate("b")]);
+    renderDialog();
+
+    expect(await screen.findByText(/No close matches/)).toBeTruthy();
+    expect(screen.queryByText(/No results found/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show 1 weaker match" }));
+    expect(rowIds()).toEqual(["b"]);
+  });
+
+  it("lists past a failed comparison, and a later Try again rescores that row without moving it", async () => {
+    vi.mocked(searchReleaseGroups).mockResolvedValue([
+      { ...candidate("failing", "Fresh Album"), score: 100 },
+      { ...candidate("steady", "Fresh Album"), score: 90 },
+    ]);
+    vi.mocked(lookupRelease).mockRejectedValueOnce(new MusicBrainzError("release/failing-release", 503));
+    serveTracklists({ failing: tracksOf("Nothing", "Alike", "At", "All"), steady: tracksOf("One") });
+    renderDialog();
+
+    await waitFor(() => expect(rowIds()).toEqual(["failing", "steady"]));
+    const scoreOf = (index: number) => document.querySelectorAll(".identify-candidate-score")[index]?.textContent ?? "";
+    const before = scoreOf(0);
+    fireEvent.click(screen.getAllByRole("button", { name: "Why?" })[0] as HTMLElement);
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+
+    await waitFor(() => expect(scoreOf(0)).not.toBe(before));
+    expect(Number.parseInt(scoreOf(0), 10)).toBeLessThan(Number.parseInt(scoreOf(1), 10));
+    expect(rowIds()).toEqual(["failing", "steady"]);
   });
 });

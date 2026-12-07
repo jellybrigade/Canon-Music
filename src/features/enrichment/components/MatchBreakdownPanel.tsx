@@ -80,7 +80,10 @@ function TrackCheckNote({ trackCheck, onRetry }: { trackCheck: TrackCheck; onRet
       </p>
     );
   }
-  return <p className="match-breakdown-note">Tracks not compared: only the best few matches are.</p>;
+  if (trackCheck === "notNeeded") {
+    return <p className="match-breakdown-note">Tracks not compared: a better match already won.</p>;
+  }
+  return <p className="match-breakdown-note">Tracks not compared: only the closest name matches are checked.</p>;
 }
 
 /** Why a match is short of 100%: what each part cost, then the tracks that differ or don't pair. */
