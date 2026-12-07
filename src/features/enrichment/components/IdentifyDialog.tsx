@@ -8,6 +8,8 @@ import { searchArtists } from "../../../clients/musicbrainz";
 import { LoadError } from "../../../components/LoadError";
 import { useSetting } from "../../../hooks/useSetting";
 import { errorMessage } from "../../../lib/errorMessage";
+import { plural } from "../../../lib/plural";
+import { SkeletonBar } from "../../../ui/Skeleton";
 import { useModalChrome } from "../../../ui/useModalChrome";
 import { useOverlayDismiss } from "../../../ui/useOverlayDismiss";
 import {
@@ -142,6 +144,26 @@ function CandidateRow({
   );
 }
 
+// One placeholder per row the list will show, so it takes its final height before it shows.
+function ComparingTracksSkeleton({ rows }: { rows: number }) {
+  return (
+    <>
+      <div className="identify-search-loading" role="status">
+        <Loader size={13} className="identify-spinner" />
+        <span>Comparing tracks…</span>
+      </div>
+      <div className="identify-candidates" aria-hidden="true">
+        {Array.from({ length: rows }, (_, i) => (
+          <div key={i} className="identify-candidate-skeleton">
+            <SkeletonBar width="60%" height="var(--space-sm)" />
+            <SkeletonBar width="35%" height="var(--space-sm)" />
+          </div>
+        ))}
+      </div>
+    </>
+  );
+}
+
 interface AlbumIdentifyDialogProps {
   albumId: string;
   serverId: string;
@@ -177,7 +199,14 @@ export function AlbumIdentifyDialog({ albumId, serverId, artist, album, onClose 
     album: searchedFor?.album || album,
     isTaggedReleasePreferred: !searchedFor?.artist && !searchedFor?.album,
   });
-  const { candidates, retry: retryTracks } = useTrackCheckedCandidates(candidatesQuery.data);
+  const [isShowingWeaker, setIsShowingWeaker] = useState(false);
+  const {
+    candidates,
+    weakerCount,
+    isComparing,
+    expectedRowCount,
+    retry: retryTracks,
+  } = useTrackCheckedCandidates(candidatesQuery.data, isShowingWeaker);
   const [explainedId, setExplainedId] = useState<string | null>(null);
   const selectedId = chosenId ?? (rgIdText || null) ?? candidates[0]?.candidate.id ?? null;
   const selectedCandidate = candidates.find((c) => c.candidate.id === selectedId) ?? null;
@@ -185,6 +214,7 @@ export function AlbumIdentifyDialog({ albumId, serverId, artist, album, onClose 
   function handleSearchAgain() {
     setChosenId(null);
     setExplainedId(null);
+    setIsShowingWeaker(false);
     const next = { artist: lfmArtist.trim(), album: lfmAlbum.trim() };
     if (next.artist === searchedFor?.artist && next.album === searchedFor?.album) void candidatesQuery.refetch();
     else setSearchedFor(next);
@@ -249,6 +279,7 @@ export function AlbumIdentifyDialog({ albumId, serverId, artist, album, onClose 
                 onRetry={() => void candidatesQuery.refetch()}
               />
             )}
+            {isComparing && <ComparingTracksSkeleton rows={expectedRowCount} />}
             {candidates.length > 0 && (
               <div className="identify-candidates">
                 {candidates.map((row) => (
@@ -266,10 +297,17 @@ export function AlbumIdentifyDialog({ albumId, serverId, artist, album, onClose 
                 ))}
               </div>
             )}
-            {candidatesQuery.isSuccess && candidates.length === 0 && (
+            {candidatesQuery.isSuccess && !isComparing && candidates.length === 0 && (
               <p className="identify-hint identify-hint--warn">
-                No results found. Search again with other names, or enter the MBID below.
+                {weakerCount > 0
+                  ? "No close matches. Search again with other names, enter the MBID below, or show the weaker ones."
+                  : "No results found. Search again with other names, or enter the MBID below."}
               </p>
+            )}
+            {weakerCount > 0 && (
+              <button type="button" className="identify-btn" onClick={() => setIsShowingWeaker(true)}>
+                {`Show ${weakerCount} weaker ${plural(weakerCount, "match", "matches")}`}
+              </button>
             )}
           </section>
 

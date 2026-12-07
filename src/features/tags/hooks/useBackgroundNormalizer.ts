@@ -11,6 +11,7 @@ import {
   readIdentifyCandidates,
   runIdentifyPhase,
 } from "../../enrichment/lib/backgroundIdentify";
+import { waitForForegroundIdentify } from "../../enrichment/lib/foregroundIdentify";
 import { invalidateAlbumIdentityReads } from "../../enrichment/lib/identityInvalidation";
 import { normalizeAlbum } from "../lib/tagNormalize";
 import { useTagsStore } from "../store/tags";
@@ -62,6 +63,7 @@ interface IdentifyPass {
   serverId: string;
   candidates: IdentifyCandidate[];
   onIdentified: (albumId: string) => void;
+  awaitTurn: (signal?: AbortSignal) => Promise<void>;
 }
 
 async function doEnrich(
@@ -106,6 +108,7 @@ async function runEnrichPasses(
       signal,
       onAlbumDone: tick,
       onIdentified: identify.onIdentified,
+      awaitTurn: identify.awaitTurn,
     });
     normalizedIds = identifiedIds;
     total -= unvisitedCount;
@@ -169,7 +172,12 @@ async function queryStale(staleDays: number): Promise<{ albums: AlbumRow[]; arti
 async function identifyPassFor(serverId: string | null, queryClient: QueryClient): Promise<IdentifyPass | null> {
   if (!serverId) return null;
   const candidates = await readIdentifyCandidates(await getDb(), serverId);
-  return { serverId, candidates, onIdentified: (albumId) => invalidateAlbumIdentityReads(queryClient, albumId) };
+  return {
+    serverId,
+    candidates,
+    onIdentified: (albumId) => invalidateAlbumIdentityReads(queryClient, albumId),
+    awaitTurn: (signal) => waitForForegroundIdentify(queryClient, signal),
+  };
 }
 
 async function isEnrichmentSnoozed(): Promise<boolean> {

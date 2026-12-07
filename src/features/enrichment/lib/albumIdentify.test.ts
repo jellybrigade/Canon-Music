@@ -15,7 +15,7 @@ import {
   MusicBrainzError,
   searchReleaseGroups,
 } from "../../../clients/musicbrainz";
-import { autoIdentifyAlbum, isAlbumUnidentified, pickClosestRelease } from "./albumIdentify";
+import { autoIdentifyAlbum, isAlbumUnidentified, pickClosestRelease, resolveReleaseGroup } from "./albumIdentify";
 
 function releaseGroup(id: string, primaryType: string): MbReleaseGroupCandidate {
   return {
@@ -61,7 +61,7 @@ describe("autoIdentifyAlbum", () => {
       ...releaseGroup("album", "Album"),
       genres: [],
       tags: [],
-      releases: [{ id: "release", title: "Fresh Album", date: "2026-09-01", country: null }],
+      releases: [{ id: "release", title: "Fresh Album", date: "2026-09-01", country: null, trackCount: 2 }],
     });
     vi.mocked(lookupRelease).mockResolvedValue(release("release", "album"));
 
@@ -69,6 +69,18 @@ describe("autoIdentifyAlbum", () => {
 
     expect(result.decision).toBe("auto_confirmed");
     expect(result.detail?.id).toBe("album");
+  });
+
+  it("hands the local year to the search with and without the trailing brackets", async () => {
+    vi.mocked(searchReleaseGroups).mockResolvedValue([]);
+
+    const result = await autoIdentifyAlbum({ artist: "Charli xcx", album: "BRAT (Dolby Atmos Mix)", year: 2024 });
+
+    expect(result.decision).toBe("not_found");
+    expect(vi.mocked(searchReleaseGroups).mock.calls).toEqual([
+      ["Charli xcx", "BRAT (Dolby Atmos Mix)", 2024],
+      ["Charli xcx", "BRAT", 2024],
+    ]);
   });
 
   it("takes the release the files are tagged with without searching", async () => {
@@ -102,7 +114,7 @@ describe("autoIdentifyAlbum", () => {
       ...releaseGroup("album", "Album"),
       genres: [],
       tags: [],
-      releases: [{ id: "release", title: "Fresh Album", date: "2026-09-01", country: null }],
+      releases: [{ id: "release", title: "Fresh Album", date: "2026-09-01", country: null, trackCount: 2 }],
     });
     vi.mocked(lookupRelease).mockResolvedValue(release("release", "album"));
 
@@ -144,7 +156,7 @@ describe("autoIdentifyAlbum release lookups", () => {
       ...releaseGroup("album", "Album"),
       genres: [],
       tags: [],
-      releases: [{ id: "release", title: "Fresh Album", date: "2026-09-01", country: null }],
+      releases: [{ id: "release", title: "Fresh Album", date: "2026-09-01", country: null, trackCount: 2 }],
     });
     vi.mocked(lookupRelease).mockRejectedValue(new MusicBrainzError("release/release", 503));
 
@@ -160,8 +172,8 @@ describe("autoIdentifyAlbum release lookups", () => {
       genres: [],
       tags: [],
       releases: [
-        { id: "gone", title: "Fresh Album", date: "2026-09-01", country: null },
-        { id: "release", title: "Fresh Album", date: null, country: null },
+        { id: "gone", title: "Fresh Album", date: "2026-09-01", country: null, trackCount: 2 },
+        { id: "release", title: "Fresh Album", date: null, country: null, trackCount: 2 },
       ],
     });
     vi.mocked(lookupRelease)
@@ -222,7 +234,7 @@ describe("autoIdentifyAlbum track comparison", () => {
       ...releaseGroup(id, "Album"),
       genres: [],
       tags: [],
-      releases: [{ id: `${id}-release`, title: "Fresh Album", date: "2026-09-01", country: null }],
+      releases: [{ id: `${id}-release`, title: "Fresh Album", date: "2026-09-01", country: null, trackCount: 2 }],
     }));
     vi.mocked(lookupRelease).mockImplementation(async (id) => {
       const groupId = id.replace(/-release$/, "");
@@ -306,6 +318,109 @@ describe("autoIdentifyAlbum track comparison", () => {
 
     expect(result.decision).toBe("needs_review");
     expect(result.top?.id).toBe("reissue");
+  });
+});
+
+describe("resolveReleaseGroup", () => {
+  /** Releases as the group lists them: [id, listed track count, track count its own lookup reports]. */
+  function serveGroup(releases: Array<[string, number | null, number | null]>, { firstUnknown = false } = {}) {
+    vi.mocked(lookupReleaseGroup).mockResolvedValue({
+      ...releaseGroup("album", "Album"),
+      genres: [],
+      tags: [],
+      releases: releases.map(([id, listed], i) => ({
+        id,
+        title: "Fresh Album",
+        date: i === 0 ? "2026-09-01" : null,
+        country: null,
+        trackCount: listed,
+      })),
+    });
+    vi.mocked(lookupRelease).mockImplementation(async (id) => {
+      if (firstUnknown && id === releases[0]?.[0]) throw new MusicBrainzError(`release/${id}`, 404);
+      const fetched = releases.find(([releaseId]) => releaseId === id)?.[2] ?? null;
+      return { ...release(id, "album"), trackCount: fetched };
+    });
+  }
+
+  it("looks up only the dated release when it fits", async () => {
+    serveGroup([
+      ["plain", 10, 10],
+      ["deluxe", 14, 14],
+    ]);
+
+    const { release: picked } = await resolveReleaseGroup("album", 10);
+
+    expect(picked?.id).toBe("plain");
+    expect(lookupReleaseGroup).toHaveBeenCalledTimes(1);
+    expect(lookupRelease).toHaveBeenCalledExactlyOnceWith("plain");
+  });
+
+  it("looks up only the release the group lists with a fitting track count", async () => {
+    serveGroup([
+      ["deluxe", 20, 20],
+      ["expanded", 15, 15],
+      ["vinyl", 20, 20],
+      ["plain", 11, 11],
+    ]);
+
+    const { release: picked } = await resolveReleaseGroup("album", 10);
+
+    expect(picked?.id).toBe("plain");
+    expect(lookupRelease).toHaveBeenCalledExactlyOnceWith("plain");
+  });
+
+  it("looks up only the closest listed release when none fits", async () => {
+    serveGroup([
+      ["deluxe", 20, 20],
+      ["expanded", 15, 15],
+      ["live", 30, 30],
+    ]);
+
+    const { release: picked } = await resolveReleaseGroup("album", 10);
+
+    expect(picked?.id).toBe("expanded");
+    expect(lookupRelease).toHaveBeenCalledExactlyOnceWith("expanded");
+  });
+
+  it("looks further when a release's own lookup contradicts the count the group listed", async () => {
+    serveGroup([
+      ["stale", 10, 16],
+      ["plain", 11, 11],
+    ]);
+
+    const { release: picked } = await resolveReleaseGroup("album", 10);
+
+    expect(picked?.id).toBe("plain");
+    expect(vi.mocked(lookupRelease).mock.calls.map(([id]) => id)).toEqual(["stale", "plain"]);
+  });
+
+  it("looks further when the group lists no track counts", async () => {
+    serveGroup([
+      ["first", null, 20],
+      ["second", null, 10],
+    ]);
+
+    const { release: picked } = await resolveReleaseGroup("album", 10);
+
+    expect(picked?.id).toBe("second");
+    expect(lookupRelease).toHaveBeenCalledTimes(2);
+  });
+
+  it("takes the next fitting release when MusicBrainz doesn't know the picked one", async () => {
+    serveGroup(
+      [
+        ["gone", 10, 10],
+        ["deluxe", 20, 20],
+        ["plain", 10, 10],
+      ],
+      { firstUnknown: true },
+    );
+
+    const { release: picked } = await resolveReleaseGroup("album", 10);
+
+    expect(picked?.id).toBe("plain");
+    expect(vi.mocked(lookupRelease).mock.calls.map(([id]) => id)).toEqual(["gone", "plain"]);
   });
 });
 

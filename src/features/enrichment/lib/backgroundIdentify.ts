@@ -41,18 +41,23 @@ export async function runIdentifyPhase(
     signal,
     onAlbumDone,
     onIdentified,
+    awaitTurn,
   }: {
     serverId: string;
     albums: IdentifyCandidate[];
     signal?: AbortSignal;
     onAlbumDone: () => void;
     onIdentified: (albumId: string) => void;
+    /** Settles when the next album may start; lookups a person waits on go first. */
+    awaitTurn: (signal?: AbortSignal) => Promise<void>;
   },
 ): Promise<IdentifyPhaseResult> {
   const identifiedIds = new Set<string>();
   let consecutiveErrors = 0;
   let visited = 0;
   for (const album of albums) {
+    if (signal?.aborted) break;
+    await awaitTurn(signal);
     if (signal?.aborted) break;
     visited++;
     let isError = false;

@@ -298,6 +298,15 @@
   color: var(--overlay-20);
 }
 
+.identify-candidate-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  border: 1px solid var(--tint-3);
+  border-radius: var(--radius-base);
+  padding: var(--space-sm);
+}
+
 .identify-search-loading {
   display: flex;
   align-items: center;
