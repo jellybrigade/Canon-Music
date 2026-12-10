@@ -3,7 +3,7 @@ import { useCallback } from "react";
 import { getFanartApiKey, setFanartApiKey } from "../../../clients/fanart";
 import {
   getMinTagCount,
-  getApiKey as loadLastfmApiKey,
+  getStoredApiKey as loadLastfmApiKey,
   setApiKey as setLastfmApiKey,
   setMinTagCount,
 } from "../../../clients/lastfm";
@@ -19,6 +19,7 @@ import { useRapToHipHop } from "../../tags/hooks/useTagMappings";
 import { beginPullRun } from "../../tags/lib/pullRun";
 import { normalizeAlbum } from "../../tags/lib/tagNormalize";
 import { useTagsStore } from "../../tags/store/tags";
+import { warnIfLastfmKeyNeedsPro } from "../lib/lastfmProKey";
 import { SettingRow } from "./SettingRow";
 
 interface Props {
@@ -47,7 +48,8 @@ export function TagsTab({ searchQuery, serverId, hideTagBadge, setHideTagBadge }
   const lastfmKeyField = useApiKeyField({
     load: loadLastfmApiKey,
     save: setLastfmApiKey,
-    onSaved: async () => {
+    onSaved: async (key, forget) => {
+      void warnIfLastfmKeyNeedsPro(key, forget);
       await queryClient.invalidateQueries({ queryKey: QK.artistEnrichmentAll() });
       await queryClient.invalidateQueries({ queryKey: QK.artistPopularTracksAll() });
       await queryClient.invalidateQueries({ queryKey: QK.artistEssentialAlbumsAll() });

@@ -119,4 +119,39 @@ describe("useApiKeyField", () => {
 
     await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
   });
+
+  it("hands the saved key on, with a way to empty the field once that key is removed elsewhere", async () => {
+    const { result, save, onSaved, load } = setup();
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(1));
+    typeKey(result, "abcdef123456");
+    act(() => result.current.inputProps.onBlur());
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    const [savedKey, forget] = onSaved.mock.calls[0] ?? [];
+    expect(savedKey).toBe("abcdef123456");
+
+    act(() => forget());
+    act(() => result.current.inputProps.onFocus());
+    act(() => result.current.inputProps.onBlur());
+    await act(async () => {});
+
+    expect(result.current.inputProps.value).toBe("");
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps text typed since the save when that key is removed elsewhere, and saves it on blur", async () => {
+    const { result, save, onSaved, load } = setup();
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(1));
+    typeKey(result, "abcdef123456");
+    act(() => result.current.inputProps.onBlur());
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    const [, forget] = onSaved.mock.calls[0] ?? [];
+    typeKey(result, "newkey987654");
+
+    act(() => forget());
+    expect(result.current.inputProps.value).toBe("newkey987654");
+    act(() => result.current.inputProps.onBlur());
+
+    await waitFor(() => expect(save).toHaveBeenLastCalledWith("newkey987654"));
+    expect(save).toHaveBeenCalledTimes(2);
+  });
 });

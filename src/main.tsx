@@ -4,6 +4,7 @@ import ReactDOM from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import App from "./App";
 import { getDb } from "./db";
+import { warnIfStoredLastfmKeyNeedsPro } from "./features/settings/lib/lastfmProKey";
 import { purgeStrandedServers } from "./features/sync/syncPrune";
 import { carryGenreTree } from "./features/tags/lib/genreTreeCarry";
 import { initLogger } from "./lib/logger";
@@ -45,6 +46,10 @@ const queryClient = new QueryClient({
 void getDb()
   .then((db) => carryGenreTree(db, queryClient))
   .catch((err: unknown) => console.error("startup: failed to carry renamed genre ids:", err));
+
+void warnIfStoredLastfmKeyNeedsPro().catch((err: unknown) =>
+  console.warn("startup: failed to check the Last.fm key:", err),
+);
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>

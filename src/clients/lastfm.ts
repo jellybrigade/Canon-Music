@@ -21,11 +21,14 @@ const MAX_TAGS = 10;
 const MIN_TAG_COUNT_DEFAULT = 5;
 // Last.fm answers "Invalid parameters" for an artist, album or track it doesn't know.
 const LASTFM_ERROR_NOT_FOUND = 6;
+// Every read method answers this, with HTTP 403, to a key whose owner has no Pro subscription.
+const LASTFM_ERROR_PRO_REQUIRED = 33;
 // ≤ 4 req/s to stay well within Last.fm rate limit
 const rateLimit = makeRateLimiter(250);
 
-/** Resolves null when no key is stored; rejects when the secret store is locked or not up yet. */
-export async function getApiKey(): Promise<string | null> {
+/** The key as stored, usable or not, for the settings field. Resolves null when none is stored; rejects
+ * when the secret store is locked or not up yet. */
+export async function getStoredApiKey(): Promise<string | null> {
   try {
     const key = await keychain.get(LASTFM_KEYCHAIN_SERVICE, LASTFM_KEYCHAIN_ACCOUNT);
     if (key) return key;
@@ -69,6 +72,60 @@ export async function setApiKey(key: string): Promise<void> {
   } catch {
     /* ok */
   }
+}
+
+type KeyStanding = "needs_pro" | "not_refused_for_pro" | "unknown";
+
+// Last.fm's codes for "try again later": operation failed, offline, temporarily unavailable, rate limited.
+const LASTFM_TEMPORARY_ERRORS = new Set([8, 11, 16, 29]);
+// An unanswered probe is asked again only after this, so an unreachable Last.fm isn't probed before every lookup.
+const UNKNOWN_STANDING_RETRY_MS = 5 * 60 * 1000;
+
+/** Last.fm's answer for one key, kept for the session; no answer is kept only until `retryAfter`. */
+let keyStanding: { key: string; standing: Promise<KeyStanding>; retryAfter: number } | null = null;
+
+async function probeKeyStanding(apiKey: string): Promise<KeyStanding> {
+  await rateLimit();
+  const url = new URL(LASTFM_BASE);
+  url.searchParams.set("method", "artist.getInfo");
+  url.searchParams.set("artist", "Cher");
+  url.searchParams.set("api_key", apiKey);
+  url.searchParams.set("format", "json");
+  try {
+    const res = await boundedFetch(url.toString());
+    const data: unknown = await res.json();
+    if (typeof data !== "object" || data === null) return "unknown";
+    if ("artist" in data) return "not_refused_for_pro";
+    if (!("error" in data) || typeof data.error !== "number") return "unknown";
+    if (data.error === LASTFM_ERROR_PRO_REQUIRED) return "needs_pro";
+    return LASTFM_TEMPORARY_ERRORS.has(data.error) ? "unknown" : "not_refused_for_pro";
+  } catch {
+    return "unknown";
+  }
+}
+
+/** True only when Last.fm itself says the key needs Pro; anything else (unreachable, another refusal) is not that. */
+export async function lastfmKeyNeedsPro(apiKey: string): Promise<boolean> {
+  if (keyStanding?.key !== apiKey || Date.now() >= keyStanding.retryAfter) {
+    const entry = {
+      key: apiKey,
+      retryAfter: Number.POSITIVE_INFINITY,
+      standing: probeKeyStanding(apiKey).then((standing) => {
+        if (standing === "unknown") entry.retryAfter = Date.now() + UNKNOWN_STANDING_RETRY_MS;
+        return standing;
+      }),
+    };
+    keyStanding = entry;
+  }
+  return (await keyStanding.standing) === "needs_pro";
+}
+
+/** The key lookups use: a key Last.fm refuses for lacking Pro counts as none, so every lookup answers empty
+ * instead of failing and leaving albums due on every launch. */
+async function getApiKey(): Promise<string | null> {
+  const key = await getStoredApiKey();
+  if (!key) return null;
+  return (await lastfmKeyNeedsPro(key)) ? null : key;
 }
 
 export async function getMinTagCount(): Promise<number> {

@@ -1,7 +1,7 @@
 import { AlertCircle, CheckCircle } from "lucide-react";
 import { useRef, useState } from "react";
 import { getFanartApiKey, setFanartApiKey } from "../../clients/fanart";
-import { getApiKey as loadLastfmApiKey, setApiKey as setLastfmApiKey } from "../../clients/lastfm";
+import { getStoredApiKey as loadLastfmApiKey, setApiKey as setLastfmApiKey } from "../../clients/lastfm";
 import { getDb } from "../../db";
 import { useApiKeyField } from "../../hooks/useApiKeyField";
 import { useBoolSetting, useSetting } from "../../hooks/useSetting";
@@ -9,6 +9,7 @@ import { keychain } from "../../lib/keychain";
 import type { Server } from "../../types/server";
 import { CanonIcon } from "../../ui/CanonIcon";
 import { SettingRow } from "../settings/components/SettingRow";
+import { warnIfLastfmKeyNeedsPro } from "../settings/lib/lastfmProKey";
 import { importSettingsFile } from "../settings/lib/settingsBackup";
 import { type AuthMethod, type ConnectionFields, useConnectionTest } from "./useConnectionTest";
 import "../settings/components/SettingsView.css";
@@ -44,7 +45,11 @@ export function Wizard({ onSuccess }: Props) {
   const [altUrl, setAltUrl] = useState("");
 
   // Step 3 fields (optional setup)
-  const lastfmKeyField = useApiKeyField({ load: loadLastfmApiKey, save: setLastfmApiKey });
+  const lastfmKeyField = useApiKeyField({
+    load: loadLastfmApiKey,
+    save: setLastfmApiKey,
+    onSaved: (key, forget) => void warnIfLastfmKeyNeedsPro(key, forget),
+  });
   const fanartKeyField = useApiKeyField({ load: getFanartApiKey, save: setFanartApiKey });
   const [autoCheck, setAutoCheck] = useBoolSetting("updates.auto_check", false);
   const [intervalMin, setIntervalMin] = useSetting("updates.auto_check_interval_min", "60");
