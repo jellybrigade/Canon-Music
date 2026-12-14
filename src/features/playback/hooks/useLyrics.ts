@@ -23,10 +23,14 @@ async function askEachSpelling<T>(
   credit: string,
   ask: (artist: string) => Promise<T | null>,
   isFound: (answer: T) => boolean,
+  onFailure: (error: unknown) => void,
 ): Promise<T | null | undefined> {
   let anyAskFailed = false;
   for (const artist of new Set([credit, primaryArtistOf(credit) ?? credit])) {
-    const answer = await ask(artist).catch(() => undefined);
+    const answer = await ask(artist).catch((error: unknown) => {
+      onFailure(error);
+      return undefined;
+    });
     if (answer === undefined) anyAskFailed = true;
     else if (answer !== null && isFound(answer)) return answer;
   }
@@ -73,6 +77,9 @@ interface LyricsResult {
   plain: string | null;
   synced: string | null;
   loading: boolean;
+  /** Set when nothing was found and a source could not be asked, so "no lyrics" is not known. */
+  error: Error | null;
+  retry: () => void;
   refresh: () => Promise<void>;
   offsetMs: number;
   setOffsetMs: (ms: number) => Promise<void>;
@@ -102,7 +109,7 @@ export function useLyrics(
           album: track.album ?? "",
           title: overrideTitle,
           durationSec: track.duration ?? null,
-        }).catch(() => null);
+        });
         const plain = result?.plain ?? null;
         const synced = result?.synced ?? null;
         if (plain || synced) {
@@ -133,6 +140,10 @@ export function useLyrics(
       // A null extension list means the probe hasn't answered yet (not asked, not declined);
       // the write below must not record a completed lookup in that case.
       let everySourceAnswered = true;
+      let firstFailure: unknown = null;
+      const noteFailure = (error: unknown) => {
+        firstFailure ??= error;
+      };
       if (serverWithCredential) {
         const { server, credential } = serverWithCredential;
         const extensions = await getStoredOpenSubsonicExtensions(server.id);
@@ -145,7 +156,10 @@ export function useLyrics(
               credential,
               navTrackId,
               server.alt_url ?? undefined,
-            ).catch(() => undefined)
+            ).catch((error: unknown) => {
+              noteFailure(error);
+              return undefined;
+            })
           : null;
         if (serverLyrics === undefined) everySourceAnswered = false;
         if (serverLyrics && (serverLyrics.plain || serverLyrics.synced)) {
@@ -163,13 +177,17 @@ export function useLyrics(
         }
       }
 
-      if (!track.artist || !track.album) return { plain: null, synced: null };
+      if (!track.artist || !track.album) {
+        if (firstFailure !== null) throw firstFailure;
+        return { plain: null, synced: null };
+      }
 
       const album = track.album;
       const lrclibResult = await askEachSpelling(
         track.artist,
         (artist) => fetchLyrics({ artist, album, title: track.title, durationSec: track.duration ?? null }),
         (result) => Boolean(result.plain || result.synced),
+        noteFailure,
       );
       if (lrclibResult === undefined) everySourceAnswered = false;
 
@@ -182,6 +200,7 @@ export function useLyrics(
           track.artist,
           (artist) => fetchLyricsOvh(artist, track.title),
           (lyrics) => lyrics.length > 0,
+          noteFailure,
         );
         if (ovhPlain === undefined) everySourceAnswered = false;
         if (ovhPlain) {
@@ -204,10 +223,13 @@ export function useLyrics(
         [track.id, plain, synced, storedSource],
       );
 
+      if (!plain && !synced && firstFailure !== null) throw firstFailure;
       return { plain, synced };
     },
     staleTime: Infinity,
     gcTime: 5 * 60 * 1000,
+    // A failed source already waited out its own timeout; the panel offers Try again instead.
+    retry: false,
   });
 
   const refresh = useCallback(async () => {
@@ -270,6 +292,8 @@ export function useLyrics(
     plain: query.data?.plain ?? null,
     synced: query.data?.synced ?? null,
     loading: query.isFetching,
+    error: query.error,
+    retry: () => void query.refetch(),
     refresh,
     offsetMs,
     setOffsetMs,

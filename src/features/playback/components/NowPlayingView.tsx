@@ -94,6 +94,8 @@ export function NowPlayingView({
     plain: lyricsPlain,
     synced: lyricsSynced,
     loading: lyricsLoading,
+    error: lyricsError,
+    retry: retryLyrics,
     refresh: lyricsRefresh,
     offsetMs: lyricsOffsetMs,
     setOffsetMs: setLyricsOffsetMs,
@@ -401,6 +403,8 @@ export function NowPlayingView({
                 lyricsLines={lyricsLines}
                 lyricsPlain={lyricsPlain}
                 lyricsLoading={lyricsLoading}
+                lyricsError={lyricsError}
+                onRetryLyrics={retryLyrics}
                 lyricsOffsetMs={lyricsOffsetMs}
                 lyricsSearchOpen={lyricsSearchOpen}
                 lyricsSearchArtist={lyricsSearchArtist}
