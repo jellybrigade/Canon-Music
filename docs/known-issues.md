@@ -54,7 +54,7 @@ Classes a sweep test guards have no entry: see `src/lib/*Guard.test.ts`, `server
 - **Partial delete from an ordered table needs a renumber.** `playlist_tracks.position` gaps; `resolveResumeIndex` follows ids; `playlist_append_tracks` is one transaction. grep: `MAX\(position\)`
 - **Keychain reads: once, and retried.** Pass the credential as a param; a locked store at autostart is transient (retry ladder + Try again). grep: `keychain\.get|get_credential|retry: false`
 - **A skip fast-path freezes columns only it writes.** `songExists` probes three ids, an unfinished forced pass stays marked (`trackPassPendingKey`); `healTracksFts` reindexes; resume via `tracks_read_scan`.
-- **A server-assigned id is a cache, not an identity.** `planTrackIdRemap` pairs by `file_path`, `remap_track_ids` carries keyed rows, all album upserts use `writeAlbumTracks`. grep: `insertTracksBatch\(|SET id = `
+- **A server-assigned id is a cache, not an identity.** `planTrackIdRemap` pairs by `file_path` in the album, then across (`carryAcrossAlbums`); upserts use `writeAlbumTracks`. grep: `insertTracksBatch\(|SET id = `
 - **Per-statement conflict handling decides per statement.** `OR IGNORE` moved children onto a refused row; `OR REPLACE` resets unnamed columns; `writeFileGenres` deletes the diff. grep: `INSERT OR REPLACE`
 - **Errors keep their code.** Every envelope failure throws `SubsonicError`; `checkEnvelope` records 40/44 per server; flush drops 70, breaks on 40/41/50. grep: `throw new Error\(.*error\?\.message`
 - **Effects and queries must gate on what they use.** An effect bailing on an unfilled ref never runs (`useMeasuredElement`); local queries don't wait on the network credential; repairs mark the id first.

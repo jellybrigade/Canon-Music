@@ -346,6 +346,7 @@ pub fn run() {
             library_write::tag_mappings::set_rap_to_hip_hop,
             library_write::user_tree::delete_user_tree_node,
             library_write::track_remap::remap_track_ids,
+            library_write::track_remap::carry_track_rows,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

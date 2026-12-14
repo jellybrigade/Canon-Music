@@ -5,10 +5,11 @@ import { executeIdChunks, SQLITE_MAX_VARIABLES } from "../../lib/dbBatch";
 import { forYouLocksKey } from "../../lib/forYouGroups";
 import { artistInLibrarySql } from "../../lib/libraryArtists";
 import { openSubsonicExtensionsKey, trackPassPendingKey } from "../../lib/sessionStateKeys";
+import type { MirroredTrackRow } from "./trackRemap";
 
 // Which tables carry track-keyed rows, and why the user's own rows are spared, is
 // db/trackIdTables.ts. album_identity/album_user_genres/album_cover_overrides are spared for the same reason.
-async function deleteTracksByIds(db: Database, trackIds: readonly string[]): Promise<void> {
+export async function deleteTracksByIds(db: Database, trackIds: readonly string[]): Promise<void> {
   if (trackIds.length === 0) return;
   const statements = [
     ...prunedTrackIdTables().map((entry) => (ph: string) => deleteTrackRowsSql(entry, ph)),
@@ -127,22 +128,46 @@ export async function pruneAlbumTracks(
   albumDbId: string,
   keepTrackIds: readonly string[],
 ): Promise<number> {
-  // An album that returned no tracks is far more likely a server hiccup than a
-  // genuinely empty album, and `NOT IN ()` cannot be expressed anyway.
-  if (keepTrackIds.length === 0) return 0;
-  // A NOT IN cannot be chunked without each chunk deleting what the others keep.
-  // Real album track lists are orders of magnitude below the ceiling; if one
-  // somehow is not, skip the prune rather than corrupt the table.
-  if (keepTrackIds.length >= SQLITE_MAX_VARIABLES - 1) return 0;
-  const placeholders = keepTrackIds.map(() => "?").join(", ");
-  const stale = await db.select<{ id: string }[]>(
-    `SELECT id FROM tracks WHERE album_id = ? AND id NOT IN (${placeholders})`,
-    [albumDbId, ...keepTrackIds],
-  );
-  if (stale.length === 0) return 0;
+  const stale = await staleAlbumTracks(db, albumDbId, keepTrackIds);
   await deleteTracksByIds(
     db,
     stale.map((r) => r.id),
   );
   return stale.length;
+}
+
+/** The album's stored tracks the server no longer lists in it, for a caller that deletes them later. */
+export async function staleAlbumTracks(
+  db: Database,
+  albumDbId: string,
+  keepTrackIds: readonly string[],
+): Promise<MirroredTrackRow[]> {
+  // An album that returned no tracks is far more likely a server hiccup than a
+  // genuinely empty album, and `NOT IN ()` cannot be expressed anyway.
+  if (keepTrackIds.length === 0) return [];
+  // A NOT IN cannot be chunked without each chunk deleting what the others keep.
+  // Real album track lists are orders of magnitude below the ceiling; if one
+  // somehow is not, skip the prune rather than corrupt the table.
+  if (keepTrackIds.length >= SQLITE_MAX_VARIABLES - 1) return [];
+  const placeholders = keepTrackIds.map(() => "?").join(", ");
+  return db.select<MirroredTrackRow[]>(
+    `SELECT id, file_path FROM tracks WHERE album_id = ? AND id NOT IN (${placeholders}) ORDER BY id`,
+    [albumDbId, ...keepTrackIds],
+  );
+}
+
+/** Every stored track of these albums, read before `pruneAlbums` takes them. */
+export async function tracksOfAlbums(db: Database, albumIds: readonly string[]): Promise<MirroredTrackRow[]> {
+  const rows: MirroredTrackRow[] = [];
+  const chunkSize = SQLITE_MAX_VARIABLES - 1;
+  for (let start = 0; start < albumIds.length; start += chunkSize) {
+    const chunk = albumIds.slice(start, start + chunkSize);
+    rows.push(
+      ...(await db.select<MirroredTrackRow[]>(
+        `SELECT id, file_path FROM tracks WHERE album_id IN (${chunk.map(() => "?").join(", ")}) ORDER BY id`,
+        chunk,
+      )),
+    );
+  }
+  return rows;
 }

@@ -20,8 +20,8 @@ import { scanForIssues } from "../tags/lib/tagIssues";
 import { rebuildTagVocabCache } from "../tags/lib/tagNormalize";
 import { syncLoved } from "./syncLoved";
 import { syncPlaylists } from "./syncPlaylists";
-import { carryPinnedArtistCase, pruneAlbums, pruneAlbumTracks } from "./syncPrune";
-import { healTracksFts, rebuildTracksFts, writeAlbumTracks } from "./syncTracks";
+import { carryPinnedArtistCase, deleteTracksByIds, pruneAlbums, staleAlbumTracks, tracksOfAlbums } from "./syncPrune";
+import { carryAcrossAlbums, healTracksFts, rebuildTracksFts, writeAlbumTracks } from "./syncTracks";
 import {
   clearSyncWatermark,
   isTrackPassPending,
@@ -32,6 +32,7 @@ import {
   scanIdentity,
   watermarkMoved,
 } from "./syncWatermark";
+import type { FetchedTrackIdentity, MirroredTrackRow } from "./trackRemap";
 
 // Navidrome passes the files' tag through; anything else would end up in a MusicBrainz URL path.
 
@@ -335,13 +336,10 @@ export async function syncLibrary(
   let prunedTracks = 0;
   let remappedTracks = 0;
   // A quick run holds only the newest albums, so "not listed" says nothing about the rest.
-  if (!isQuick && albums.length > 0 && staleAlbumIds.length > 0) {
-    await pruneAlbums(db, staleAlbumIds);
-    prunedAlbums = staleAlbumIds.length;
-    // artists is a GROUP BY over albums, so losing albums can drop an artist
-    // outright or change an album_count.
-    artistsDirty = true;
-  }
+  // Pruned after the track pass, which may pair their tracks with ones that arrived elsewhere.
+  const albumsToPrune = !isQuick && albums.length > 0 ? staleAlbumIds : [];
+  const staleTracks: MirroredTrackRow[] = [];
+  const arrivedTracks: FetchedTrackIdentity[] = [];
 
   // `done` counts attempts, not successes (failures are separately reported as `failedAlbums`).
   // Gated on outstanding work, not the album upsert, since an unchanged album can still need a track pass.
@@ -398,11 +396,14 @@ export async function syncLibrary(
       hasStoredTracks: existingTrackCount > 0,
     });
     remappedTracks += written.carried;
+    arrivedTracks.push(...written.arrived);
     if (existingTrackCount > 0) {
-      prunedTracks += await pruneAlbumTracks(
-        db,
-        albumDbId,
-        tracks.map((t) => `${server.id}:${t.id}`),
+      staleTracks.push(
+        ...(await staleAlbumTracks(
+          db,
+          albumDbId,
+          tracks.map((t) => `${server.id}:${t.id}`),
+        )),
       );
     }
     fetchedCount++;
@@ -411,6 +412,23 @@ export async function syncLibrary(
     if (fetchedCount === 1 || fetchedCount % BATCH_NOTIFY_INTERVAL === 0) {
       reportProgress(attemptedCount);
     }
+  }
+
+  // After the loop, a stop included: a track whose id and album both changed only pairs once
+  // every album read this run has been written.
+  const prunedAlbumTracks = albumsToPrune.length > 0 ? await tracksOfAlbums(db, albumsToPrune) : [];
+  remappedTracks += await carryAcrossAlbums([...staleTracks, ...prunedAlbumTracks], arrivedTracks);
+  await deleteTracksByIds(
+    db,
+    staleTracks.map((row) => row.id),
+  );
+  prunedTracks = staleTracks.length;
+  if (albumsToPrune.length > 0) {
+    await pruneAlbums(db, albumsToPrune);
+    prunedAlbums = albumsToPrune.length;
+    // artists is a GROUP BY over albums, so losing albums can drop an artist
+    // outright or change an album_count.
+    artistsDirty = true;
   }
 
   // Written after the loop, early break included, since progress kept only by a pass that

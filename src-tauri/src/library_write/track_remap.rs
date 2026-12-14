@@ -32,6 +32,44 @@ pub fn remap_track_ids(
     state.with_conn(&app, |conn| remap_track_ids_in(conn, &remaps))
 }
 
+/// For a track the sync paired across albums: its new row was written this run, under another
+/// album, so only the keyed rows move (one transaction); the old track row is left to the prune.
+#[tauri::command]
+pub fn carry_track_rows(
+    app: tauri::AppHandle,
+    state: tauri::State<LibraryWriteStore>,
+    remaps: Vec<TrackIdRemap>,
+) -> Result<u32, String> {
+    state.with_conn(&app, |conn| carry_track_rows_in(conn, &remaps))
+}
+
+fn carry_track_rows_in(conn: &mut Connection, remaps: &[TrackIdRemap]) -> Result<u32, String> {
+    if remaps.is_empty() {
+        return Ok(0);
+    }
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    {
+        let mut carry_rows = REMAPPED_TRACK_ID_TABLES
+            .iter()
+            .map(|(table, column)| {
+                tx.prepare(&format!(
+                    "UPDATE OR IGNORE {table} SET {column} = ?2 WHERE {column} = ?1"
+                ))
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        for remap in remaps {
+            for carry in &mut carry_rows {
+                carry
+                    .execute(rusqlite::params![remap.old_id, remap.new_id])
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(u32::try_from(remaps.len()).unwrap_or(u32::MAX))
+}
+
 /// Carry every row keyed to `old_id` onto `new_id` in one transaction, then rewrite the track
 /// row. A destination id that already exists is refused per track up front, since tables
 /// without a unique track key would otherwise move under `UPDATE OR IGNORE` anyway.
@@ -248,6 +286,47 @@ mod tests {
                 "{table} left the stale row where the prune finds it"
             );
         }
+    }
+
+    #[test]
+    fn carries_rows_onto_a_fresh_row_and_leaves_the_old_track_row_for_the_prune() {
+        let mut conn = remap_fixture_conn();
+        seed_track(&conn, "srv:old");
+        conn.execute_batch(
+            "INSERT INTO tracks (id, album_id, file_path) VALUES ('srv:new', 'alb-2', '/m/srv:old.flac');
+             INSERT INTO track_tags VALUES ('srv:new', 'genre', 'Jazz', 'server');",
+        )
+        .expect("fresh row");
+
+        let carried =
+            carry_track_rows_in(&mut conn, &[remap("srv:old", "srv:new")]).expect("carry");
+
+        assert_eq!(carried, 1);
+        assert_eq!(
+            rows_keyed_to(&conn, "srv:new").len(),
+            REMAPPED_TRACK_ID_TABLES.len()
+        );
+        // The fresh row's own tag wins the unique key; the old copy stays for the prune.
+        assert_eq!(
+            rows_keyed_to(&conn, "srv:old"),
+            vec!["track_tags".to_string()]
+        );
+        let album: String = conn
+            .query_row(
+                "SELECT album_id FROM tracks WHERE id = ?",
+                ["srv:new"],
+                |r| r.get(0),
+            )
+            .expect("fresh row kept");
+        assert_eq!(album, "alb-2");
+        let old_rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM tracks WHERE id = ?",
+                ["srv:old"],
+                |r| r.get(0),
+            )
+            .expect("count");
+        assert_eq!(old_rows, 1);
     }
 
     #[test]

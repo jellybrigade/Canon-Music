@@ -852,6 +852,75 @@ describe("syncLibrary track id remap", () => {
     ]);
   });
 
+  /** Stands in for `carry_track_rows`: keyed rows move, the old track row stays for the prune. */
+  function armCarry(): { calls: { oldId: string; newId: string }[][] } {
+    const calls: { oldId: string; newId: string }[][] = [];
+    onInvoke("carry_track_rows", (args) => {
+      const { remaps } = args as { remaps: { oldId: string; newId: string }[] };
+      calls.push(remaps);
+      for (const { oldId, newId } of remaps) {
+        for (const { table, column } of remappedTrackIdTables()) {
+          db().raw.prepare(`UPDATE OR IGNORE ${table} SET ${column} = ? WHERE ${column} = ?`).run(newId, oldId);
+        }
+      }
+      return remaps.length;
+    });
+    return { calls };
+  }
+
+  it("carries a track whose id and album both changed, when the old album is gone", async () => {
+    await seedOneTrack();
+    armRemap();
+    const { calls } = armCarry();
+    const heard: (readonly TrackIdRemap[])[] = [];
+    const unsubscribe = subscribeTrackIdRemaps((remaps) => heard.push(remaps));
+
+    serveLibrary([album("al-2", { songCount: 1 })], { "al-2": [track("t1-new", "al-2", { path: "/m/1.flac" })] });
+    const result = await syncLibrary(server(), CRED);
+    unsubscribe();
+
+    expect(calls).toEqual([[{ oldId: `${SRV}:t1`, newId: `${SRV}:t1-new` }]]);
+    expect(result.remappedTracks).toBe(1);
+    expect(await ids("SELECT id FROM tracks")).toEqual([`${SRV}:t1-new`]);
+    expect(await ids("SELECT track_id AS id FROM lyrics")).toEqual([`${SRV}:t1-new`]);
+    expect(heard).toEqual([[{ oldId: `${SRV}:t1`, newId: `${SRV}:t1-new` }]]);
+  });
+
+  it("carries a track that moved to another listed album under a new id", async () => {
+    serveLibrary([album("al-1", { songCount: 2 }), album("al-2", { songCount: 1 })], {
+      "al-1": [track("t1", "al-1", { path: "/m/1.flac" }), track("t2", "al-1", { path: "/m/2.flac" })],
+      "al-2": [track("t3", "al-2", { path: "/m/3.flac" })],
+    });
+    await syncLibrary(server(), CRED);
+    db().raw.exec(
+      `INSERT INTO lyrics (track_id, plain, source, fetched_at) VALUES ('${SRV}:t2', 'la', 'lrclib', '2026-01-01')`,
+    );
+    armRemap();
+    const { calls } = armCarry();
+
+    serveLibrary([album("al-1", { songCount: 1 }), album("al-2", { songCount: 2 })], {
+      "al-1": [track("t1", "al-1", { path: "/m/1.flac" })],
+      "al-2": [track("t3", "al-2", { path: "/m/3.flac" }), track("t2-new", "al-2", { path: "/m/2.flac" })],
+    });
+    await syncLibrary(server(), CRED);
+
+    expect(calls).toEqual([[{ oldId: `${SRV}:t2`, newId: `${SRV}:t2-new` }]]);
+    expect(await ids("SELECT id FROM tracks ORDER BY id")).toEqual([`${SRV}:t1`, `${SRV}:t2-new`, `${SRV}:t3`]);
+    expect(await ids("SELECT track_id AS id FROM lyrics")).toEqual([`${SRV}:t2-new`]);
+  });
+
+  it("asks nothing across albums when no track changed both id and album", async () => {
+    await seedOneTrack();
+    const { calls } = armCarry();
+
+    serveLibrary([album("al-1", { songCount: 2, created: "2026-02-02T00:00:00Z" })], {
+      "al-1": [track("t1", "al-1", { path: "/m/1.flac" }), track("t9", "al-1", { path: "/m/9.flac" })],
+    });
+    await syncLibrary(server(), CRED);
+
+    expect(calls).toEqual([]);
+  });
+
   it("tells the player which tracks moved, so a queue holding the old ids still plays", async () => {
     await seedOneTrack();
     armRemap();
