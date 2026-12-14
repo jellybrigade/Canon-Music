@@ -8,6 +8,7 @@ import "./UpdatePrompt.css";
 import { boundedFetch } from "../clients/boundedFetch";
 import { errorMessage } from "../lib/errorMessage";
 import { plural } from "../lib/plural";
+import { semverCompare } from "../lib/semver";
 
 interface ChangelogSection {
   heading: string;
@@ -40,14 +41,22 @@ function parseChangelog(body: string): ChangelogSection[] | null {
   return sections.length > 0 ? sections : null;
 }
 
-function semverCompare(a: string, b: string): number {
-  const pa = a.replace(/^v/, "").split(".").map(Number);
-  const pb = b.replace(/^v/, "").split(".").map(Number);
-  for (let i = 0; i < 3; i++) {
-    const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
-    if (diff !== 0) return diff;
-  }
-  return 0;
+interface Release {
+  tag_name: string;
+  body: string;
+}
+
+// The feed is a third-party response: a release without a string tag is dropped, a missing body reads as empty.
+function releaseFrom(value: unknown): Release | null {
+  if (typeof value !== "object" || value === null) return null;
+  if (!("tag_name" in value) || typeof value.tag_name !== "string") return null;
+  const body = "body" in value && typeof value.body === "string" ? value.body : "";
+  return { tag_name: value.tag_name, body };
+}
+
+function releasesFrom(json: unknown): Release[] {
+  if (!Array.isArray(json)) return [];
+  return json.map(releaseFrom).filter((release) => release !== null);
 }
 
 const SECTION_COLORS: Record<string, string> = {
@@ -69,12 +78,14 @@ export function UpdatePrompt({ update, onDismiss }: Props) {
   const [changelogs, setChangelogs] = useState<VersionChangelog[] | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
     void (async () => {
       try {
         const currentVersion = await getVersion();
         const resp = await boundedFetch("https://api.github.com/repos/jellybrigade/Canon-Music/releases?per_page=50");
         if (!resp.ok) throw new Error("fetch failed");
-        const releases = (await resp.json()) as { tag_name: string; body: string }[];
+        const releases = releasesFrom(await resp.json());
+        if (cancelled) return;
 
         const filtered = releases
           .filter((r) => {
@@ -87,8 +98,8 @@ export function UpdatePrompt({ update, onDismiss }: Props) {
           setChangelogs(
             filtered.map((r) => ({
               version: r.tag_name.replace(/^v/, ""),
-              sections: parseChangelog(r.body ?? ""),
-              raw: r.body ?? "",
+              sections: parseChangelog(r.body),
+              raw: r.body,
             })),
           );
           return;
@@ -97,7 +108,7 @@ export function UpdatePrompt({ update, onDismiss }: Props) {
         // fall through to default
       }
 
-      if (update.body) {
+      if (!cancelled && update.body) {
         setChangelogs([
           {
             version: update.version,
@@ -107,6 +118,9 @@ export function UpdatePrompt({ update, onDismiss }: Props) {
         ]);
       }
     })();
+    return () => {
+      cancelled = true;
+    };
   }, [update.version, update.body]);
 
   async function handleInstall() {
