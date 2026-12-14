@@ -11,7 +11,6 @@ import {
   SkipBack,
   SkipForward,
   Star,
-  Timer,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { fetchTrackRating, setRating } from "../../../clients/navidrome";
@@ -25,7 +24,6 @@ import { QK } from "../../../lib/queryKeys";
 import { useClickOutside } from "../../../ui/useClickOutside";
 import { RadioButton } from "../../radio/components/RadioButton";
 import { popoverAbove } from "../lib/popoverAbove";
-import { sleepTimerCountdown } from "../lib/sleepTimer";
 import { usePlayerStore } from "../store/player";
 import { isNextDisabled, repeatModeLabel } from "../store/playerTypes";
 import { BackgroundActivity } from "./BackgroundActivity";
@@ -33,6 +31,7 @@ import { BottomNotices } from "./BottomNotices";
 import { PlayerMoreControls } from "./PlayerMoreControls";
 import { PlayerProgress } from "./PlayerProgress";
 import { PlayPauseButton } from "./PlayPauseButton";
+import { SleepTimerButton } from "./SleepTimerButton";
 import { SleepTimerPopover } from "./SleepTimerPopover";
 import { VolumeControl } from "./VolumeControl";
 import "./PlayerBar.css";
@@ -81,8 +80,7 @@ export function PlayerBar({ onNowPlaying, onOpenResync, onSelectArtist, onSelect
   const toggleShuffle = usePlayerStore((s) => s.toggleShuffle);
   const { lovedTrackIds, toggleTrackLove } = useLoved();
 
-  const sleepTimerEndsAt = usePlayerStore((s) => s.sleepTimerEndsAt);
-  const sleepTimerEndOfTrack = usePlayerStore((s) => s.sleepTimerEndOfTrack);
+  const timerActive = usePlayerStore((s) => s.sleepTimerEndsAt !== null || s.sleepTimerEndOfTrack);
 
   const castDevice = usePlayerStore((s) => s.castDevice);
   const availableRenderers = usePlayerStore((s) => s.availableRenderers);
@@ -103,7 +101,6 @@ export function PlayerBar({ onNowPlaying, onOpenResync, onSelectArtist, onSelect
   const [timerPopoverPos, setTimerPopoverPos] = useState<{ right: number; bottom: number } | null>(null);
   const timerBtnRef = useRef<HTMLButtonElement>(null);
   const timerPopoverRef = useRef<HTMLDivElement>(null);
-  const [remaining, setRemaining] = useState("");
 
   const [hoverRating, setHoverRating] = useState(0);
   const ratingDebounce = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -171,21 +168,6 @@ export function PlayerBar({ onNowPlaying, onOpenResync, onSelectArtist, onSelect
 
   useClickOutside([artPopoverRef, artThumbRef], () => setArtOpen(false), artOpen);
 
-  // Sleep timer countdown display
-  useEffect(() => {
-    if (sleepTimerEndsAt === null) {
-      setRemaining("");
-      return;
-    }
-    const endsAt = sleepTimerEndsAt;
-    function tick() {
-      setRemaining(sleepTimerCountdown(endsAt, Date.now()));
-    }
-    tick();
-    const id = setInterval(tick, 1000);
-    return () => clearInterval(id);
-  }, [sleepTimerEndsAt]);
-
   useClickOutside([timerPopoverRef, timerBtnRef], () => setTimerOpen(false), timerOpen);
   useClickOutside([castPopoverRef, castBtnRef], () => setCastOpen(false), castOpen);
 
@@ -203,8 +185,6 @@ export function PlayerBar({ onNowPlaying, onOpenResync, onSelectArtist, onSelect
       );
     }, 200);
   }
-
-  const timerActive = sleepTimerEndsAt !== null || sleepTimerEndOfTrack;
 
   const repeatLabel = repeatModeLabel(repeat);
   const shuffleLabel = isShuffled ? "Shuffle on" : "Shuffle off";
@@ -338,22 +318,13 @@ export function PlayerBar({ onNowPlaying, onOpenResync, onSelectArtist, onSelect
               </>
             )}
             <RadioButton />
-            <button
-              ref={timerBtnRef}
-              className={`player-btn player-btn--icon player-btn--hide-narrow${timerActive ? " player-btn--active" : ""}`}
-              onClick={() => {
+            <SleepTimerButton
+              buttonRef={timerBtnRef}
+              onToggle={() => {
                 if (timerBtnRef.current) setTimerPopoverPos(popoverAbove(timerBtnRef.current));
                 setTimerOpen((o) => !o);
               }}
-              title={sleepTimerEndOfTrack ? "End of track" : remaining || "Sleep timer"}
-              aria-label="Sleep timer"
-            >
-              {timerActive && remaining ? (
-                <span className="player-timer-remaining">{remaining}</span>
-              ) : (
-                <Timer size={18} />
-              )}
-            </button>
+            />
             <button
               ref={castBtnRef}
               className={`player-btn player-btn--icon player-btn--hide-narrow${castDevice ? " player-btn--active" : ""}`}
@@ -377,7 +348,6 @@ export function PlayerBar({ onNowPlaying, onOpenResync, onSelectArtist, onSelect
             </button>
             <VolumeControl className="player-volume" iconSize={18} />
             <PlayerMoreControls
-              timerLabel={remaining}
               isTimerActive={timerActive}
               castDeviceName={castDevice?.name ?? null}
               onOpenTimer={(anchor) => {

@@ -18,7 +18,6 @@ interface Handlers {
   onOpenTimer?: (anchor: HTMLElement) => void;
   onOpenCast?: (anchor: HTMLElement) => void;
   onNowPlaying?: () => void;
-  timerLabel?: string;
   isTimerActive?: boolean;
   castDeviceName?: string | null;
 }
@@ -27,7 +26,6 @@ function controls({
   onOpenTimer = () => {},
   onOpenCast = () => {},
   onNowPlaying = () => {},
-  timerLabel = "",
   isTimerActive = false,
   castDeviceName = null,
 }: Handlers = {}) {
@@ -36,7 +34,6 @@ function controls({
       onOpenTimer={onOpenTimer}
       onOpenCast={onOpenCast}
       onNowPlaying={onNowPlaying}
-      timerLabel={timerLabel}
       isTimerActive={isTimerActive}
       castDeviceName={castDeviceName}
     />
@@ -78,9 +75,11 @@ describe("PlayerMoreControls", () => {
   });
 
   it("shows the timer and cast state beside their rows", () => {
-    mount({ timerLabel: "23:10", isTimerActive: true, castDeviceName: "Living room" });
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    act(() => usePlayerStore.getState().setSleepTimer(15));
+    mount({ isTimerActive: true, castDeviceName: "Living room" });
     fireEvent.click(moreButton());
-    expect(rowNamed("Sleep timer").querySelector(".player-more-row__state")!.textContent).toBe("23:10");
+    expect(rowNamed("Sleep timer").querySelector(".player-more-row__state")!.textContent).toBe("15:00");
     expect(rowNamed("Cast").querySelector(".player-more-row__state")!.textContent).toBe("Living room");
   });
 
