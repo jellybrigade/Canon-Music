@@ -2,11 +2,6 @@ import { errorMessage } from "../lib/errorMessage";
 import { keychain, SECRET_STORE_UNAVAILABLE } from "../lib/keychain";
 import { boundedNativeFetch } from "./boundedFetch";
 
-interface FanartArtistResponse {
-  artistthumb?: { url: string }[];
-  artistbackground?: { url: string }[];
-}
-
 /** Resolves null when no key is stored; rejects when the secret store is locked or not up yet. */
 export async function getFanartApiKey(): Promise<string | null> {
   try {
@@ -42,8 +37,18 @@ export async function fetchFanartTvImageByMbid(mbid: string, apiKey: string): Pr
   );
   if (res.status === 404 || res.status === 401 || res.status === 403) return null;
   if (!res.ok) throw new Error(`fanart.tv returned ${res.status}`);
-  const data = (await res.json()) as FanartArtistResponse;
-  return data.artistthumb?.[0]?.url ?? data.artistbackground?.[0]?.url ?? null;
+  const data: unknown = await res.json();
+  return firstHttpsUrl(data, "artistthumb") ?? firstHttpsUrl(data, "artistbackground");
+}
+
+function firstHttpsUrl(data: unknown, list: string): string | null {
+  const entries = isRecord(data) ? data[list] : undefined;
+  if (!Array.isArray(entries)) return null;
+  for (const entry of entries) {
+    const url = isRecord(entry) ? entry.url : undefined;
+    if (typeof url === "string" && url.startsWith("https://")) return url;
+  }
+  return null;
 }
 
 export interface FanartAlbumCover {
