@@ -1,7 +1,6 @@
 import { getDb } from "../db";
 import { readSignalCache, writeSignalCache } from "../db/radioSignalCache";
-import type { TagKind } from "../features/tags/lib/canonicalize";
-import { canonicalKey } from "../features/tags/lib/canonicalize";
+import { type CanonTree, canonicalKey, getCanonTree, type TagKind } from "../features/tags/lib/canonicalize";
 import { errorMessage } from "../lib/errorMessage";
 import { keychain, SECRET_STORE_UNAVAILABLE } from "../lib/keychain";
 import { parseNumberOr } from "../lib/numberSetting";
@@ -184,12 +183,12 @@ export async function fetchTrackTags(artist: string, track: string): Promise<Las
   if (!apiKey) throw new Error("Last.fm API key not configured");
   const minCount = await getMinTagCount();
   const tags = await fetchTags("track.getTopTags", { artist, track }, apiKey, minCount);
+  const tree = await getCanonTree();
   const genres: string[] = [];
   const moods: string[] = [];
   for (const t of tags) {
-    const kind = await classifyTag(t);
-    if (kind === "genre") genres.push(t);
-    else if (kind === "mood") moods.push(t);
+    if (classifyTag(tree, t) === "mood") moods.push(t);
+    else genres.push(t);
   }
   return { genres, moods };
 }
@@ -350,6 +349,18 @@ export interface SimilarTrackEntry {
   match: number;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+/** One entry of track.getSimilar, or none when it names no artist or title. */
+function similarTrackEntry(entry: unknown): SimilarTrackEntry[] {
+  if (!isRecord(entry) || typeof entry.name !== "string") return [];
+  const artist = isRecord(entry.artist) ? entry.artist.name : undefined;
+  if (typeof artist !== "string") return [];
+  return [{ artist, title: entry.name, match: typeof entry.match === "number" ? entry.match : 0 }];
+}
+
 export async function fetchSimilarTracks(artist: string, title: string): Promise<SimilarTrackEntry[]> {
   const cacheKey = `track.getSimilar:${artist.toLowerCase()}:${title.toLowerCase()}`;
   const cached = await readSignalCache<SimilarTrackEntry[]>(cacheKey);
@@ -371,15 +382,11 @@ export async function fetchSimilarTracks(artist: string, title: string): Promise
     const res = await boundedFetch(url.toString());
     if (!res.ok) return [];
     const data = (await res.json()) as {
-      similartracks?: { track?: Array<{ name: string; artist: { name: string }; match: number }> };
+      similartracks?: { track?: unknown[] };
       error?: number;
     };
     if (data.error) return [];
-    const result = (data.similartracks?.track ?? []).map((t) => ({
-      artist: t.artist.name,
-      title: t.name,
-      match: t.match || 0,
-    }));
+    const result = (data.similartracks?.track ?? []).flatMap(similarTrackEntry);
     await writeSignalCache(cacheKey, result);
     return result;
   } catch {
@@ -525,18 +532,9 @@ export async function fetchTrackAlbum(artist: string, track: string): Promise<st
   }
 }
 
-// Classify a raw Last.fm tag as genre or mood based on canon tree lookup
-export async function classifyTag(rawTag: string): Promise<TagKind> {
-  const { getCanonTree } = await import("../features/tags/lib/canonicalize");
-  const tree = await getCanonTree();
+// A tag the tree doesn't know counts as a genre; the user can reclassify it in Vocabulary.
+function classifyTag(tree: CanonTree, rawTag: string): TagKind {
   const key = canonicalKey(rawTag);
-
-  const genreNode = tree.nodes.find((n) => n.type === "genre" && n.canonical_key === key);
-  if (genreNode) return "genre";
-
-  const moodNode = tree.nodes.find((n) => n.type === "mood" && n.canonical_key === key);
-  if (moodNode) return "mood";
-
-  // Default: treat as genre if unrecognized (user can reclassify via Vocabulary)
-  return "genre";
+  if (tree.byKindAndKey.get("genre")?.has(key)) return "genre";
+  return tree.byKindAndKey.get("mood")?.has(key) ? "mood" : "genre";
 }
