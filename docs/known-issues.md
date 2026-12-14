@@ -38,7 +38,7 @@ Classes a sweep test guards have no entry: see `src/lib/*Guard.test.ts`, `server
 - **Router callbacks in deps re-arm listeners.** `navigate` changes per location; hold it in a ref. grep: `\}, \[[^]]*(navigate|searchParams|location)`
 - **A module promise memo cleared only on success stays poisoned.** Clear in `catch` under a generation check (exception `dbPromise`); a read during invalidation must not cache. grep: `^let .*Promise<`
 - **A guard keyed on one error type isn't the broad condition.** `apiPost` retries only idempotent calls; every request and media URL tries the route that last answered; `useConnectionTest` pings both.
-- **A reset written in an effect is one commit late.** Store the key with the result, derive `result.key === key ? result : null` (`useTracks`, `useTourEvents`, `usePlaylistResumePoint`).
+- **A reset written in an effect is one commit late.** Store the key with the result, derive `result.key === key ? result : null` (`useTracks`, `useTourEvents`, `usePlaylistResumePoint`) or key the child (`TourCard`).
 - **One-shot reports of live state go wrong once it moves.** `useScrobble` now-playing gates on `isPlaying`; `useRadio` needs `hasPlayedRef`; a restored queue isn't news (`useQueueSync` waits for a play).
 
 ## Data / SQL / sync

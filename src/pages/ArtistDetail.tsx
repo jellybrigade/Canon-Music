@@ -14,7 +14,7 @@ import {
 } from "../features/enrichment/hooks/useArtistAliases";
 import { useEnrichArtist } from "../features/enrichment/hooks/useEnrichArtist";
 import { useSimilarInLibrary } from "../features/enrichment/hooks/useSimilarInLibrary";
-import { useTourEvents } from "../features/enrichment/hooks/useTourEvents";
+import { useTourDates } from "../features/enrichment/hooks/useTourDates";
 import { artistFactsLine, storedArtistFacts } from "../features/enrichment/lib/artistFacts";
 import { usePlayerStore } from "../features/playback/store/player";
 import { useStartRadio } from "../features/radio/hooks/useStartRadio";
@@ -22,7 +22,6 @@ import { useArtistAlbums } from "../hooks/useArtistAlbums";
 import { resolveArtistImageUrl, useArtistImageMap } from "../hooks/useArtistImageCache";
 import { useLoved } from "../hooks/useLoved";
 import type { ServerWithCredential } from "../hooks/useServer";
-import { useBoolSetting } from "../hooks/useSetting";
 import { extractAccent } from "../lib/artColor";
 import { mostPlayedHere } from "../lib/artistRanking";
 import { plural } from "../lib/plural";
@@ -96,8 +95,7 @@ export function ArtistDetail({ artist, serverWithCredential, onClose, onSelectAl
   const [activeReleaseGroup, setActiveReleaseGroup] = useState<ReleaseGroup | null>(null);
   const [similarTab, setSimilarTab] = useState<"in" | "out">("in");
 
-  const [bandsintownEnabled, setBandsintownEnabled] = useBoolSetting("enrichment.bandsintown_enabled", false);
-  const { events: tourEvents, isLoading: tourLoading } = useTourEvents(artist.name, bandsintownEnabled);
+  const tourDates = useTourDates(artist.name);
 
   const { data: canonicalOf, isPending: canonicalOfPending } = useArtistCanonicalOf(artist.name);
   // Decorative: unreadable aliases hide the badge and chip row.
@@ -552,13 +550,7 @@ export function ArtistDetail({ artist, serverWithCredential, onClose, onSelectAl
                   </button>
                 </div>
               </div>
-              <TourCard
-                artistName={artist.name}
-                enabled={bandsintownEnabled}
-                loading={tourLoading}
-                events={tourEvents}
-                onEnable={() => void setBandsintownEnabled(true)}
-              />
+              <TourCard artistName={artist.name} tour={tourDates} />
             </div>
           </section>
         )}
