@@ -1,9 +1,10 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { Plus, X } from "lucide-react";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useId, useMemo, useState } from "react";
 import { UnmatchedSection } from "../features/tags/components/TagDrawer";
-import type { TreeNode } from "../features/tags/lib/canonicalize";
-import { getCanonTree, rawGenreId } from "../features/tags/lib/canonicalize";
+import { useCanonTreeNodes } from "../features/tags/hooks/useCanonTreeNodes";
+import { rawGenreId } from "../features/tags/lib/canonicalize";
+import { rankGenreNodes } from "../features/tags/lib/genreSearch";
 import type { TagSource } from "../features/tags/lib/tagNormalize";
 import { errorMessage } from "../lib/errorMessage";
 import { QK } from "../lib/queryKeys";
@@ -37,12 +38,19 @@ interface Props {
   onClose: () => void;
 }
 
+const MAX_SUGGESTIONS = 8;
+
 export function AlbumGenreEditor({ albumId, genreGroups, rawSourcesByCanonicalId, onTagFilter, onClose }: Props) {
   const queryClient = useQueryClient();
   const [isUpdating, setIsUpdating] = useState(false);
   const [genreInput, setGenreInput] = useState("");
-  const [autocomplete, setAutocomplete] = useState<TreeNode[]>([]);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const listboxId = useId();
+  // Only feeds suggestions: an unreadable tree offers none, and the unmatched section below reports it.
+  const { data: treeNodes } = useCanonTreeNodes();
+  const genreNodes = useMemo(() => (treeNodes ?? []).filter((node) => node.type === "genre"), [treeNodes]);
+  const suggestions = useMemo(() => rankGenreNodes(genreNodes, genreInput, MAX_SUGGESTIONS), [genreNodes, genreInput]);
+  const activeSuggestion = suggestions[Math.min(activeIndex, suggestions.length - 1)];
 
   const reportNotice = useDismissibleNoticeStore((s) => s.report);
 
@@ -64,22 +72,22 @@ export function AlbumGenreEditor({ albumId, genreGroups, rawSourcesByCanonicalId
   const handleAdd = useCallback(
     (canonicalId: string, name: string) => {
       setGenreInput("");
-      setAutocomplete([]);
       void runEdit(() => addAlbumGenre({ albumId, canonicalId, name }));
     },
     [albumId, runEdit],
   );
 
-  const handleInputChange = useCallback(async (value: string) => {
-    setGenreInput(value);
-    if (!value.trim()) {
-      setAutocomplete([]);
-      return;
+  const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "Escape") {
+      setGenreInput("");
+    } else if (e.key === "Enter" && activeSuggestion) {
+      handleAdd(activeSuggestion.id, activeSuggestion.name);
+    } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const step = e.key === "ArrowDown" ? 1 : -1;
+      setActiveIndex((index) => Math.max(0, Math.min(index + step, suggestions.length - 1)));
     }
-    const tree = await getCanonTree();
-    const q = value.toLowerCase();
-    setAutocomplete(tree.nodes.filter((n) => n.type === "genre" && n.name.toLowerCase().includes(q)).slice(0, 8));
-  }, []);
+  };
 
   const renderGroup = (label: string | null, genres: DisplayGenre[], removable: boolean) => {
     if (genres.length === 0) return null;
@@ -141,31 +149,42 @@ export function AlbumGenreEditor({ albumId, genreGroups, rawSourcesByCanonicalId
           <Plus size={11} className="age-add-icon" />
           <div className="age-input-wrap">
             <input
-              ref={inputRef}
               className="age-input"
               type="text"
+              role="combobox"
+              aria-label="Add genre"
+              aria-expanded={suggestions.length > 0}
+              aria-controls={listboxId}
+              aria-autocomplete="list"
+              aria-activedescendant={activeSuggestion ? `${listboxId}-${activeSuggestion.id}` : undefined}
               placeholder="Add genre…"
               value={genreInput}
-              onChange={(e) => void handleInputChange(e.target.value)}
-              onKeyDown={(e) => {
-                const firstMatch = autocomplete[0];
-                if (e.key === "Escape") {
-                  setGenreInput("");
-                  setAutocomplete([]);
-                } else if (e.key === "Enter" && firstMatch) {
-                  handleAdd(firstMatch.id, firstMatch.name);
-                }
+              onChange={(e) => {
+                setGenreInput(e.target.value);
+                setActiveIndex(0);
               }}
+              onKeyDown={handleInputKeyDown}
               disabled={isUpdating}
             />
-            {autocomplete.length > 0 && (
-              <ul className="age-autocomplete">
-                {autocomplete.map((n) => (
-                  <li key={n.id} className="age-autocomplete-item" onClick={() => handleAdd(n.id, n.name)}>
-                    {n.name}
-                  </li>
+            {suggestions.length > 0 && (
+              <div className="age-autocomplete" id={listboxId} role="listbox" aria-label="Genres">
+                {suggestions.map((node) => (
+                  <div
+                    key={node.id}
+                    id={`${listboxId}-${node.id}`}
+                    role="option"
+                    tabIndex={-1}
+                    aria-selected={node === activeSuggestion}
+                    className="age-autocomplete-item"
+                    onMouseEnter={() => setActiveIndex(suggestions.indexOf(node))}
+                    // Keeps focus in the field, so typing can go on after a pick.
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => handleAdd(node.id, node.name)}
+                  >
+                    {node.name}
+                  </div>
                 ))}
-              </ul>
+              </div>
             )}
           </div>
         </div>

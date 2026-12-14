@@ -3,6 +3,7 @@ import { useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useClickOutside } from "../../../ui/useClickOutside";
 import type { TreeNode } from "../lib/canonicalize";
+import { rankGenreNodes } from "../lib/genreSearch";
 
 export interface ComboboxProps {
   treeNodes: TreeNode[];
@@ -11,6 +12,8 @@ export interface ComboboxProps {
   onClear: () => void;
   onCreateNode?: (name: string) => void;
 }
+
+const MAX_MATCHES = 10;
 
 export function CanonCombobox({ treeNodes, currentId, onSelect, onClear, onCreateNode }: ComboboxProps) {
   const [query, setQuery] = useState("");
@@ -22,37 +25,7 @@ export function CanonCombobox({ treeNodes, currentId, onSelect, onClear, onCreat
 
   const currentName = useMemo(() => treeNodes.find((n) => n.id === currentId)?.name ?? null, [treeNodes, currentId]);
 
-  const matches = useMemo(() => {
-    if (!query.trim()) return [];
-    const q = query.toLowerCase();
-
-    function initials(s: string) {
-      return s
-        .split(/[\s\-_/]+/)
-        .map((w) => w[0] ?? "")
-        .join("")
-        .toLowerCase();
-    }
-
-    function score(n: { name: string; canonical_key: string }): number {
-      const nl = n.name.toLowerCase();
-      const kl = n.canonical_key.toLowerCase();
-      if (nl === q) return 5;
-      if (nl.startsWith(q)) return 4;
-      if (nl.includes(q)) return 3;
-      if (kl.includes(q)) return 2;
-      if (initials(nl) === q) return 2;
-      if (initials(nl).startsWith(q) && q.length >= 2) return 1;
-      return 0;
-    }
-
-    return treeNodes
-      .map((n) => ({ n, s: score(n) }))
-      .filter((x) => x.s > 0)
-      .sort((a, b) => b.s - a.s)
-      .slice(0, 10)
-      .map((x) => x.n);
-  }, [treeNodes, query]);
+  const matches = useMemo(() => rankGenreNodes(treeNodes, query, MAX_MATCHES), [treeNodes, query]);
 
   const canCreate =
     onCreateNode &&

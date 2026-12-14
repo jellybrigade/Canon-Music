@@ -197,7 +197,10 @@
   color: var(--text-secondary);
   cursor: pointer;
 }
-.age-autocomplete-item:hover {
+.age-autocomplete-item[aria-selected="true"] {
   background: var(--bg-hover);
   color: var(--text-primary);
+}
+.age-autocomplete-item:active {
+  background: var(--tint-4);
 }

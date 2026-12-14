@@ -133,7 +133,7 @@ function buildPatterns(aliases: Record<string, string>): Array<[RegExp, string]>
 const ALIAS_PATTERNS = buildPatterns(RAW_ALIASES);
 const FALLBACK_ALIAS_PATTERNS = buildPatterns(RAW_FALLBACK_ALIASES);
 
-function applyAliases(raw: string): string {
+export function applyAliases(raw: string): string {
   let result = raw.trim();
   for (const [pattern, canonical] of ALIAS_PATTERNS) {
     result = result.replace(pattern, canonical);
