@@ -25,6 +25,35 @@ const LASTFM_ERROR_PRO_REQUIRED = 33;
 // ≤ 4 req/s to stay well within Last.fm rate limit
 const rateLimit = makeRateLimiter(250);
 
+/** One rate-limited Last.fm read with the key; the raw answer, whatever its status. */
+async function lastfmRequest(method: string, params: Record<string, string>, apiKey: string): Promise<Response> {
+  await rateLimit();
+  const url = new URL(LASTFM_BASE);
+  url.searchParams.set("method", method);
+  for (const [name, value] of Object.entries(params)) url.searchParams.set(name, value);
+  url.searchParams.set("api_key", apiKey);
+  url.searchParams.set("format", "json");
+  return boundedFetch(url.toString());
+}
+
+type LastfmErrorFields = { error?: number; message?: string };
+
+/** The answer's body, or null for a name Last.fm doesn't know; rejects when it didn't answer or refused. */
+async function lastfmGet<T extends object>(
+  method: string,
+  params: Record<string, string>,
+  apiKey: string,
+): Promise<T | null> {
+  const res = await lastfmRequest(method, params, apiKey);
+  if (!res.ok) throw new Error(`Last.fm ${method} returned ${res.status}`);
+  const data: unknown = await res.json();
+  if (typeof data !== "object" || data === null) throw new Error(`Last.fm ${method} answered without a body`);
+  const { error, message }: LastfmErrorFields = data;
+  if (error === LASTFM_ERROR_NOT_FOUND) return null;
+  if (error) throw new Error(message ?? `Last.fm error ${error}`);
+  return data as T;
+}
+
 /** The key as stored, usable or not, for the settings field. Resolves null when none is stored; rejects
  * when the secret store is locked or not up yet. */
 export async function getStoredApiKey(): Promise<string | null> {
@@ -84,14 +113,8 @@ const UNKNOWN_STANDING_RETRY_MS = 5 * 60 * 1000;
 let keyStanding: { key: string; standing: Promise<KeyStanding>; retryAfter: number } | null = null;
 
 async function probeKeyStanding(apiKey: string): Promise<KeyStanding> {
-  await rateLimit();
-  const url = new URL(LASTFM_BASE);
-  url.searchParams.set("method", "artist.getInfo");
-  url.searchParams.set("artist", "Cher");
-  url.searchParams.set("api_key", apiKey);
-  url.searchParams.set("format", "json");
   try {
-    const res = await boundedFetch(url.toString());
+    const res = await lastfmRequest("artist.getInfo", { artist: "Cher" }, apiKey);
     const data: unknown = await res.json();
     if (typeof data !== "object" || data === null) return "unknown";
     if ("artist" in data) return "not_refused_for_pro";
@@ -145,25 +168,8 @@ async function fetchTags(
   apiKey: string,
   minCount: number,
 ): Promise<string[]> {
-  await rateLimit();
-  const url = new URL(LASTFM_BASE);
-  url.searchParams.set("method", method);
-  url.searchParams.set("api_key", apiKey);
-  url.searchParams.set("format", "json");
-  for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
-
-  const res = await boundedFetch(url.toString());
-  if (!res.ok) throw new Error(`Last.fm ${method} returned ${res.status}`);
-
-  const data = (await res.json()) as {
-    toptags?: { tag?: Array<{ name: string; count?: number }> };
-    error?: number;
-    message?: string;
-  };
-
-  if (data.error === LASTFM_ERROR_NOT_FOUND) return [];
-  if (data.error) throw new Error(data.message ?? `Last.fm error ${data.error}`);
-  return (data.toptags?.tag ?? [])
+  const data = await lastfmGet<{ toptags?: { tag?: Array<{ name: string; count?: number }> } }>(method, params, apiKey);
+  return (data?.toptags?.tag ?? [])
     .filter((t) => (t.count ?? 0) >= minCount)
     .map((t) => t.name)
     .slice(0, MAX_TAGS);
@@ -263,16 +269,7 @@ const EMPTY_ARTIST_INFO: LastfmArtistInfo = {
 export async function fetchArtistInfo(artist: string): Promise<LastfmArtistInfo> {
   const apiKey = await getApiKey();
   if (!apiKey) return EMPTY_ARTIST_INFO;
-  await rateLimit();
-  const url = new URL(LASTFM_BASE);
-  url.searchParams.set("method", "artist.getInfo");
-  url.searchParams.set("artist", artist);
-  url.searchParams.set("api_key", apiKey);
-  url.searchParams.set("format", "json");
-
-  const res = await boundedFetch(url.toString());
-  if (!res.ok) throw new Error(`Last.fm artist.getInfo returned ${res.status}`);
-  const data = (await res.json()) as {
+  const data = await lastfmGet<{
     artist?: {
       bio?: { content?: string };
       stats?: { listeners?: string; playcount?: string };
@@ -280,11 +277,8 @@ export async function fetchArtistInfo(artist: string): Promise<LastfmArtistInfo>
       tags?: { tag?: Array<{ name: string }> };
       image?: Array<{ "#text": string; size: string }>;
     };
-    error?: number;
-    message?: string;
-  };
-  if (data.error === LASTFM_ERROR_NOT_FOUND) return EMPTY_ARTIST_INFO;
-  if (data.error) throw new Error(data.message ?? `Last.fm error ${data.error}`);
+  }>("artist.getInfo", { artist }, apiKey);
+  if (!data) return EMPTY_ARTIST_INFO;
   const a = data.artist;
   if (!a) throw new Error("Last.fm artist.getInfo answered without an artist");
   const similarEntries = await fetchSimilarArtistsFull(artist, apiKey);
@@ -316,22 +310,13 @@ export async function fetchSimilarArtistsFull(artist: string, knownApiKey?: stri
   const apiKey = knownApiKey ?? (await getApiKey());
   if (!apiKey) return [];
 
-  await rateLimit();
-  const url = new URL(LASTFM_BASE);
-  url.searchParams.set("method", "artist.getSimilar");
-  url.searchParams.set("artist", artist);
-  url.searchParams.set("limit", "50");
-  url.searchParams.set("api_key", apiKey);
-  url.searchParams.set("format", "json");
-
   try {
-    const res = await boundedFetch(url.toString());
-    if (!res.ok) return [];
-    const data = (await res.json()) as {
-      similarartists?: { artist?: Array<{ name: string; match: string }> };
-      error?: number;
-    };
-    if (data.error) return [];
+    const data = await lastfmGet<{ similarartists?: { artist?: Array<{ name: string; match: string }> } }>(
+      "artist.getSimilar",
+      { artist, limit: "50" },
+      apiKey,
+    );
+    if (!data) return [];
     const result = (data.similarartists?.artist ?? []).map((a) => ({
       name: a.name,
       match: parseNumberOr(a.match, 0),
@@ -369,23 +354,13 @@ export async function fetchSimilarTracks(artist: string, title: string): Promise
   const apiKey = await getApiKey();
   if (!apiKey) return [];
 
-  await rateLimit();
-  const url = new URL(LASTFM_BASE);
-  url.searchParams.set("method", "track.getSimilar");
-  url.searchParams.set("artist", artist);
-  url.searchParams.set("track", title);
-  url.searchParams.set("limit", "100");
-  url.searchParams.set("api_key", apiKey);
-  url.searchParams.set("format", "json");
-
   try {
-    const res = await boundedFetch(url.toString());
-    if (!res.ok) return [];
-    const data = (await res.json()) as {
-      similartracks?: { track?: unknown[] };
-      error?: number;
-    };
-    if (data.error) return [];
+    const data = await lastfmGet<{ similartracks?: { track?: unknown[] } }>(
+      "track.getSimilar",
+      { artist, track: title, limit: "100" },
+      apiKey,
+    );
+    if (!data) return [];
     const result = (data.similartracks?.track ?? []).flatMap(similarTrackEntry);
     await writeSignalCache(cacheKey, result);
     return result;
@@ -402,27 +377,12 @@ export interface LastfmAlbumInfo {
 export async function fetchAlbumInfo(artist: string, album: string): Promise<LastfmAlbumInfo> {
   const apiKey = await getApiKey();
   if (!apiKey) return { bio: null, url: null };
-  await rateLimit();
-  const url = new URL(LASTFM_BASE);
-  url.searchParams.set("method", "album.getInfo");
-  url.searchParams.set("artist", artist);
-  url.searchParams.set("album", album);
-  url.searchParams.set("api_key", apiKey);
-  url.searchParams.set("format", "json");
-
-  const res = await boundedFetch(url.toString());
-  if (!res.ok) throw new Error(`Last.fm album.getInfo returned ${res.status}`);
-  const data = (await res.json()) as {
-    album?: {
-      wiki?: { summary?: string; content?: string };
-      url?: string;
-    };
-    error?: number;
-    message?: string;
-  };
-  if (data.error === LASTFM_ERROR_NOT_FOUND) return { bio: null, url: null };
-  if (data.error) throw new Error(data.message ?? `Last.fm error ${data.error}`);
-  if (!data.album) return { bio: null, url: null };
+  const data = await lastfmGet<{ album?: { wiki?: { summary?: string; content?: string }; url?: string } }>(
+    "album.getInfo",
+    { artist, album },
+    apiKey,
+  );
+  if (!data?.album) return { bio: null, url: null };
   const raw = data.album.wiki?.content ?? data.album.wiki?.summary ?? null;
   return {
     bio: raw ? stripBioBoilerplate(raw) || null : null,
@@ -455,24 +415,10 @@ export interface LastfmTopAlbum {
 export async function fetchArtistTopAlbums(artist: string): Promise<LastfmTopAlbum[]> {
   const apiKey = await getApiKey();
   if (!apiKey) return [];
-  await rateLimit();
-  const url = new URL(LASTFM_BASE);
-  url.searchParams.set("method", "artist.getTopAlbums");
-  url.searchParams.set("artist", artist);
-  url.searchParams.set("limit", "20");
-  url.searchParams.set("api_key", apiKey);
-  url.searchParams.set("format", "json");
-
-  const res = await boundedFetch(url.toString());
-  if (!res.ok) throw new Error(`Last.fm artist.getTopAlbums returned ${res.status}`);
-  const data = (await res.json()) as {
+  const data = await lastfmGet<{
     topalbums?: { album?: Array<{ name: string; playcount?: string; listeners?: string }> };
-    error?: number;
-    message?: string;
-  };
-  if (data.error === LASTFM_ERROR_NOT_FOUND) return [];
-  if (data.error) throw new Error(data.message ?? `Last.fm error ${data.error}`);
-  return (data.topalbums?.album ?? []).map((a) => ({
+  }>("artist.getTopAlbums", { artist, limit: "20" }, apiKey);
+  return (data?.topalbums?.album ?? []).map((a) => ({
     name: a.name,
     playcount: parseNumberOr(a.playcount, 0),
     listeners: parseNumberOr(a.listeners, 0),
@@ -482,24 +428,12 @@ export async function fetchArtistTopAlbums(artist: string): Promise<LastfmTopAlb
 export async function fetchArtistTopTracks(artist: string): Promise<LastfmTopTrack[]> {
   const apiKey = await getApiKey();
   if (!apiKey) return [];
-  await rateLimit();
-  const url = new URL(LASTFM_BASE);
-  url.searchParams.set("method", "artist.getTopTracks");
-  url.searchParams.set("artist", artist);
-  url.searchParams.set("limit", "50");
-  url.searchParams.set("api_key", apiKey);
-  url.searchParams.set("format", "json");
-
-  const res = await boundedFetch(url.toString());
-  if (!res.ok) throw new Error(`Last.fm artist.getTopTracks returned ${res.status}`);
-  const data = (await res.json()) as {
-    toptracks?: { track?: Array<{ name: string; playcount?: string }> };
-    error?: number;
-    message?: string;
-  };
-  if (data.error === LASTFM_ERROR_NOT_FOUND) return [];
-  if (data.error) throw new Error(data.message ?? `Last.fm error ${data.error}`);
-  return (data.toptracks?.track ?? []).map((t) => ({
+  const data = await lastfmGet<{ toptracks?: { track?: Array<{ name: string; playcount?: string }> } }>(
+    "artist.getTopTracks",
+    { artist, limit: "50" },
+    apiKey,
+  );
+  return (data?.toptracks?.track ?? []).map((t) => ({
     name: t.name,
     playcount: parseNumberOr(t.playcount, 0),
   }));
@@ -510,23 +444,13 @@ export async function fetchArtistTopTracks(artist: string): Promise<LastfmTopTra
 export async function fetchTrackAlbum(artist: string, track: string): Promise<string | null> {
   const apiKey = await getApiKey();
   if (!apiKey) return null;
-  await rateLimit();
-  const url = new URL(LASTFM_BASE);
-  url.searchParams.set("method", "track.getInfo");
-  url.searchParams.set("artist", artist);
-  url.searchParams.set("track", track);
-  url.searchParams.set("api_key", apiKey);
-  url.searchParams.set("format", "json");
-
   try {
-    const res = await boundedFetch(url.toString());
-    if (!res.ok) return null;
-    const data = (await res.json()) as {
-      track?: { album?: { title?: string } };
-      error?: number;
-    };
-    if (data.error) return null;
-    return data.track?.album?.title ?? null;
+    const data = await lastfmGet<{ track?: { album?: { title?: string } } }>(
+      "track.getInfo",
+      { artist, track },
+      apiKey,
+    );
+    return data?.track?.album?.title ?? null;
   } catch {
     return null;
   }
