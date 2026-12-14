@@ -11,6 +11,7 @@ import {
 } from "../../clients/navidromePlaylists";
 import { getDb } from "../../db";
 import type { ServerWithCredential } from "../../hooks/useServer";
+import { loadAlbumTracks } from "../../lib/albumTracks";
 import { executeBatched } from "../../lib/dbBatch";
 import { errorMessage } from "../../lib/errorMessage";
 import { stripServerPrefix } from "../../lib/ids";
@@ -172,11 +173,7 @@ export function usePlaylists() {
 
   async function addAlbumToPlaylist(playlist: PlaylistRow, albumId: string, swc: ServerWithCredential): Promise<void> {
     const { server, credential } = swc;
-    const db = await getDb();
-    const tracks = await db.select<{ id: string }[]>(
-      "SELECT id FROM tracks WHERE album_id = ? ORDER BY disc_number ASC, track_number ASC",
-      [albumId],
-    );
+    const tracks = await loadAlbumTracks(server, credential, albumId);
     if (tracks.length === 0) return;
     const nativePlaylistId = stripServerPrefix(playlist.id, server.id);
     const nativeTrackIds = tracks.map((t) => stripServerPrefix(t.id, server.id));

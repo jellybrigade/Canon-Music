@@ -180,6 +180,17 @@ describe("adding to a playlist", () => {
     });
   });
 
+  it("adds an album's tracks that share a disc and number in a fixed order", async () => {
+    const db = await getDb();
+    await db.execute(
+      `INSERT INTO tracks (id, server_id, server_type, title, album_id, disc_number, track_number) VALUES
+        ('s1:u2', 's1', 'navidrome', 'B', 's1:b', 1, 1), ('s1:u1', 's1', 'navidrome', 'A', 's1:b', 1, 1)`,
+    );
+    const { result } = renderHook(() => usePlaylists());
+    await act(() => result.current.addAlbumToPlaylist(playlist("s1:p"), "s1:b", swc));
+    expect(invoke).toHaveBeenCalledWith("playlist_append_tracks", { playlistId: "s1:p", trackIds: ["s1:u1", "s1:u2"] });
+  });
+
   it("creates a playlist with its tracks in one request and stores them in that order", async () => {
     vi.mocked(createNavidromePlaylist).mockResolvedValue({ id: "q", name: "Queue", songCount: 2 } as never);
     await createPlaylist("Queue", swc, ["s1:t2", "s1:t1"]);
