@@ -28,6 +28,8 @@ async function settle<T>(promise: Promise<T>): Promise<T> {
   return result.value;
 }
 
+const LONGER_THAN_RETRY_MS = 10 * 60 * 1000;
+
 // The answer is kept per key for the session, so every test uses a key of its own.
 let keyNumber = 0;
 function freshKey(): string {
@@ -67,7 +69,18 @@ describe("lastfmKeyNeedsPro", () => {
     expect(await settle(lastfmKeyNeedsPro(key))).toBe(false);
     expect(unreachable).toHaveBeenCalledTimes(1);
 
-    vi.setSystemTime(Date.now() + 10 * 60 * 1000);
+    await vi.advanceTimersByTimeAsync(LONGER_THAN_RETRY_MS);
+    answerWith(proRequired);
+    expect(await settle(lastfmKeyNeedsPro(key))).toBe(true);
+  });
+
+  it("asks again after the wait when the wall clock was set back meanwhile", async () => {
+    const key = freshKey();
+    answerWith(() => Promise.reject(new TypeError("Load failed")));
+    expect(await settle(lastfmKeyNeedsPro(key))).toBe(false);
+
+    vi.setSystemTime(Date.now() - 60 * 60 * 1000);
+    await vi.advanceTimersByTimeAsync(LONGER_THAN_RETRY_MS);
     answerWith(proRequired);
     expect(await settle(lastfmKeyNeedsPro(key))).toBe(true);
   });
@@ -82,7 +95,7 @@ describe("lastfmKeyNeedsPro", () => {
     answerWith(() => jsonResponse({ error: code, message }, 503));
     expect(await settle(lastfmKeyNeedsPro(key))).toBe(false);
 
-    vi.setSystemTime(Date.now() + 10 * 60 * 1000);
+    await vi.advanceTimersByTimeAsync(LONGER_THAN_RETRY_MS);
     answerWith(proRequired);
     expect(await settle(lastfmKeyNeedsPro(key))).toBe(true);
   });

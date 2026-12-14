@@ -109,7 +109,7 @@ const LASTFM_TEMPORARY_ERRORS = new Set([8, 11, 16, 29]);
 // An unanswered probe is asked again only after this, so an unreachable Last.fm isn't probed before every lookup.
 const UNKNOWN_STANDING_RETRY_MS = 5 * 60 * 1000;
 
-/** Last.fm's answer for one key, kept for the session; no answer is kept only until `retryAfter`. */
+/** Last.fm's answer for one key, kept for the session; no answer is kept only until `retryAfter` (monotonic ms). */
 let keyStanding: { key: string; standing: Promise<KeyStanding>; retryAfter: number } | null = null;
 
 async function probeKeyStanding(apiKey: string): Promise<KeyStanding> {
@@ -128,12 +128,12 @@ async function probeKeyStanding(apiKey: string): Promise<KeyStanding> {
 
 /** True only when Last.fm itself says the key needs Pro; anything else (unreachable, another refusal) is not that. */
 export async function lastfmKeyNeedsPro(apiKey: string): Promise<boolean> {
-  if (keyStanding?.key !== apiKey || Date.now() >= keyStanding.retryAfter) {
+  if (keyStanding?.key !== apiKey || performance.now() >= keyStanding.retryAfter) {
     const entry = {
       key: apiKey,
       retryAfter: Number.POSITIVE_INFINITY,
       standing: probeKeyStanding(apiKey).then((standing) => {
-        if (standing === "unknown") entry.retryAfter = Date.now() + UNKNOWN_STANDING_RETRY_MS;
+        if (standing === "unknown") entry.retryAfter = performance.now() + UNKNOWN_STANDING_RETRY_MS;
         return standing;
       }),
     };
