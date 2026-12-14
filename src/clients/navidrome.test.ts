@@ -326,6 +326,31 @@ describe("apiPost retry policy", () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
+  it("waits as long as a 429 asks before trying again", async () => {
+    fetchMock
+      .mockImplementationOnce(() =>
+        Promise.resolve(new Response("{}", { status: 429, headers: { "Retry-After": "3" } })),
+      )
+      .mockImplementation(() => Promise.resolve(ok({ status: "ok", starred2: {} })));
+    const promise = fetchStarred2(BASE, "alice", cred);
+
+    await vi.advanceTimersByTimeAsync(2999);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await settle(promise);
+  });
+
+  it("hands back a 429 asking for a longer wait than a request should take", async () => {
+    fetchMock.mockImplementation(() =>
+      Promise.resolve(new Response("{}", { status: 429, headers: { "Retry-After": "120" } })),
+    );
+
+    await expect(settle(fetchStarred2(BASE, "alice", cred))).rejects.toThrow("getStarred2 returned 429");
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it.each([400, 401, 404, 500])("hands HTTP %i straight back without retrying", async (status) => {
     fetchMock.mockResolvedValue(httpStatus(status));
 
@@ -1078,6 +1103,30 @@ describe("transport breaker", () => {
 
     await expect(fetchStarred2(BASE, "alice", cred)).rejects.toThrow();
     expect(fetchMock).toHaveBeenCalledTimes(6);
+  });
+
+  it("counts a primary that times out as a stall even when the alt url fails fast", async () => {
+    probeFails();
+    fetchMock.mockImplementation(
+      (url: string, init: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          if (url.startsWith(ALT)) reject(new TypeError("Load failed"));
+          init.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+        }),
+    );
+
+    await settle(
+      fetchStarred2(BASE, "alice", cred, ALT).catch(() => undefined),
+      LADDER_MS,
+    );
+    await settle(
+      fetchStarred2(BASE, "alice", cred, ALT).catch(() => undefined),
+      LADDER_MS,
+    );
+    const callsAfterTwoLadders = fetchMock.mock.calls.length;
+
+    await expect(fetchStarred2(BASE, "alice", cred, ALT)).rejects.toBeInstanceOf(TransportStalledError);
+    expect(fetchMock).toHaveBeenCalledTimes(callsAfterTwoLadders);
   });
 
   it("names the likely cause instead of a bare millisecond count", async () => {
