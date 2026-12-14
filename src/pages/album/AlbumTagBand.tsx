@@ -2,7 +2,7 @@ import { Pencil } from "lucide-react";
 import type { DisplayGenre } from "../../components/AlbumGenreEditor";
 import { rawGenreId } from "../../features/tags/lib/canonicalize";
 import type { NormalizedTags } from "../../features/tags/lib/tagNormalize";
-import type { RawSourcesByCanonicalId } from "./albumGenres";
+import { type RawSourcesByCanonicalId, rawSourcesTitle } from "./albumGenres";
 import "./AlbumTagBand.css";
 
 interface Props {
@@ -26,11 +26,7 @@ interface TagChipProps {
 }
 
 function TagChip({ tag, fallbackTitle, rawSourcesByCanonicalId, onTagFilter, onOpenDrawer }: TagChipProps) {
-  const rawSources = tag.id ? (rawSourcesByCanonicalId.get(tag.id) ?? []) : [];
-  const chipTitle =
-    rawSources.length > 0
-      ? rawSources.map((r) => `"${r.raw_value}" (${r.source === "server" ? "file" : r.source})`).join(", ")
-      : fallbackTitle;
+  const chipTitle = rawSourcesTitle(rawSourcesByCanonicalId, tag.id) ?? fallbackTitle;
   const sourceClass = tag.source ? ` album-tag-chip--${tag.source}` : "";
   return (
     <button

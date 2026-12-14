@@ -7,6 +7,7 @@ import { getCanonTree, rawGenreId } from "../features/tags/lib/canonicalize";
 import type { TagSource } from "../features/tags/lib/tagNormalize";
 import { errorMessage } from "../lib/errorMessage";
 import { QK } from "../lib/queryKeys";
+import { type RawSourcesByCanonicalId, rawSourcesTitle } from "../pages/album/albumGenres";
 import { useDismissibleNoticeStore } from "../store/dismissibleNotice";
 import { addAlbumGenre, excludeAlbumGenre, removeAlbumGenre } from "./albumGenreEdits";
 import "./AlbumGenreEditor.css";
@@ -31,7 +32,7 @@ export type GenreGroups = {
 interface Props {
   albumId: string;
   genreGroups: GenreGroups;
-  rawSourcesByCanonicalId: Map<string, Array<{ raw_value: string; source: string }>>;
+  rawSourcesByCanonicalId: RawSourcesByCanonicalId;
   onTagFilter?: (canonicalId: string) => void;
   onClose: () => void;
 }
@@ -87,11 +88,7 @@ export function AlbumGenreEditor({ albumId, genreGroups, rawSourcesByCanonicalId
         {label && <span className="age-group-label">{label}</span>}
         <div className="age-chips">
           {genres.map((g) => {
-            const rawSrc = g.id ? (rawSourcesByCanonicalId.get(g.id) ?? []) : [];
-            const chipTitle =
-              rawSrc.length > 0
-                ? rawSrc.map((r) => `"${r.raw_value}" (${r.source === "server" ? "file" : r.source})`).join(", ")
-                : undefined;
+            const chipTitle = rawSourcesTitle(rawSourcesByCanonicalId, g.id);
             return (
               <span key={g.id ?? g.name} className={`age-chip${g.source ? ` age-chip--${g.source}` : ""}`}>
                 <button
