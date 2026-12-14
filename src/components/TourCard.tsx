@@ -1,9 +1,9 @@
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { Calendar, Info } from "lucide-react";
 import { memo, useState } from "react";
 import type { TourDates } from "../features/enrichment/hooks/useTourDates";
 import { LoadError } from "./LoadError";
 import "./TourCard.css";
+import { openExternalUrl } from "../lib/openExternalUrl";
 
 interface Props {
   artistName: string;
@@ -83,13 +83,13 @@ function TourCardBody({ tour }: { tour: TourDates }) {
                   <li
                     key={`${ev.datetime}-${ev.venueName}-${idx}`}
                     className={`tour-card-item${ev.url ? " tour-card-item--link" : ""}`}
-                    onClick={() => ev.url && openUrl(ev.url).catch(() => {})}
+                    onClick={() => ev.url && void openExternalUrl(ev.url)}
                     role={ev.url ? "button" : undefined}
                     tabIndex={ev.url ? 0 : undefined}
                     onKeyDown={
                       ev.url
                         ? (e) => {
-                            if (e.key === "Enter") openUrl(ev.url).catch(() => {});
+                            if (e.key === "Enter") void openExternalUrl(ev.url);
                           }
                         : undefined
                     }
