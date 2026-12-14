@@ -10,7 +10,7 @@ import type { Server } from "../../types/server";
 import { CanonIcon } from "../../ui/CanonIcon";
 import { SettingRow } from "../settings/components/SettingRow";
 import { warnIfLastfmKeyNeedsPro } from "../settings/lib/lastfmProKey";
-import { importSettingsFile } from "../settings/lib/settingsBackup";
+import { importFailureMessage, importSettingsFile } from "../settings/lib/settingsBackup";
 import { type AuthMethod, type ConnectionFields, useConnectionTest } from "./useConnectionTest";
 import "../settings/components/SettingsView.css";
 import "./Wizard.css";
@@ -55,15 +55,17 @@ export function Wizard({ onSuccess }: Props) {
   const [intervalMin, setIntervalMin] = useSetting("updates.auto_check_interval_min", "60");
   const [autoRefresh, setAutoRefresh] = useBoolSetting("tags.auto_refresh", true);
   const [stalenessDays, setStalenessDays] = useSetting("tags.staleness_days", "30");
-  const [importState, setImportState] = useState<"idle" | "done" | "error">("idle");
+  const [importState, setImportState] = useState<{ status: "idle" | "done" } | { status: "error"; message: string }>({
+    status: "idle",
+  });
   const importInputRef = useRef<HTMLInputElement>(null);
 
   async function handleImportSettings(file: File) {
     try {
       await importSettingsFile(file);
-      setImportState("done");
-    } catch {
-      setImportState("error");
+      setImportState({ status: "done" });
+    } catch (e) {
+      setImportState({ status: "error", message: importFailureMessage(e) });
     }
   }
 
@@ -386,8 +388,10 @@ export function Wizard({ onSuccess }: Props) {
                     e.target.value = "";
                   }}
                 />
-                {importState === "done" && <span className="settings-hint">Imported.</span>}
-                {importState === "error" && <span className="settings-hint">Import failed.</span>}
+                {importState.status === "done" && <span className="settings-hint">Imported.</span>}
+                {importState.status === "error" && (
+                  <span className="settings-hint settings-hint-error">{importState.message}</span>
+                )}
               </div>
             </section>
 

@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getDb } from "../../../db";
 import { refreshAllSettings, storeSetting } from "../../../hooks/useSetting";
+import { errorMessage } from "../../../lib/errorMessage";
 import { isSessionStateKey } from "../../../lib/sessionStateKeys";
 import { usePlayerStore } from "../../playback/store/player";
 
@@ -10,6 +11,13 @@ const LEGACY_SECRET_KEYS = new Set(["lastfm.api_key"]);
 function isPreference(key: string): boolean {
   // Session state restored from an older file would bring back a stale queue or radio, or rerun the genre tree carry.
   return !isSessionStateKey(key) && !LEGACY_SECRET_KEYS.has(key);
+}
+
+const NOT_A_BACKUP = "This file is not a Canon settings backup.";
+
+/** One wording for every place that imports a backup. */
+export function importFailureMessage(error: unknown): string {
+  return `Import failed: ${errorMessage(error)}`;
 }
 
 export async function readSettingsBackup(): Promise<string> {
@@ -23,9 +31,14 @@ export async function readSettingsBackup(): Promise<string> {
 }
 
 export async function restoreSettingsBackup(text: string): Promise<void> {
-  const parsed: unknown = JSON.parse(text);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error(NOT_A_BACKUP);
+  }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    throw new Error("This file is not a Canon settings backup.");
+    throw new Error(NOT_A_BACKUP);
   }
   for (const [key, value] of Object.entries(parsed)) {
     if (typeof value === "string" && isPreference(key)) {

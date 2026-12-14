@@ -122,4 +122,17 @@ describe("DiagnosticsTab settings import", () => {
     expect(row.value).toBe("false");
     Object.defineProperty(window, "location", { value: originalLocation, configurable: true });
   });
+
+  it("says why a file could not be imported, in place and without a dialog", async () => {
+    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+    renderTab("srv-a");
+
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]');
+    if (!input) throw new Error("no import input");
+    fireEvent.change(input, { target: { files: [new File(["not json"], "backup.json")] } });
+
+    await screen.findByText("Import failed: This file is not a Canon settings backup.");
+    expect(alert).not.toHaveBeenCalled();
+    alert.mockRestore();
+  });
 });
