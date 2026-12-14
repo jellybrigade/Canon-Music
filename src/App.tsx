@@ -53,6 +53,7 @@ import { useAppActivityTracking } from "./hooks/useAppActivityTracking";
 import { useAppNavigation } from "./hooks/useAppNavigation";
 import { useArtists } from "./hooks/useArtists";
 import { useCoverCachePopulator } from "./hooks/useCoverCache";
+import { useCrashReport } from "./hooks/useCrashReport";
 import { useDismissOnNavigate } from "./hooks/useDismissOnNavigate";
 import { useGenres } from "./hooks/useGenres";
 import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
@@ -224,17 +225,7 @@ export default function App() {
   }, [homeSearchRaw]);
 
   const [feedbackOpen, setFeedbackOpen] = useState(false);
-  const [crashReport, setCrashReport] = useState<string | null>(null);
-  useEffect(() => {
-    void invoke<string | null>("take_crash_report")
-      .then((report) => {
-        if (report) {
-          setCrashReport(report);
-          setFeedbackOpen(true);
-        }
-      })
-      .catch(() => {});
-  }, []);
+  const { crashReport, dismissCrashReport, crashReportSent } = useCrashReport(() => setFeedbackOpen(true));
 
   const { remoteNotice, dismissRemoteNotice } = useRemoteNotice();
   const [autoCheckUpdates] = useBoolSetting("updates.auto_check", false);
@@ -582,7 +573,8 @@ export default function App() {
     feedbackOpen,
     setFeedbackOpen,
     crashReport,
-    setCrashReport,
+    dismissCrashReport,
+    crashReportSent,
     pendingUpdate,
     dismissPendingUpdate,
     remoteNotice,

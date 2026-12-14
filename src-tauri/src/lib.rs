@@ -2,6 +2,7 @@ mod artist_image;
 mod audio;
 mod cover;
 mod cover_override;
+mod crash_report;
 mod keychain;
 mod library_read;
 mod library_write;
@@ -27,11 +28,16 @@ use tray::{build_tray_menu, TrayState};
 static CRASH_FILE_PATH: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
 #[tauri::command]
-fn take_crash_report() -> Option<String> {
-    let path = CRASH_FILE_PATH.get()?;
-    let contents = std::fs::read_to_string(path).ok()?;
-    let _ = std::fs::remove_file(path);
-    Some(contents)
+fn read_crash_report() -> Option<String> {
+    crash_report::read_crash_report(CRASH_FILE_PATH.get()?)
+}
+
+// Only after a successful send: closing Feedback unsent must offer the report again next launch.
+#[tauri::command]
+fn clear_crash_report(report: String) {
+    if let Some(path) = CRASH_FILE_PATH.get() {
+        crash_report::clear_crash_report(path, &report);
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -311,7 +317,8 @@ pub fn run() {
             cover_override::clear_album_cover_override,
             net_probe::probe_server,
             net_probe::diagnose_request,
-            take_crash_report,
+            read_crash_report,
+            clear_crash_report,
             settings_backup::save_settings_backup,
             library_read::albums::get_albums,
             library_read::artists::get_artists,

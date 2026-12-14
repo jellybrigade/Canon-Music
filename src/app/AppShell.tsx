@@ -84,7 +84,8 @@ export function AppShell(props: AppViewProps) {
     feedbackOpen,
     setFeedbackOpen,
     crashReport,
-    setCrashReport,
+    dismissCrashReport,
+    crashReportSent,
     pendingUpdate,
     dismissPendingUpdate,
     remoteNotice,
@@ -211,8 +212,9 @@ export function AppShell(props: AppViewProps) {
           serverUrl={server?.url}
           onClose={() => {
             setFeedbackOpen(false);
-            setCrashReport(null);
+            dismissCrashReport();
           }}
+          onSent={crashReportSent}
           initialCategory={crashReport ? "bug" : undefined}
           initialText={crashReport ? crashReportText(crashReport) : undefined}
         />
