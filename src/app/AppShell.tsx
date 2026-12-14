@@ -86,7 +86,7 @@ export function AppShell(props: AppViewProps) {
     crashReport,
     setCrashReport,
     pendingUpdate,
-    setPendingUpdate,
+    dismissPendingUpdate,
     remoteNotice,
     dismissRemoteNotice,
     runSync,
@@ -204,7 +204,7 @@ export function AppShell(props: AppViewProps) {
         runSync={runSync}
         syncStatus={syncStatus}
       />
-      {pendingUpdate && <UpdatePrompt update={pendingUpdate} onDismiss={() => setPendingUpdate(null)} />}
+      {pendingUpdate && <UpdatePrompt update={pendingUpdate} onDismiss={dismissPendingUpdate} />}
       {remoteNotice && <RemoteNoticeBanner notice={remoteNotice} onDismiss={() => void dismissRemoteNotice()} />}
       {feedbackOpen && (
         <FeedbackModal

@@ -212,7 +212,7 @@ function Inner({
     crashReport: null,
     setCrashReport: () => {},
     pendingUpdate: null,
-    setPendingUpdate: () => {},
+    dismissPendingUpdate: () => {},
     remoteNotice: null,
     dismissRemoteNotice: async () => {},
     pathnameForTest: pathname,

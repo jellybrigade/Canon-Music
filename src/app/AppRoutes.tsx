@@ -156,7 +156,7 @@ export interface AppViewProps {
   crashReport: string | null;
   setCrashReport: React.Dispatch<React.SetStateAction<string | null>>;
   pendingUpdate: Update | null;
-  setPendingUpdate: React.Dispatch<React.SetStateAction<Update | null>>;
+  dismissPendingUpdate: () => void;
   remoteNotice: RemoteNotice | null;
   dismissRemoteNotice: () => Promise<void>;
 
