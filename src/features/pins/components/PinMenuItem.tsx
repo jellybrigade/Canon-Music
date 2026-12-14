@@ -9,7 +9,7 @@ export function PinMenuItem({ target, onDone }: { target: PinTarget; onDone: () 
     <button
       disabled={!pins}
       onClick={() => {
-        setPinned(target, !isPinned).catch((err: unknown) => console.error("pins: couldn't save the pin", err));
+        void setPinned(target, !isPinned);
         onDone();
       }}
     >

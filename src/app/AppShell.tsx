@@ -40,9 +40,7 @@ function CommandPaletteWithActions({
       }}
       onUnpin={(pin) => {
         if (!serverId) return;
-        setPinned(pinTargetOf(pin, serverId), false).catch((err: unknown) =>
-          console.error("pins: couldn't remove the pin", err),
-        );
+        void setPinned(pinTargetOf(pin, serverId), false);
       }}
     />
   );

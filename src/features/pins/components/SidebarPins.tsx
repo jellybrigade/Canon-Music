@@ -91,9 +91,7 @@ function SidebarPinList({ items, serverWithCredential, isExpanded, onSelectAlbum
         <ContextMenu x={menu.x} y={menu.y} onClose={() => setMenu(null)}>
           <button
             onClick={() => {
-              setPinned(pinTargetOf(menu.item, server.id), false).catch((err: unknown) =>
-                console.error("pins: couldn't remove the pin", err),
-              );
+              void setPinned(pinTargetOf(menu.item, server.id), false);
               setMenu(null);
             }}
           >
