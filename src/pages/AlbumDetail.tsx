@@ -106,7 +106,9 @@ export function AlbumDetail({
     () => (moreFromArtist ?? []).filter((a) => a.id !== album.id).slice(0, RELATED_SHELF_LIMIT),
     [moreFromArtist, album.id],
   );
-  const { data: artistEnrichment } = useEnrichArtist(isVariousArtists ? "" : (album.artist ?? ""));
+  const { data: artistEnrichment } = useEnrichArtist(isVariousArtists ? "" : (album.artist ?? ""), {
+    serverWithCredential,
+  });
   const similarArtistNames = useMemo<string[]>(
     () => (artistEnrichment?.similar_json ? (JSON.parse(artistEnrichment.similar_json) as string[]) : []),
     [artistEnrichment?.similar_json],

@@ -55,10 +55,16 @@ import { createElement, type ReactNode } from "react";
 import { getFanartApiKey } from "../../../clients/fanart";
 import { fetchArtistInfo } from "../../../clients/lastfm";
 import { fetchListenBrainzArtistPopularity, fetchListenBrainzSimilarArtists } from "../../../clients/listenbrainz";
-import { fetchWikidataImageByMbid, lookupArtist, searchArtists } from "../../../clients/musicbrainz";
+import {
+  fetchArtistReleaseGroupTitles,
+  fetchWikidataImageByMbid,
+  lookupArtist,
+  searchArtists,
+} from "../../../clients/musicbrainz";
 import { fetchTheAudioDbArtist } from "../../../clients/theaudiodb";
 import { fetchWikipediaSummaryText, fetchWikipediaTitleByArtist } from "../../../clients/wikipedia";
 import { getDb } from "../../../db";
+import type { ServerWithCredential } from "../../../hooks/useServer";
 import { __resetSettingCache } from "../../../hooks/useSetting";
 import { QK } from "../../../lib/queryKeys";
 import { createMigratedTestDb, type FakeDatabase, holdSettingReads } from "../../../test/sqlite";
@@ -320,6 +326,59 @@ describe("useEnrichArtist", () => {
 
     await waitFor(() => expect(enrichedArtists()).toEqual(["slowdive"]));
     expect(storedIdentity("slowdive")?.mb_artist_id).toBe("mbid-strong");
+  });
+
+  describe("telling same-named artists apart by local albums", () => {
+    const WEAK_MATCHES = [
+      { id: "mbid-shoegaze", name: "slowdive", disambiguation: null, country: null, score: 60 },
+      { id: "mbid-other", name: "slowdive", disambiguation: null, country: null, score: 60 },
+    ];
+    const ACTIVE_SERVER: ServerWithCredential = {
+      server: {
+        id: "srv-active",
+        type: "navidrome",
+        url: "https://a.example",
+        alt_url: null,
+        display_name: "A",
+        username: "u",
+        created_at: "2026-01-01",
+      },
+      credential: { type: "apikey", apiKey: "k" },
+    };
+
+    beforeEach(() => {
+      vi.mocked(fetchArtistReleaseGroupTitles).mockImplementation(async (mbid) =>
+        mbid === "mbid-shoegaze" ? ["Souvlaki", "Pygmalion"] : ["Unrelated Record"],
+      );
+    });
+
+    function addAlbum(serverId: string, name: string): void {
+      db.raw
+        .prepare(
+          "INSERT INTO albums (id, server_id, server_type, name, artist) VALUES (?, ?, 'navidrome', ?, 'slowdive')",
+        )
+        .run(`${serverId}-${name}`, serverId, name);
+    }
+
+    it("picks the artist whose releases match the active server's albums", async () => {
+      addAlbum("srv-active", "Souvlaki");
+      vi.mocked(searchArtists).mockResolvedValueOnce(WEAK_MATCHES);
+
+      renderHook(() => useEnrichArtist("slowdive", { serverWithCredential: ACTIVE_SERVER }), { wrapper });
+
+      await waitFor(() => expect(enrichedArtists()).toEqual(["slowdive"]));
+      expect(storedIdentity("slowdive")?.mb_artist_id).toBe("mbid-shoegaze");
+    });
+
+    it("ignores albums another server holds", async () => {
+      addAlbum("srv-other", "Souvlaki");
+      vi.mocked(searchArtists).mockResolvedValueOnce(WEAK_MATCHES);
+
+      renderHook(() => useEnrichArtist("slowdive", { serverWithCredential: ACTIVE_SERVER }), { wrapper });
+
+      await waitFor(() => expect(enrichedArtists()).toEqual(["slowdive"]));
+      expect(storedIdentity("slowdive")?.mb_artist_id).toBeNull();
+    });
   });
 
   it("leaves the artist unidentified when a single match scores below the minimum", async () => {
