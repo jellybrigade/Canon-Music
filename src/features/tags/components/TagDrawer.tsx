@@ -9,7 +9,7 @@ import { useCanonTreeNodes } from "../hooks/useCanonTreeNodes";
 import { useNormalizeAlbum } from "../hooks/useNormalizeAlbum";
 import { useTagMappings } from "../hooks/useTagMappings";
 import type { NormalizedTag } from "../lib/tagNormalize";
-import { normalizeAlbum } from "../lib/tagNormalize";
+import { renormalizeAlbum } from "../lib/tagNormalize";
 import { ACCEPTED, CanonCombobox, IGNORED } from "./TagsViewHelpers";
 import "./TagDrawer.css";
 import "./TagsView.css";
@@ -182,7 +182,7 @@ export function UnmatchedSection({ albumId }: UnmatchedSectionProps) {
       return;
     }
 
-    await normalizeAlbum(albumId);
+    await renormalizeAlbum(albumId);
 
     void queryClient.invalidateQueries({ queryKey: QK.normalizedTags(albumId) });
     void queryClient.invalidateQueries({ queryKey: QK.albumUnmatchedGenres(albumId) });
@@ -247,7 +247,7 @@ export function TagDrawer({ albumId, trackId, onClose }: Props) {
     } catch {
       return;
     }
-    await normalizeAlbum(albumId);
+    await renormalizeAlbum(albumId);
     void queryClient.invalidateQueries({ queryKey: QK.normalizedTags(albumId) });
     void queryClient.invalidateQueries({ queryKey: QK.albumUnmatchedGenres(albumId) });
     void queryClient.invalidateQueries({ queryKey: QK.albumGenreRawSources(albumId) });
