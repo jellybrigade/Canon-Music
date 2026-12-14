@@ -96,11 +96,10 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       if (!renderer) {
         runtime.activeTarget = new LocalTarget();
         set({ castDevice: null });
-        // Restore local playback at the parked position.
+        // Restore local playback at the parked position. It rides the load: a seek after it finds no player yet.
         if (currentTrack && streamUrl) {
           try {
-            await runtime.activeTarget.load(streamUrl, currentTrack, replayGainFor(currentTrack, get()));
-            if (elapsed > 0) await runtime.activeTarget.seek(elapsed);
+            await runtime.activeTarget.load(streamUrl, currentTrack, replayGainFor(currentTrack, get()), elapsed);
             if (isPlaying) startElapsedTimer();
             // load() starts audio on every target. Writing isPlaying: false without telling
             // the target would leave a paused player audibly playing on the new one.

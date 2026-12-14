@@ -2649,6 +2649,25 @@ describe("player store - switching cast device during a load", () => {
     usePlayerStore.setState({ castDevice: null });
   });
 
+  it("switching back to local keeps the position", async () => {
+    onInvoke("upnp_soap", () => "");
+    onInvoke("audio_play", () => Promise.resolve(undefined));
+    await usePlayerStore.getState().setCastDevice(castRenderer);
+    usePlayerStore.setState({
+      currentTrack: makeTrack("1"),
+      streamUrl: "http://test/1",
+      isPlaying: true,
+      elapsed: 95,
+    });
+
+    await usePlayerStore.getState().setCastDevice(null);
+
+    const plays = invoke.mock.calls.filter((c) => c[0] === "audio_play");
+    expect(plays).toHaveLength(1);
+    expect(plays[0]?.[1]).toMatchObject({ url: "http://test/1", startSeconds: 95 });
+    expect(invoke.mock.calls.filter((c) => c[0] === "audio_seek")).toHaveLength(0);
+  });
+
   it("starts the loading track on the newly chosen device and ignores the old device's late answer", async () => {
     onInvoke("upnp_soap", () => "");
     await usePlayerStore.getState().setCastDevice(castRenderer);
