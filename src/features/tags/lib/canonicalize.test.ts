@@ -400,3 +400,42 @@ describe("getCanonTree (bundled data smoke)", () => {
     }
   });
 });
+
+describe("getCanonTree (user nodes)", () => {
+  async function treeWithUserRows(rows: unknown[]) {
+    vi.resetModules();
+    vi.doMock("../../../db", () => ({ getDb: async () => ({ select: async () => rows }) }));
+    const { getCanonTree: freshGetCanonTree } = await import("./canonicalize");
+    return freshGetCanonTree();
+  }
+
+  it("files each user node under its type's section", async () => {
+    const tree = await treeWithUserRows([
+      { id: "u-genre", name: "User Genre", type: "genre", canonical_key: "", parent_ids: "[]" },
+      { id: "u-desc", name: "User Descriptor", type: "descriptor", canonical_key: "", parent_ids: "[]" },
+      { id: "u-scene", name: "User Scene", type: "scenes-and-movements", canonical_key: "", parent_ids: "[]" },
+      { id: "u-other", name: "User Other", type: "mood", canonical_key: "", parent_ids: "[]" },
+    ]);
+    expect(["u-genre", "u-desc", "u-scene", "u-other"].map((id) => tree.byId.get(id)?.sections)).toEqual([
+      ["genres"],
+      ["descriptors"],
+      ["scenes-and-movements"],
+      [],
+    ]);
+  });
+
+  it("reads a user node with unreadable parents as a root instead of failing the whole tree", async () => {
+    const tree = await treeWithUserRows([
+      { id: "u-bad-json", name: "Bad Json", type: "genre", canonical_key: "", parent_ids: "{not json" },
+      { id: "u-not-list", name: "Not A List", type: "genre", canonical_key: "", parent_ids: '{"a":1}' },
+      { id: "u-mixed", name: "Mixed", type: "genre", canonical_key: "", parent_ids: '["rock", 7]' },
+      { id: "u-ok", name: "Fine", type: "genre", canonical_key: "", parent_ids: '["rock"]' },
+    ]);
+    expect(["u-bad-json", "u-not-list", "u-mixed", "u-ok"].map((id) => tree.byId.get(id)?.parents)).toEqual([
+      [],
+      [],
+      [],
+      ["rock"],
+    ]);
+  });
+});

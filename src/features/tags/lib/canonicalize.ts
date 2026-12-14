@@ -28,6 +28,22 @@ export interface FindResult {
   matchType: MatchType;
 }
 
+const SECTION_BY_NODE_TYPE = new Map<string, NodeSection>([
+  ["genre", "genres"],
+  ["descriptor", "descriptors"],
+  ["scenes-and-movements", "scenes-and-movements"],
+]);
+
+/** An unreadable `parent_ids` makes the node a root rather than failing the whole tree. */
+function parseParentIds(json: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(json);
+    return Array.isArray(parsed) && parsed.every((id) => typeof id === "string") ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
 let cachedTree: CanonTree | null = null;
 let treeGeneration = 0;
 
@@ -46,20 +62,13 @@ export async function getCanonTree(): Promise<CanonTree> {
 
   const bundled = canonTreeData.nodes as TreeNode[];
   const userNodes: TreeNode[] = userRows.map((r) => {
-    const section: NodeSection | undefined =
-      r.type === "genre"
-        ? "genres"
-        : r.type === "descriptor"
-          ? "descriptors"
-          : r.type === "scenes-and-movements"
-            ? "scenes-and-movements"
-            : undefined;
+    const section = SECTION_BY_NODE_TYPE.get(r.type);
     return {
       id: r.id,
       name: r.name,
       type: r.type,
       canonical_key: r.canonical_key,
-      parents: JSON.parse(r.parent_ids) as string[],
+      parents: parseParentIds(r.parent_ids),
       sections: section ? [section] : [],
     };
   });
