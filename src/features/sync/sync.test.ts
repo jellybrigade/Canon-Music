@@ -16,6 +16,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { NavidromeAlbum, NavidromeStarred, NavidromeTrack } from "../../clients/navidrome";
 import type { NavidromePlaylist } from "../../clients/navidromePlaylists";
 import { remappedTrackIdTables } from "../../db/trackIdTables";
+import { noteLoveWrite } from "../../store/loveWrites";
 import { onInvoke, resetTauriMocks } from "../../test/mocks/tauri";
 import { invokeArgs, invokeCount } from "../../test/perf";
 import { createMigratedTestDb, type FakeDatabase } from "../../test/sqlite";
@@ -93,10 +94,38 @@ async function ids(sql: string, params: unknown[] = []): Promise<string[]> {
   return rows.map((r) => r.id);
 }
 
+type LovedReplace = { serverId: string; albumIds: string[]; trackIds: string[]; keptIds: string[] };
+
+/** Stands in for the `replace_loved` Rust command (tested in library_write/loved.rs): writes only the difference. */
+function replaceLovedStandIn(args: unknown): boolean {
+  const { serverId, albumIds, trackIds, keptIds } = (args as { replace: LovedReplace }).replace;
+  let changed = false;
+  for (const [table, column, wanted] of [
+    ["loved_albums", "album_id", albumIds],
+    ["loved_tracks", "track_id", trackIds],
+  ] as const) {
+    const existing = (
+      db()
+        .raw.prepare(`SELECT ${column} AS id FROM ${table} WHERE ${column} >= ? AND ${column} < ?`)
+        .all(`${serverId}:`, `${serverId};`) as { id: string }[]
+    ).map((row) => row.id);
+    for (const id of existing.filter((id) => !wanted.includes(id) && !keptIds.includes(id))) {
+      db().raw.prepare(`DELETE FROM ${table} WHERE ${column} = ?`).run(id);
+      changed = true;
+    }
+    for (const id of new Set(wanted.filter((id) => !existing.includes(id) && !keptIds.includes(id)))) {
+      db().raw.prepare(`INSERT OR IGNORE INTO ${table} (${column}) VALUES (?)`).run(id);
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 beforeEach(async () => {
   resetTauriMocks();
   vi.clearAllMocks();
   holder.db = await createMigratedTestDb();
+  onInvoke("replace_loved", replaceLovedStandIn);
   mStarred.mockResolvedValue({} as NavidromeStarred);
   mPlaylists.mockResolvedValue([]);
   mPlaylistTracks.mockResolvedValue([]);
@@ -1665,6 +1694,17 @@ describe("syncLibrary loved stage", () => {
     // Positive control: the wildcard server's own row was still written, so the assertions
     // above are not passing against a sync that did nothing.
     expect(await count("loved_tracks", "WHERE track_id = ?", [`${WILD}:t1`])).toBe(1);
+  });
+
+  it("keeps a heart toggled while the starred list was being fetched", async () => {
+    db().raw.exec(`INSERT INTO loved_tracks (track_id) VALUES ('${SRV}:t1')`);
+    mStarred.mockImplementation(async () => {
+      noteLoveWrite(`${SRV}:t2`);
+      db().raw.exec(`INSERT INTO loved_tracks (track_id) VALUES ('${SRV}:t2')`);
+      return { song: [{ id: "t1" }] };
+    });
+    await syncLibrary(server(), CRED);
+    expect(await ids("SELECT track_id AS id FROM loved_tracks ORDER BY track_id")).toEqual([`${SRV}:t1`, `${SRV}:t2`]);
   });
 
   it("keeps stored loved state and reports the stage when the starred fetch fails", async () => {

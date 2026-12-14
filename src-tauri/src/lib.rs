@@ -334,6 +334,7 @@ pub fn run() {
             library_write::artist_aliases::merge_artist,
             library_write::genre_carry::carry_genre_renames,
             library_write::genre_carry::repair_dangling_genre_id,
+            library_write::loved::replace_loved,
             library_write::migrations::apply_migration_block,
             library_write::playlists::playlist_append_tracks,
             library_write::playlists::playlist_remove_track,

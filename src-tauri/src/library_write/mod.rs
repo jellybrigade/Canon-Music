@@ -7,6 +7,7 @@ use std::time::Duration;
 pub mod album_genres;
 pub mod artist_aliases;
 pub mod genre_carry;
+pub mod loved;
 pub mod migrations;
 pub mod playlists;
 pub mod server_purge;
