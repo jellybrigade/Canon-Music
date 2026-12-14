@@ -1,13 +1,14 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { Plus, X } from "lucide-react";
 import { useCallback, useRef, useState } from "react";
-import { getDb } from "../db";
 import { UnmatchedSection } from "../features/tags/components/TagDrawer";
 import type { TreeNode } from "../features/tags/lib/canonicalize";
 import { getCanonTree, rawGenreId } from "../features/tags/lib/canonicalize";
 import type { TagSource } from "../features/tags/lib/tagNormalize";
-import { normalizeAlbum } from "../features/tags/lib/tagNormalize";
+import { errorMessage } from "../lib/errorMessage";
 import { QK } from "../lib/queryKeys";
+import { useDismissibleNoticeStore } from "../store/dismissibleNotice";
+import { addAlbumGenre, excludeAlbumGenre, removeAlbumGenre } from "./albumGenreEdits";
 import "./AlbumGenreEditor.css";
 
 export type DisplayGenre = {
@@ -42,65 +43,30 @@ export function AlbumGenreEditor({ albumId, genreGroups, rawSourcesByCanonicalId
   const [autocomplete, setAutocomplete] = useState<TreeNode[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const runNormalize = useCallback(async () => {
-    await normalizeAlbum(albumId);
-    await queryClient.invalidateQueries({ queryKey: QK.normalizedTags(albumId) });
-  }, [albumId, queryClient]);
+  const reportNotice = useDismissibleNoticeStore((s) => s.report);
+
+  const runEdit = useCallback(
+    async (edit: () => Promise<void>) => {
+      setIsUpdating(true);
+      try {
+        await edit();
+      } catch (error) {
+        reportNotice(`Couldn't save the genre change: ${errorMessage(error)}`);
+      } finally {
+        setIsUpdating(false);
+        await queryClient.invalidateQueries({ queryKey: QK.normalizedTags(albumId) });
+      }
+    },
+    [albumId, queryClient, reportNotice],
+  );
 
   const handleAdd = useCallback(
-    async (canonicalId: string, name: string) => {
-      setIsUpdating(true);
+    (canonicalId: string, name: string) => {
       setGenreInput("");
       setAutocomplete([]);
-      try {
-        const db = await getDb();
-        await db.execute("INSERT OR IGNORE INTO album_user_genres (album_id, canonical_id, name) VALUES (?, ?, ?)", [
-          albumId,
-          canonicalId,
-          name,
-        ]);
-        await runNormalize();
-      } finally {
-        setIsUpdating(false);
-      }
+      void runEdit(() => addAlbumGenre({ albumId, canonicalId, name }));
     },
-    [albumId, runNormalize],
-  );
-
-  const handleRemove = useCallback(
-    async (canonicalId: string) => {
-      setIsUpdating(true);
-      try {
-        const db = await getDb();
-        await db.execute("DELETE FROM album_user_genres WHERE album_id = ? AND canonical_id = ?", [
-          albumId,
-          canonicalId,
-        ]);
-        await runNormalize();
-      } finally {
-        setIsUpdating(false);
-      }
-    },
-    [albumId, runNormalize],
-  );
-
-  const handleExclude = useCallback(
-    async (canonicalId: string) => {
-      setIsUpdating(true);
-      try {
-        const db = await getDb();
-        await db.execute("INSERT OR IGNORE INTO album_genre_exclusions (album_id, canonical_id) VALUES (?, ?)", [
-          albumId,
-          canonicalId,
-        ]);
-        await normalizeAlbum(albumId);
-        await queryClient.invalidateQueries({ queryKey: QK.normalizedTags(albumId) });
-        await queryClient.invalidateQueries({ queryKey: QK.albumGenreExclusions(albumId) });
-      } finally {
-        setIsUpdating(false);
-      }
-    },
-    [albumId, queryClient],
+    [albumId, runEdit],
   );
 
   const handleInputChange = useCallback(async (value: string) => {
@@ -137,7 +103,12 @@ export function AlbumGenreEditor({ albumId, genreGroups, rawSourcesByCanonicalId
                 </button>
                 <button
                   className="age-chip-remove"
-                  onClick={() => void (removable ? handleRemove(g.id!) : handleExclude(g.id!))}
+                  onClick={() => {
+                    const canonicalId = g.id;
+                    if (canonicalId === null) return;
+                    const edit = removable ? removeAlbumGenre : excludeAlbumGenre;
+                    void runEdit(() => edit({ albumId, canonicalId }));
+                  }}
                   title={removable ? "Remove" : "Exclude from this album"}
                   disabled={isUpdating || g.id === null}
                 >
@@ -180,11 +151,12 @@ export function AlbumGenreEditor({ albumId, genreGroups, rawSourcesByCanonicalId
               value={genreInput}
               onChange={(e) => void handleInputChange(e.target.value)}
               onKeyDown={(e) => {
+                const firstMatch = autocomplete[0];
                 if (e.key === "Escape") {
                   setGenreInput("");
                   setAutocomplete([]);
-                } else if (e.key === "Enter" && autocomplete.length > 0) {
-                  void handleAdd(autocomplete[0]!.id, autocomplete[0]!.name);
+                } else if (e.key === "Enter" && firstMatch) {
+                  handleAdd(firstMatch.id, firstMatch.name);
                 }
               }}
               disabled={isUpdating}
@@ -192,7 +164,7 @@ export function AlbumGenreEditor({ albumId, genreGroups, rawSourcesByCanonicalId
             {autocomplete.length > 0 && (
               <ul className="age-autocomplete">
                 {autocomplete.map((n) => (
-                  <li key={n.id} className="age-autocomplete-item" onClick={() => void handleAdd(n.id, n.name)}>
+                  <li key={n.id} className="age-autocomplete-item" onClick={() => handleAdd(n.id, n.name)}>
                     {n.name}
                   </li>
                 ))}

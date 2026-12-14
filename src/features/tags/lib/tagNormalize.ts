@@ -213,6 +213,13 @@ export async function normalizeAlbum(albumId: string): Promise<NormalizedTags> {
   return promise;
 }
 
+/** For callers that just wrote an input: a run already in flight may have read before the write, so wait it out and run again. */
+export async function renormalizeAlbum(albumId: string): Promise<NormalizedTags> {
+  // The fresh run reports its own failure; the earlier one belongs to whoever started it.
+  await inFlightPromises.get(albumId)?.catch(() => undefined);
+  return normalizeAlbum(albumId);
+}
+
 type NormalizeInputRow = {
   name: string;
   artist: string | null;
