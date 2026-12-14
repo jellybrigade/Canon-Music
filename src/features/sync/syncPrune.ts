@@ -4,7 +4,7 @@ import { deleteTrackRowsSql, prunedTrackIdTables } from "../../db/trackIdTables"
 import { executeIdChunks, SQLITE_MAX_VARIABLES } from "../../lib/dbBatch";
 import { forYouLocksKey } from "../../lib/forYouGroups";
 import { artistInLibrarySql } from "../../lib/libraryArtists";
-import { openSubsonicExtensionsKey } from "../../lib/sessionStateKeys";
+import { openSubsonicExtensionsKey, trackPassPendingKey } from "../../lib/sessionStateKeys";
 
 // Which tables carry track-keyed rows, and why the user's own rows are spared, is
 // db/trackIdTables.ts. album_identity/album_user_genres/album_cover_overrides are spared for the same reason.
@@ -81,7 +81,7 @@ export async function pruneAlbums(db: Database, albumIds: readonly string[]): Pr
 
 /** Every per-server settings key; the purge removes them with the server's rows. */
 export function serverSettingsKeys(serverId: string): string[] {
-  return [openSubsonicExtensionsKey(serverId), forYouLocksKey(serverId)];
+  return [openSubsonicExtensionsKey(serverId), forYouLocksKey(serverId), trackPassPendingKey(serverId)];
 }
 
 // One Rust transaction (`purge_server`) takes every row the server owns and its `servers` row,

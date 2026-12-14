@@ -21,6 +21,11 @@ export function openSubsonicExtensionsKey(serverId: string): string {
   return serverScopedSettingKey("opensub_extensions", serverId);
 }
 
+/** Set while a forced track pass for the server has not finished; the next sync forces one again. */
+export function trackPassPendingKey(serverId: string): string {
+  return serverScopedSettingKey("track_pass_pending", serverId);
+}
+
 const STATE_KEYS: ReadonlySet<string> = new Set(Object.values(SESSION_STATE_KEYS));
 
 export function isSessionStateKey(key: string): boolean {

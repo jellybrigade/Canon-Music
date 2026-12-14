@@ -3,6 +3,7 @@ import type { NavidromeScanStatus } from "../../clients/navidrome";
 import { songExists } from "../../clients/navidrome";
 import type { NavidromeCredential } from "../../clients/navidromeUrls";
 import { selectRandomSample } from "../../db/randomSample";
+import { trackPassPendingKey } from "../../lib/sessionStateKeys";
 import type { Server } from "../../types/server";
 
 // How many mirrored track ids the skip fast-path checks against the server per sync.
@@ -40,6 +41,23 @@ export async function mirroredTrackIdsStillResolve(
     ),
   );
   return !verdicts.includes(false);
+}
+
+/**
+ * A forced pass that stopped short left albums under ids the probe may no longer catch: three
+ * random ids can all land on the albums it already read. The mark makes the next sync finish it.
+ */
+export async function isTrackPassPending(db: Database, serverId: string): Promise<boolean> {
+  const rows = await db.select<unknown[]>("SELECT 1 FROM settings WHERE key = ?", [trackPassPendingKey(serverId)]);
+  return rows.length > 0;
+}
+
+export async function markTrackPassPending(db: Database, serverId: string, isPending: boolean): Promise<void> {
+  if (isPending) {
+    await db.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, '1')", [trackPassPendingKey(serverId)]);
+  } else {
+    await db.execute("DELETE FROM settings WHERE key = ?", [trackPassPendingKey(serverId)]);
+  }
 }
 
 /** One string for "the server as it was when these tracks were read", compared per album. */

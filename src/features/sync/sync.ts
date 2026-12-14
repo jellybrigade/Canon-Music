@@ -24,6 +24,8 @@ import { carryPinnedArtistCase, pruneAlbums, pruneAlbumTracks } from "./syncPrun
 import { healTracksFts, rebuildTracksFts, writeAlbumTracks } from "./syncTracks";
 import {
   clearSyncWatermark,
+  isTrackPassPending,
+  markTrackPassPending,
   mirroredTrackIdsStillResolve,
   type ServerWatermark,
   sameValue,
@@ -203,10 +205,14 @@ export async function syncLibrary(
   // read everything, and a failed id probe under an unchanged identity is evidence against
   // albums already stamped with that identity.
   const resumable = serverIdentityMoved && options?.forceTrackPass !== true && passIdentity !== null;
+  const wasTrackPassPending = !isQuick && (await isTrackPassPending(db, server.id));
   const forceTrackPass =
     options?.forceTrackPass === true ||
     serverIdentityMoved ||
+    wasTrackPassPending ||
     (!isQuick && !(await mirroredTrackIdsStillResolve(db, server, credential, altUrl)));
+  // Marked before the loop, so a stop or crash anywhere in it leaves the mark for the next sync.
+  if (forceTrackPass && !isQuick && !wasTrackPassPending) await markTrackPassPending(db, server.id, true);
   let failedAlbums = 0;
   let skippedAlbums = 0;
 
@@ -451,18 +457,13 @@ export async function syncLibrary(
   await healTracksFts(db, server.id);
 
   stopIfAborted(signal);
-  const stage = { db, server, credential, altUrl, skippedStages };
-  const lovedChanged = isQuick ? false : await syncLoved(stage);
-  stopIfAborted(signal);
-  const { failedPlaylists, playlistsChanged } = isQuick
-    ? { failedPlaylists: 0, playlistsChanged: false }
-    : await syncPlaylists(stage);
-  stopIfAborted(signal);
-
   // Only a pass that actually finished may move the watermark: storing it after a run that
   // broke early or lost albums to failures would tell the next sync those albums were read
-  // when they were not, and the evidence that they need re-reading is gone.
-  if (scanStatus !== null && serverIdentityMoved && !albumTracksIncomplete && failedAlbums === 0) {
+  // when they were not, and the evidence that they need re-reading is gone. Written before the
+  // loved and playlist stages, whose failure says nothing about the albums.
+  const isTrackPassComplete = !albumTracksIncomplete && failedAlbums === 0;
+  if (forceTrackPass && !isQuick && isTrackPassComplete) await markTrackPassPending(db, server.id, false);
+  if (scanStatus !== null && serverIdentityMoved && isTrackPassComplete) {
     await db.execute("UPDATE servers SET last_scan_at = ?, server_version = ?, song_count = ? WHERE id = ?", [
       scanStatus.lastScan,
       scanStatus.serverVersion,
@@ -470,6 +471,13 @@ export async function syncLibrary(
       server.id,
     ]);
   }
+  const stage = { db, server, credential, altUrl, skippedStages };
+  const lovedChanged = isQuick ? false : await syncLoved(stage);
+  stopIfAborted(signal);
+  const { failedPlaylists, playlistsChanged } = isQuick
+    ? { failedPlaylists: 0, playlistsChanged: false }
+    : await syncPlaylists(stage);
+  stopIfAborted(signal);
 
   const albumsChanged = albumUpsertParams.length > 0 || prunedAlbums > 0;
   const tracksChanged = fetchedCount > 0 || prunedAlbums > 0 || prunedTracks > 0;

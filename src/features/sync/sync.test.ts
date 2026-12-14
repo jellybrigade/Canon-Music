@@ -163,7 +163,14 @@ describe("purgeServer", () => {
   it("removes the server and every per-server setting in one call", async () => {
     await purgeServer(SRV);
     expect(invokeArgs("purge_server")).toEqual([
-      { serverId: SRV, settingsKeys: [`server.opensub_extensions.${SRV}`, `server.for_you_locked.${SRV}`] },
+      {
+        serverId: SRV,
+        settingsKeys: [
+          `server.opensub_extensions.${SRV}`,
+          `server.for_you_locked.${SRV}`,
+          `server.track_pass_pending.${SRV}`,
+        ],
+      },
     ]);
   });
 });
@@ -1450,6 +1457,51 @@ describe("syncLibrary skip evidence", () => {
       await syncLibrary(server(), CRED);
 
       expect(mAlbumTracks).toHaveBeenCalledTimes(7);
+    });
+
+    it("finishes an id-probe pass that stopped early without a scan status, whatever the next probe hits", async () => {
+      // A non-admin user: no scan status, so only the probe of three random ids can force a pass.
+      mScanStatus.mockRejectedValue(new Error("not an admin"));
+      mAllAlbums.mockResolvedValue(LIBRARY);
+      mAlbumTracks.mockImplementation(async (_u, _n, _c, albumId) => [track(`t-${albumId}`, albumId)]);
+      await syncLibrary(server(), CRED);
+      mSongExists.mockResolvedValue(false);
+      let call = 0;
+      mAlbumTracks.mockReset();
+      mAlbumTracks.mockImplementation(async (_u, _n, _c, albumId) => {
+        if (++call > 3) throw new Error("timed out");
+        return [track(`t-${albumId}`, albumId)];
+      });
+      expect((await syncLibrary(server(), CRED)).albumTracksIncomplete).toBe(true);
+      mSongExists.mockResolvedValue(true);
+      mAlbumTracks.mockReset();
+      mAlbumTracks.mockImplementation(async (_u, _n, _c, albumId) => [track(`t-${albumId}`, albumId)]);
+
+      await syncLibrary(server(), CRED);
+      expect(mAlbumTracks).toHaveBeenCalledTimes(10);
+
+      mAlbumTracks.mockClear();
+      await syncLibrary(server(), CRED);
+      expect(mAlbumTracks).not.toHaveBeenCalled();
+    });
+
+    it("forgets a finished track pass even when a later stage of the same sync fails", async () => {
+      mScanStatus.mockRejectedValue(new Error("not an admin"));
+      mAllAlbums.mockResolvedValue(LIBRARY);
+      mAlbumTracks.mockImplementation(async (_u, _n, _c, albumId) => [track(`t-${albumId}`, albumId)]);
+      await syncLibrary(server(), CRED);
+      mSongExists.mockResolvedValue(false);
+      onInvoke("replace_loved", () => {
+        throw new Error("database is locked");
+      });
+      await expect(syncLibrary(server(), CRED)).rejects.toThrow("database is locked");
+      mSongExists.mockResolvedValue(true);
+      onInvoke("replace_loved", replaceLovedStandIn);
+      mAlbumTracks.mockClear();
+
+      await syncLibrary(server(), CRED);
+
+      expect(mAlbumTracks).not.toHaveBeenCalled();
     });
 
     it("does not let progress stand in for the id probe after a completed pass", async () => {
