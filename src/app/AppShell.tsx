@@ -8,6 +8,7 @@ import { pinTargetOf } from "../features/pins/pins";
 import { usePins, useSetPinned } from "../features/pins/usePins";
 import { PlayerBar } from "../features/playback/components/PlayerBar";
 import { ScrobbleTracker } from "../features/playback/hooks/useScrobble";
+import { usePlaylistResumeRecorder } from "../features/playlists/usePlaylistResumeRecorder";
 import { RadioStartDialogHost } from "../features/radio/components/RadioStartDialog";
 import { useRecents, useRecordRecent } from "../features/recents/useRecents";
 import { usePaletteActions } from "../hooks/usePaletteActions";
@@ -95,6 +96,7 @@ export function AppShell(props: AppViewProps) {
   const { data: pins } = usePins(server?.id);
   const { data: recents } = useRecents(server?.id);
   const recordRecent = useRecordRecent();
+  usePlaylistResumeRecorder();
 
   function renderContent() {
     return <AppRoutes {...props} />;

@@ -14,7 +14,6 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { getCoverArtUrl } from "../../clients/navidromeUrls";
-import { getDb } from "../../db";
 import { applyGenreMappings, useGenreMappings } from "../../hooks/useGenreDisplay";
 import { useLoved } from "../../hooks/useLoved";
 import type { ServerWithCredential } from "../../hooks/useServer";
@@ -256,6 +255,7 @@ export function PlaylistDetail({
       album: track.album_name,
       albumId: track.album_id,
       replayGain: replayGainFromRow(track),
+      playlistEntry: { playlistId: playlist.id, position: track.position },
     };
   }
 
@@ -264,20 +264,6 @@ export function PlaylistDetail({
     const startIndex = playableTracks.findIndex((t) => t.id === track.id && t.position === track.position);
     const idx = startIndex >= 0 ? startIndex : 0;
     playQueue(playableTracks.map(buildTrackObj), idx);
-    getDb()
-      .then(async (db) => {
-        await db.execute(
-          `INSERT INTO playlist_resume (playlist_id, last_track_id, track_position, updated_at)
-         VALUES (?, ?, ?, datetime('now'))
-         ON CONFLICT(playlist_id) DO UPDATE SET last_track_id=excluded.last_track_id, track_position=excluded.track_position, updated_at=excluded.updated_at`,
-          [playlist.id, track.id, track.position],
-        );
-      })
-      .catch((e) => {
-        // Resume position is a convenience, not part of playback: a failed write must not surface
-        // as an error over a track that is already playing fine.
-        console.error("Failed to record playlist resume position:", e);
-      });
   }
 
   function directionOf(field: PlaylistSortField): SortDirection | null {

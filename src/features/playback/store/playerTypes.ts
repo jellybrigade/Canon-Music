@@ -16,6 +16,8 @@ export interface CurrentTrack {
     albumGain?: number | null;
     albumPeak?: number | null;
   } | null;
+  /** Where in a playlist this queue entry came from; hearing it moves that playlist's resume point. */
+  playlistEntry?: { playlistId: string; position: number } | null;
 }
 
 /** Carried on the error itself, not beside it, so a writer naming a message can't leave a stale cause behind. */
