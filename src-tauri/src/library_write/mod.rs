@@ -6,6 +6,7 @@ use std::time::Duration;
 
 pub mod artist_aliases;
 pub mod genre_carry;
+pub mod migrations;
 pub mod playlists;
 pub mod tag_mappings;
 pub mod track_remap;

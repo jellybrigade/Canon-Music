@@ -72,7 +72,7 @@ Classes a sweep test guards have no entry: see `src/lib/*Guard.test.ts`, `server
 - **A stand-in for a missing measurement must be neutral.** No ReplayGain peak means no cap, so every source ends in a limiter (`gain.rs`) and carries its own gain from sample one. grep: `Math\.(min|max)\([^)]*\?\?`
 - **An empty read and a broken button look the same.** Play paths use `loadAlbumTracksForPlay` and report failure; refused saves say why in the bottom notice, never only the console. grep: `\.catch\(\(\) => \{?\s*set`
 - **A lookup miss skipped with `continue` deletes data.** Deleting a genre clears every `canonical_id` table; missing nodes go to unmapped (`resolveGenreTags`). grep: `DELETE FROM album_genres`
-- **Invalid-intermediate multi-writes are Rust transactions.** The TS pool has no connection affinity; only `migrations.ts` may `BEGIN`; create smart playlists with their tracks. grep: `"BEGIN"`
+- **Invalid-intermediate multi-writes are Rust transactions.** The TS pool has no connection affinity, migration blocks too (`apply_migration_block`); create smart playlists with their tracks. grep: `"BEGIN"`
 - **Row types fail whole reads or miss builders.** A non-`Option` field over a nullable column emptied a view (grep(rs): `^\s+\w+: (String|i64|f64),$`); `replayGainFromRow` is the one builder. grep: `artworkRef:`
 - **SQL NULL traps.** `x NOT IN (...)` is never true for NULL (guard `x IS NULL OR`); NULL sorts first (`x IS NULL, x ASC`); text `REPLACE` over JSON hits every string (`genre_carry.rs`).
 

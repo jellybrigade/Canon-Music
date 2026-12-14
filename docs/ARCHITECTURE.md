@@ -4,7 +4,7 @@ Agent reference. Update in the same commit as any change that adds, moves, delet
 
 ## 1. Stack and process model
 
-- Tauri 2 app. Webview: React + TypeScript (Vite), React Router, Zustand (playback + session caches), React Query (per-entity queries), `tauri-plugin-sql` (sqlx pool) for most SQLite reads/writes and all migrations.
+- Tauri 2 app. Webview: React + TypeScript (Vite), React Router, Zustand (playback + session caches), React Query (per-entity queries), `tauri-plugin-sql` (sqlx pool) for most SQLite reads/writes; migration blocks commit in Rust.
 - Rust owns: audio (`rodio` + `symphonia`, HTTP streaming, gapless, waveform), OS keychain, `cover://` + cover disk cache, UPnP/SSDP + SOAP, tray, net probe.
 - Rust also owns rusqlite library reads (`src-tauri/src/library_read/`) and multi-statement write transactions (`src-tauri/src/library_write/`).
 - One DB file: `canon.db` in the app config dir (`~/.config/dev.canon.app/canon.db` on Linux). TS migrates it; rusqlite opens the same file after `getDb()` resolved.
@@ -52,7 +52,7 @@ Rust (`src-tauri/src/`):
 | `tray.rs` | Tray menu, `tray_update`, `tray_set_visible`, `tray_set_close_to_tray`; emits `tray-action`. |
 | `quit.rs` | Quit handshake: window close (unless close-to-tray) and tray Quit emit `quit-requested`; `useQuitHandshake` runs `runQuitFlushes` (`src/lib/quitFlush.ts`, 3s cap: debounced queue/volume writes, server queue save) then `quit_ready`. Exits at once if no listener is counted (`quit_listener_ready` adds one, `quit_listener_gone` on unmount removes one, a page load resets to none); 5s watchdog otherwise. |
 | `library_read/` | `LibraryReadStore` (lazy rusqlite conn, READ_WRITE for WAL, no CREATE). `get_albums`, `get_artists`, `get_tracks`, `get_all_tracks`, `get_genres`, `get_recent_genres`, `get_loved`, `get_playlists`, `get_unmapped_tag_count`. Albums, artists, all tracks, genres, recent genres and playlists show the active server only (`with_active_server`: oldest `servers` row, as `useServers()[0]`); `get_tracks`/`get_loved` are keyed by server-prefixed ids, tag vocab is global. |
-| `library_write/` | `LibraryWriteStore`. Transactions: `playlist_append_tracks`, `playlist_remove_track`, `delete_user_tree_node`, `carry_genre_renames`, `repair_dangling_genre_id`, `remap_track_ids`, `merge_artist`, `save_tag_mapping`, `delete_tag_mapping`, `set_rap_to_hip_hop` (a spelling group's lock check, decision and track tags in one; `RAW_VALUE_NORM` mirrors `sqlNormExpression`, pinned by a TS test). |
+| `library_write/` | `LibraryWriteStore`. Transactions: `apply_migration_block`, `playlist_append_tracks`, `playlist_remove_track`, `delete_user_tree_node`, `carry_genre_renames`, `repair_dangling_genre_id`, `remap_track_ids`, `merge_artist`, `save_tag_mapping`, `delete_tag_mapping`, `set_rap_to_hip_hop` (a spelling group's lock check, decision and track tags in one; `RAW_VALUE_NORM` mirrors `sqlNormExpression`, pinned by a TS test). |
 
 ## 3. Data flow
 
@@ -80,7 +80,7 @@ Rust (`src-tauri/src/`):
 - Equal grid columns are `repeat(n, minmax(0, 1fr))`, never bare `1fr`, which grows to fit content (a long one-line name widened its card); `src/lib/equalColumnsGuard.test.ts` sweeps CSS and inline styles.
 - Tables keyed by track id are listed once in `TRACK_ID_TABLES` (`src/db/trackIdTables.ts`) with prune/purge/remap policy; Rust mirror `REMAPPED_TRACK_ID_TABLES` is pinned by test. Purge deletes track-keyed rows by the `serverId:` id prefix, since scrobbles outlive a prune and their track row may be gone.
 - Every stored genre-tree id is listed in `GENRE_ID_HOLDERS` (`src/db/genreIdTables.ts`); `genreIdTables.test.ts` sweeps migrations and pins the Rust `GENRE_ID_COLUMNS` copy.
-- A multi-statement write whose intermediate state is invalid goes in `library_write/` (the sqlx pool gives no connection affinity, so TS `BEGIN` does not hold). Migration blocks are the one exception.
+- A multi-statement write whose intermediate state is invalid goes in `library_write/` (the sqlx pool gives no connection affinity, so TS `BEGIN` does not hold), migration blocks included.
 - rusqlite readers await `getDb()` first so migrations have run; a missing DB file errors instead of being created.
 - React Query `queryFn`s never return a `Set` (structural sharing treats all Sets as equal); return arrays, convert in the hook.
 - Stream URLs: App registers one builder per active server (`setStreamUrlFor`, `makeStreamUrlBuilder`), closing over the credential so the store never holds it; `playTrack` builds every URL from it, and with none registered it reports "no server is connected". No queue action takes a URL or builder. Every stream URL names its format (`setStreamFormat`): `format=raw` for Raw, else `format=mp3` + `maxBitRate` + `estimateContentLength`; the local cap (`stream.max_bitrate`) is applied by `loadSettings` at startup and by App once its own read lands, the cast cap per `load()`, and the DIDL says `audio/mpeg` only for a capped cast (`*` for Raw). Queue position access goes through `resolveTrack` (`queueOrder.ts`). `clearQueue` keeps a `clearedQueue` snapshot (queue, place, shuffle, radio); `undoClearQueue` restores it paused, and only while the queue is still the exact empty array the clear set (`canUndoClearQueue`), so any later queue write retires it.
@@ -200,6 +200,6 @@ Indexes (v69): artists by `(server_id, name COLLATE NOCASE)` for the artist page
 
 ## 8. Migrations
 
-- Add a new numbered entry at the end of `migrations` in `src/db/migrations.ts`; never edit a shipped one. Each block runs inside `BEGIN`/`COMMIT`; duplicate-column errors are swallowed. `splitStatements` splits on `;` but keeps a `CREATE TRIGGER` whole to its `END`; a view or a `;` in a string literal would still be cut.
+- Add a new numbered entry at the end of `migrations` in `src/db/migrations.ts`; never edit a shipped one. `runMigrations` sets WAL, reads the version and refuses a newer schema; each pending block goes to Rust `apply_migration_block`, which runs its statements and records its version in one transaction (skipping a version already recorded). A duplicate column fails the block, except in one marked `readdsColumn` (v23). `splitStatements` splits on `;` but keeps a `CREATE TRIGGER` whole to its `END`; a view or a `;` in a string literal would still be cut.
 - New `canonical_id`/track-id columns must join `GENRE_ID_HOLDERS` / `TRACK_ID_TABLES` (tests fail otherwise), plus the Rust copies.
 - Update section 7 and the version in `AGENTS.md` Status in the same commit.

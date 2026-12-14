@@ -3,7 +3,8 @@
  * the plugin: synchronous underneath (no async interleavings), and rejects with `Error`, not string.
  */
 import BetterSqlite3 from "better-sqlite3";
-import { runMigrations } from "../db/migrations";
+import { type ApplyMigrationBlock, runMigrations } from "../db/migrations";
+import { errorMessage } from "../lib/errorMessage";
 
 export interface QueryResult {
   rowsAffected: number;
@@ -85,11 +86,31 @@ function wrapRaw(raw: BetterSqlite3.Database): FakeDatabase {
 }
 
 /**
+ * Stands in for the Rust `apply_migration_block` (one transaction, a recorded version skipped,
+ * a duplicate column only where the block allows it); that command's own tests pin the real one.
+ */
+export function testMigrationBlockApplier(db: FakeDatabase): ApplyMigrationBlock {
+  return async ({ version, statements, allowsDuplicateColumn }) => {
+    db.raw.transaction(() => {
+      if (db.raw.prepare("SELECT 1 FROM schema_migrations WHERE version = ?").get(version)) return;
+      for (const statement of statements) {
+        try {
+          db.raw.exec(statement);
+        } catch (e) {
+          if (!(allowsDuplicateColumn && errorMessage(e).includes("duplicate column name"))) throw e;
+        }
+      }
+      db.raw.prepare("INSERT INTO schema_migrations (version) VALUES (?)").run(version);
+    })();
+  };
+}
+
+/**
  * Runs the real `runMigrations` on purpose: a harness-owned copy of the runner
  * previously went stale while the suite stayed green.
  */
 export async function migrateTestDb(db: FakeDatabase): Promise<void> {
-  await runMigrations(db);
+  await runMigrations(db, testMigrationBlockApplier(db));
 }
 
 export async function createMigratedTestDb(): Promise<FakeDatabase> {
