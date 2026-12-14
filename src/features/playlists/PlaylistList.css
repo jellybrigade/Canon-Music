@@ -309,3 +309,7 @@
   border-color: var(--accent);
   color: var(--text-primary);
 }
+
+div.playlist-card {
+  cursor: default;
+}

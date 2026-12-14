@@ -311,21 +311,23 @@ export function PlaylistList({
                 }}
               >
                 {rowItems.map((pl) => {
-                  return (
-                    <button
-                      key={pl.id}
-                      className="playlist-card"
-                      onClick={() => onSelect(pl)}
-                      onContextMenu={(e) => handleContextMenu(e, pl)}
-                    >
-                      <PlaylistCardArt playlist={pl} serverId={server.id} />
-                      <div className="playlist-card-info">
-                        {renamingId === pl.id ? (
+                  const art = <PlaylistCardArt playlist={pl} serverId={server.id} />;
+                  const meta = (
+                    <span className="playlist-card-meta">
+                      {pl.is_smart ? "Smart · " : ""}
+                      {pl.track_count} {plural(pl.track_count, "track")}
+                    </span>
+                  );
+                  // A text field can't sit inside a button, so a card being renamed is a plain box.
+                  if (renamingId === pl.id) {
+                    return (
+                      <div key={pl.id} className="playlist-card">
+                        {art}
+                        <div className="playlist-card-info">
                           <input
                             ref={renameInputRef}
                             className="playlist-create-input"
                             value={renameValue}
-                            onClick={(e) => e.stopPropagation()}
                             onChange={(e) => setRenameValue(e.target.value)}
                             onBlur={() => void commitRename(pl)}
                             onKeyDown={(e) => {
@@ -336,13 +338,22 @@ export function PlaylistList({
                               if (e.key === "Escape") cancelRename();
                             }}
                           />
-                        ) : (
-                          <span className="playlist-card-name">{pl.name}</span>
-                        )}
-                        <span className="playlist-card-meta">
-                          {pl.is_smart ? "Smart · " : ""}
-                          {pl.track_count} {plural(pl.track_count, "track")}
-                        </span>
+                          {meta}
+                        </div>
+                      </div>
+                    );
+                  }
+                  return (
+                    <button
+                      key={pl.id}
+                      className="playlist-card"
+                      onClick={() => onSelect(pl)}
+                      onContextMenu={(e) => handleContextMenu(e, pl)}
+                    >
+                      {art}
+                      <div className="playlist-card-info">
+                        <span className="playlist-card-name">{pl.name}</span>
+                        {meta}
                       </div>
                     </button>
                   );

@@ -175,6 +175,11 @@ describe("PlaylistList", () => {
       return { onRename, input };
     }
 
+    it("puts the rename field outside the card's button", () => {
+      const { input } = startRenaming();
+      expect(input.closest("button")).toBeNull();
+    });
+
     // A browser may blur the field as Enter or Escape removes it; both events land before the re-render.
     it("renames once when Enter is followed by the field's blur", () => {
       const { onRename, input } = startRenaming();
