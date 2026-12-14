@@ -1,26 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getDb } from "../../../db";
 import { refreshAllSettings, storeSetting } from "../../../hooks/useSetting";
+import { isSessionStateKey } from "../../../lib/sessionStateKeys";
 import { usePlayerStore } from "../../playback/store/player";
 
-// Session state and per-server caches, not preferences: restoring them from an older file
-// would bring back a stale queue or radio, or rerun the genre tree carry.
-const STATE_KEYS = new Set([
-  "queue_state",
-  "radio_active",
-  "radio_seed",
-  "radio_mode",
-  "radio_label",
-  "genre_tree_version",
-]);
-const STATE_KEY_PREFIXES = ["server."];
 // Left behind by builds that kept the key here; a backup is a plain file, and keys live in the keychain.
 const LEGACY_SECRET_KEYS = new Set(["lastfm.api_key"]);
 
 function isPreference(key: string): boolean {
-  return (
-    !STATE_KEYS.has(key) && !LEGACY_SECRET_KEYS.has(key) && !STATE_KEY_PREFIXES.some((prefix) => key.startsWith(prefix))
-  );
+  // Session state restored from an older file would bring back a stale queue or radio, or rerun the genre tree carry.
+  return !isSessionStateKey(key) && !LEGACY_SECRET_KEYS.has(key);
 }
 
 export async function readSettingsBackup(): Promise<string> {

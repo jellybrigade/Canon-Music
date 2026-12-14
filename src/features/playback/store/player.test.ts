@@ -2834,7 +2834,7 @@ describe("player store - quit flush", () => {
     await runQuitFlushes(1000);
 
     const queueWrites = db.execute.mock.calls.filter(
-      ([, params]) => params[0] !== undefined && String(params[0]).includes('"late"'),
+      ([, params]) => Array.isArray(params) && params.some((param) => String(param).includes('"late"')),
     );
     expect(queueWrites).toHaveLength(1);
     expect(vi.getTimerCount()).toBe(0);

@@ -3,6 +3,7 @@ import { deleteTrackRowsSql, prunedTrackIdTables, purgedTrackIdTables } from "..
 import { executeIdChunks, SQLITE_MAX_VARIABLES } from "../../lib/dbBatch";
 import { forYouLocksKey } from "../../lib/forYouGroups";
 import { artistInLibrarySql } from "../../lib/libraryArtists";
+import { openSubsonicExtensionsKey } from "../../lib/sessionStateKeys";
 import { escapeLike } from "../../lib/sql";
 
 // Which tables carry track-keyed rows, and why the user's own rows are spared, is
@@ -113,7 +114,7 @@ export async function purgeServerData(db: Database, serverId: string): Promise<v
     await db.execute(sql, [serverId]);
   }
   await db.execute("DELETE FROM settings WHERE key IN (?, ?)", [
-    `server.opensub_extensions.${serverId}`,
+    openSubsonicExtensionsKey(serverId),
     forYouLocksKey(serverId),
   ]);
 }
