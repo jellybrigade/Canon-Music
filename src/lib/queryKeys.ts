@@ -55,6 +55,7 @@ export const QK = {
   lookedUpFactsAll: () => ["looked-up-facts"] as const,
   spotlightGenres: (albumId: string) => ["spotlight-genres", albumId] as const,
   recommendedSpotlight: (albumId: string | null) => ["recommended-spotlight", albumId] as const,
+  recommendedSpotlightAll: () => ["recommended-spotlight"] as const,
 
   artistTopTracks: (artistName: string, serverId: string) => ["artist-top-tracks", artistName, serverId] as const,
   // Deliberately not artistTopTracks: this is a single-row probe, and writing a
