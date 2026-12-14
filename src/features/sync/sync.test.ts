@@ -323,6 +323,21 @@ describe("purgeStrandedServers", () => {
     expect(await count("scrobble_queue")).toBe(0);
   });
 
+  it("finds a server stranded only in its pins, recents and scrobbles, after a purge stopped late", async () => {
+    seedServerRows(db(), SRV);
+    db().raw.exec(`DELETE FROM albums; DELETE FROM tracks; DELETE FROM artists; DELETE FROM playlists;`);
+    await purgeStrandedServers(asDb(db()));
+    for (const table of ["pinned_albums", "pinned_artists", "recent_albums", "recent_artists", "recent_tracks"]) {
+      expect({ table, rows: await count(table) }).toEqual({ table, rows: 0 });
+    }
+  });
+
+  it("finds a server stranded only in its scrobble history", async () => {
+    db().raw.exec(`INSERT INTO scrobble_history (track_id, timestamp) VALUES ('${SRV}:tr-1', 1)`);
+    expect(await purgeStrandedServers(asDb(db()))).toEqual([SRV]);
+    expect(await count("scrobble_history")).toBe(0);
+  });
+
   it("keeps every row while the server is still registered", async () => {
     db().raw.exec(
       `INSERT INTO servers (id, type, url, display_name, username) VALUES ('${SRV}', 'navidrome', 'http://a', 'A', 'u')`,

@@ -119,6 +119,11 @@ export async function purgeServerData(db: Database, serverId: string): Promise<v
   ]);
 }
 
+// Scrobbles carry no server_id; their track ids name the server before the first colon.
+function trackIdServerSql(table: string): string {
+  return `SELECT substr(track_id, 1, instr(track_id, ':') - 1) FROM ${table} WHERE instr(track_id, ':') > 1`;
+}
+
 // Every read is scoped by server_id, so rows left by an unfinished purge or a `servers` row
 // lost another way are unreachable, not merely stale. Run once at startup; a stranded server never syncs itself.
 export async function purgeStrandedServers(db: Database): Promise<string[]> {
@@ -126,7 +131,14 @@ export async function purgeStrandedServers(db: Database): Promise<string[]> {
     `SELECT server_id FROM albums
      UNION SELECT server_id FROM tracks
      UNION SELECT server_id FROM artists
-     UNION SELECT server_id FROM playlists` + ` EXCEPT SELECT id FROM servers`,
+     UNION SELECT server_id FROM playlists
+     UNION SELECT server_id FROM pinned_albums
+     UNION SELECT server_id FROM pinned_artists
+     UNION SELECT server_id FROM recent_albums
+     UNION SELECT server_id FROM recent_artists
+     UNION SELECT server_id FROM recent_tracks
+     UNION ${trackIdServerSql("scrobble_queue")}
+     UNION ${trackIdServerSql("scrobble_history")}` + ` EXCEPT SELECT id FROM servers`,
     [],
   );
   const stranded = rows.map((r) => r.server_id).filter((id): id is string => id !== null);
