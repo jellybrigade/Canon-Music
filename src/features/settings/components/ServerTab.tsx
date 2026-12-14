@@ -112,13 +112,22 @@ export function ServerTab({ server, serverWithCredential, onRemoveServer, search
       const cleanDisplayName = editDisplayName.trim();
       const cleanUsername = editUsername.trim();
       if (server) {
-        await db.execute("UPDATE servers SET url=?, alt_url=?, display_name=?, username=? WHERE id=?", [
-          cleanUrl,
-          cleanAltUrl,
-          cleanDisplayName,
-          cleanUsername,
-          id,
-        ]);
+        try {
+          await db.execute("UPDATE servers SET url=?, alt_url=?, display_name=?, username=? WHERE id=?", [
+            cleanUrl,
+            cleanAltUrl,
+            cleanDisplayName,
+            cleanUsername,
+            id,
+          ]);
+        } catch (err) {
+          // The row still names the old address and user, so the keychain goes back to the credential for them.
+          const previous = serverWithCredential?.credential;
+          if (previous) {
+            await keychain.set(`canon.server.${id}`, "credential", JSON.stringify(previous)).catch(() => {});
+          }
+          throw err;
+        }
       } else {
         try {
           await db.execute(
