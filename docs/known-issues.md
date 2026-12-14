@@ -90,7 +90,7 @@ Classes a sweep test guards have no entry: see `src/lib/*Guard.test.ts`, `server
 - **A shuffle with a constant seed repeats.** Seed per mount (`useVaultPicks`), store the pick per seed (For You); `sampleFromHead` has no unshuffled seed. grep: `seededShuffle\(|sampleFromHead\(`
 - **State about one subject dies with it.** Store which option was chosen (`sleepTimerMinutes`), not that one was; popup sub-modes live in the popup (`TrackContextMenu`).
 - **Narrow columns and `vh` can't show what they hold.** Playback errors get a full-width row (`BottomNotices`); check fixed columns against 560 less the player bar; scroll, don't clip. grep(css): `flex: 0 0 [0-9]+px`
-- **Geometry in TS drifts from CSS.** Measure from the DOM, pass `paddingStart`/`paddingEnd`; remeasure virtualizers on a new estimate; an A-Z scrubber scans every album.
+- **Geometry in TS drifts from CSS.** Card grids read it off `CardGridProbe`; pass `paddingStart`/`paddingEnd`; remeasure on new estimates; A-Z scrubbers scan all albums. grep: `CARD_MIN|(GRID|COL|ROW)_GAP`
 - **A polled position jumps on seek.** `useSeekBar` drops easing on `isJump`; `useScrobble` sums only steps within wall time. grep: `s\.elapsed\)`
 
 ## Testing

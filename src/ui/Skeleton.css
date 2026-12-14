@@ -12,14 +12,13 @@
 }
 
 /* ── Card grid ──
-   Column count resolves the same way the real grid's virtualizer resolves it: auto-fill
-   over the same CARD_MIN and gap, passed in from the TS constants so the number has one
-   writer rather than a copy here that can drift out of step. */
+   Resolves columns from the same --card-grid-* properties the real grid's probe reads
+   (ui/CardGrid.css), set by the grid's class on this element or an ancestor. */
 .skeleton-card-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(var(--skeleton-card-min), 1fr));
-  gap: var(--skeleton-card-gap);
-  padding: var(--skeleton-card-pad);
+  grid-template-columns: repeat(auto-fill, minmax(var(--card-grid-min), 1fr));
+  gap: var(--card-grid-column-gap);
+  padding: var(--card-grid-inset);
   align-content: start;
 }
 

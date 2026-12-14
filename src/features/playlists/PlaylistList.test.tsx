@@ -5,6 +5,7 @@ import type { ReactElement } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ServerWithCredential } from "../../hooks/useServer";
 import { useDismissibleNoticeStore } from "../../store/dismissibleNotice";
+import { stubCardGridLayout } from "../../test/cardGrid";
 import { PlaylistList } from "./PlaylistList";
 import type { PlaylistRow } from "./usePlaylists";
 
@@ -27,9 +28,15 @@ const SRV: ServerWithCredential = {
 };
 
 let width = 900;
+// The grid CSS the probe resolves: a test fixture, see stubCardGridLayout.
 const ROW_GAP = 16;
+const GRID_CSS = { cardMin: 160, columnGap: 16, rowGap: ROW_GAP, inset: 16 };
+let gridCss = GRID_CSS;
 // Taller than any estimate the grid could make, as when a long name wraps onto a second line.
 const MEASURED_ROW_HEIGHT = 400;
+// jsdom lays nothing out, so a card's art reports this; the rest of the row is its caption.
+const ART_HEIGHT = 300;
+const CAPTION_HEIGHT = MEASURED_ROW_HEIGHT - ART_HEIGHT;
 
 function playlist(index: number): PlaylistRow {
   return {
@@ -59,7 +66,14 @@ function rowOffsets(): number[] {
 
 let resizeWindow: (nextWidth: number) => void = () => {};
 
+function cardsPerRow(): number[] {
+  return [...document.querySelectorAll<HTMLElement>(".playlist-list [style*='grid-template-columns']")].map(
+    (row) => row.querySelectorAll(".playlist-card").length,
+  );
+}
+
 beforeAll(() => {
+  stubCardGridLayout(() => ({ containerWidth: width, ...gridCss }));
   // jsdom lays nothing out: a row's height is whatever the page reports, so stub it taller
   // than the card arithmetic would guess and check the next row starts below it.
   class StubResizeObserver {
@@ -88,7 +102,8 @@ beforeAll(() => {
   Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
     configurable: true,
     get(this: HTMLElement) {
-      return this.hasAttribute("data-index") ? MEASURED_ROW_HEIGHT : 2000;
+      if (this.hasAttribute("data-index")) return MEASURED_ROW_HEIGHT;
+      return this.classList.contains("playlist-card-art") ? ART_HEIGHT : 2000;
     },
   });
 });
@@ -96,6 +111,7 @@ beforeAll(() => {
 afterEach(() => {
   cleanup();
   width = 900;
+  gridCss = GRID_CSS;
   useDismissibleNoticeStore.setState({ notice: null });
 });
 
@@ -136,17 +152,26 @@ describe("PlaylistList", () => {
     expect(rowOffsets()[2]).toBe(2 * (MEASURED_ROW_HEIGHT + ROW_GAP));
   });
 
+  it("takes its columns from what the grid's CSS resolves to", async () => {
+    // 400px cards and 20px gaps inside 900px less a 10px inset: two columns.
+    gridCss = { cardMin: 400, columnGap: 20, rowGap: ROW_GAP, inset: 10 };
+    renderList(5);
+    await waitFor(() => expect(cardsPerRow()).toEqual([2, 2, 1]));
+  });
+
   it("re-estimates every row not on screen when cards grow without the column count changing", async () => {
     renderList(200);
     await waitFor(() => expect(rowOffsets()[1]).toBe(MEASURED_ROW_HEIGHT + ROW_GAP));
     // 900px and 1000px both fit five columns; cards grow from 161px to 181px wide, and their
-    // square art with them, so a row's estimate grows from 224px to 244px.
+    // square art with them, so a row's estimate grows to 181px plus the caption measured on screen.
     resizeWindow(1000);
     const totalRows = 40;
     const mountedRows = rowOffsets().length;
     await waitFor(() =>
       expect(gridHeight()).toBe(
-        mountedRows * MEASURED_ROW_HEIGHT + (totalRows - mountedRows) * 244 + (totalRows - 1) * ROW_GAP,
+        mountedRows * MEASURED_ROW_HEIGHT +
+          (totalRows - mountedRows) * (181 + CAPTION_HEIGHT) +
+          (totalRows - 1) * ROW_GAP,
       ),
     );
     expect(rowOffsets()[1]).toBe(MEASURED_ROW_HEIGHT + ROW_GAP);

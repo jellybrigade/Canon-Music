@@ -1,6 +1,6 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { CircleHelp, Heart } from "lucide-react";
-import { type CSSProperties, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { getCoverArtUrl } from "../clients/navidromeUrls";
 import { canChooseCover } from "../features/covers/albumCoverOverrides";
 import { CoverPickerDialog } from "../features/covers/CoverPickerDialog";
@@ -13,12 +13,14 @@ import type { PlaylistRow } from "../features/playlists/usePlaylists";
 import { StartRadioSubmenu } from "../features/radio/components/StartRadioSubmenu";
 import { Pagination } from "../features/tags/components/TagsViewHelpers";
 import { useAlbumDisplayName } from "../hooks/useAlbumDisplayName";
+import { useCardGridGeometry } from "../hooks/useCardGridGeometry";
 import { useAlbumCoverMap } from "../hooks/useCoverCache";
 import { useLoved } from "../hooks/useLoved";
 import { useScrollMemory } from "../hooks/useScrollMemory";
 import type { ServerWithCredential } from "../hooks/useServer";
 import { useBoolSetting } from "../hooks/useSetting";
 import type { AlbumRow, AlbumSort } from "../types/library";
+import { CardGridProbe } from "../ui/CardGridProbe";
 import { ContextMenu, ContextMenuSubmenu } from "../ui/ContextMenu";
 import { CardGridSkeleton } from "../ui/Skeleton";
 import { AlbumArt } from "./AlbumArt";
@@ -26,10 +28,6 @@ import "./AlbumGrid.css";
 
 const PAGE_SIZE = 100;
 
-const PADDING = 20;
-const COL_GAP = 16;
-const ROW_GAP = 24;
-const CARD_MIN = 190;
 const YEAR_HEADER_HEIGHT = 38;
 
 type GridRow = { type: "year-header"; label: string } | { type: "albums"; items: AlbumRow[] };
@@ -167,18 +165,7 @@ export function AlbumGrid({
   const coverPickerAlbum = coverDialogs.pickerTarget;
 
   const containerRef = useRef<HTMLDivElement>(null);
-  const [containerWidth, setContainerWidth] = useState(0);
-
-  useLayoutEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    setContainerWidth(el.offsetWidth);
-    const obs = new ResizeObserver(([entry]) => {
-      setContainerWidth(entry!.contentRect.width);
-    });
-    obs.observe(el);
-    return () => obs.disconnect();
-  }, []);
+  const { attachProbe, geometry } = useCardGridGeometry();
 
   const handleSelect = useCallback((album: AlbumRow) => onSelect(album), [onSelect]);
   const handleContextMenu = useCallback((x: number, y: number, album: AlbumRow) => {
@@ -192,26 +179,17 @@ export function AlbumGrid({
   );
 
   // Reset to page 1 when sort/filter changes
-  const prevAlbumsLen = useRef(albums.length);
-  useLayoutEffect(() => {
-    const wasEmpty = prevAlbumsLen.current === 0;
-    prevAlbumsLen.current = albums.length;
-    if (wasEmpty && albums.length > 0) {
-      const el = containerRef.current;
-      if (el) setContainerWidth(el.offsetWidth);
-    }
-  }, [albums.length]);
-
   useEffect(() => {
     setPage(1);
   }, [paginated, sort]);
 
   const visibleAlbums = paginated ? albums.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE) : albums;
 
-  const available = containerWidth > 0 ? containerWidth - PADDING * 2 : 0;
-  const cols = Math.max(1, Math.floor((available + COL_GAP) / (CARD_MIN + COL_GAP)));
-  const cardWidth = available > 0 ? (available - COL_GAP * (cols - 1)) / cols : CARD_MIN;
-  const rowHeight = Math.round(cardWidth) + ROW_GAP;
+  // No rows until the grid is laid out: guessing a size first would mount rows for the wrong one.
+  const cols = geometry?.columnCount ?? 0;
+  const cardHeight = Math.round(geometry?.cardWidth ?? 0);
+  const rowHeight = cardHeight + (geometry?.rowGap ?? 0);
+  const padding = geometry?.inset ?? 0;
 
   const rows = useMemo<GridRow[]>(() => {
     if (cols === 0) return [];
@@ -283,8 +261,8 @@ export function AlbumGrid({
     getScrollElement: () => containerRef.current,
     estimateSize: (i) => (rows[i]?.type === "year-header" ? YEAR_HEADER_HEIGHT : rowHeight),
     overscan: 3,
-    paddingStart: PADDING,
-    paddingEnd: PADDING,
+    paddingStart: padding,
+    paddingEnd: padding,
   });
 
   const topRowIndex = virtualizer.getVirtualItemForOffset(virtualizer.scrollOffset ?? 0)?.index ?? 0;
@@ -314,10 +292,7 @@ export function AlbumGrid({
   }, [cols, rowHeight, rows.length, virtualizer]);
 
   return (
-    <div
-      className="album-grid-wrapper"
-      style={{ "--album-grid-trailing-space": `${PADDING + ROW_GAP}px` } as CSSProperties}
-    >
+    <div className="album-grid-wrapper album-card-grid">
       <div ref={containerRef} className="album-grid-scroller">
         {/* Error checked first: a failed read leaves data undefined so isLoading stays true.
             Both states gate on having no rows, so a failed refresh keeps rows on screen. */}
@@ -332,7 +307,7 @@ export function AlbumGrid({
             )}
           </div>
         ) : isLoading && albums.length === 0 ? (
-          <CardGridSkeleton count={18} minWidth={CARD_MIN} gap={COL_GAP} padding={PADDING} label="Loading albums" />
+          <CardGridSkeleton count={18} label="Loading albums" />
         ) : albums.length === 0 ? (
           emptyMessage ? (
             <div className="empty-state">
@@ -347,6 +322,7 @@ export function AlbumGrid({
           )
         ) : (
           <div style={{ height: `${virtualizer.getTotalSize()}px`, position: "relative" }}>
+            <CardGridProbe probeRef={attachProbe} />
             {virtualizer.getVirtualItems().map((virtualRow) => {
               const row = rows[virtualRow.index];
               if (!row) return null;
@@ -359,8 +335,8 @@ export function AlbumGrid({
                     style={{
                       position: "absolute",
                       top: `${virtualRow.start}px`,
-                      left: `${PADDING}px`,
-                      right: `${PADDING}px`,
+                      left: `${padding}px`,
+                      right: `${padding}px`,
                       height: `${YEAR_HEADER_HEIGHT}px`,
                     }}
                   >
@@ -372,15 +348,11 @@ export function AlbumGrid({
               return (
                 <div
                   key={virtualRow.key}
+                  className="card-grid-row"
                   style={{
-                    position: "absolute",
                     top: `${virtualRow.start}px`,
-                    left: `${PADDING}px`,
-                    right: `${PADDING}px`,
-                    height: `${Math.round(cardWidth)}px`,
-                    display: "grid",
+                    height: `${cardHeight}px`,
                     gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
-                    gap: `${COL_GAP}px`,
                   }}
                 >
                   {row.items.map((album) => (

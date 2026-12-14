@@ -1,8 +1,7 @@
-import type { CSSProperties } from "react";
 import "./Skeleton.css";
 
-// Shared skeletons. Geometry comes from the caller (the real grid's constants via CSS custom
-// properties) so the placeholder matches the layout it stands in for.
+// Shared skeletons. Card grid geometry comes from the real grid's `--card-grid-*` CSS
+// properties, so the placeholder matches the layout it stands in for.
 
 interface BarProps {
   /** Any CSS width. Percentages read best in a list, so they are the common case. */
@@ -23,10 +22,8 @@ export function SkeletonBar({ width = "100%", height = "var(--text-base)", radiu
 
 interface CardGridProps {
   count?: number;
-  /** Matches the real grid's CARD_MIN so the placeholder resolves to the same column count. */
-  minWidth?: number;
-  gap?: number;
-  padding?: number;
+  /** The real grid's class carrying its `--card-grid-*` geometry, when no ancestor sets it. */
+  className?: string;
   /** Artist cards are circular; album and playlist cards are square. */
   round?: boolean;
   /** Playlist cards put their text under the art rather than over it. */
@@ -36,23 +33,14 @@ interface CardGridProps {
 
 export function CardGridSkeleton({
   count = 12,
-  minWidth = 190,
-  gap = 16,
-  padding = 20,
+  className,
   round = false,
   captioned = false,
   label = "Loading",
 }: CardGridProps) {
   return (
     <div
-      className="skeleton-card-grid"
-      style={
-        {
-          "--skeleton-card-min": `${minWidth}px`,
-          "--skeleton-card-gap": `${gap}px`,
-          "--skeleton-card-pad": `${padding}px`,
-        } as CSSProperties
-      }
+      className={className ? `skeleton-card-grid ${className}` : "skeleton-card-grid"}
       aria-label={label}
       aria-busy="true"
     >

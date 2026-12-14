@@ -1,9 +1,11 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ListMusic, Music, Plus } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCardGridGeometry } from "../../hooks/useCardGridGeometry";
 import { useScrollMemory } from "../../hooks/useScrollMemory";
 import type { ServerWithCredential } from "../../hooks/useServer";
 import { fileToScaledDataUri } from "../../lib/imageDataUri";
+import { CardGridProbe } from "../../ui/CardGridProbe";
 import { ContextMenu } from "../../ui/ContextMenu";
 import { CardGridSkeleton } from "../../ui/Skeleton";
 import { SmartPlaylistModal } from "./SmartPlaylistModal";
@@ -16,15 +18,6 @@ import { LoadError } from "../../components/LoadError";
 import { plural } from "../../lib/plural";
 import { useDismissibleNoticeStore } from "../../store/dismissibleNotice";
 import { reportPlaylistFailure } from "./reportPlaylistFailure";
-
-// Grid geometry (mirrors .playlist-card-grid in PlaylistList.css)
-const CARD_MIN = 160; // minmax(160px, 1fr)
-const GRID_GAP = 16; // --space-md (row + column gap)
-const GRID_PAD_X = 16; // --space-md (horizontal padding)
-const ART_MARGIN = 8; // --space-xs (art margin-bottom)
-// First-paint estimate only; rows are measured, since a long name wraps to a second line.
-// Info block: name (text-md 18px * 1.5) + gap (--space-2xs 4px) + meta (text-base 16px * 1.5)
-const INFO_HEIGHT = 27 + 4 + 24;
 
 interface Props {
   // Undefined while the first read is in flight, distinct from a server that genuinely
@@ -83,14 +76,12 @@ export function PlaylistList({
   // ── Virtualization (mirrors AlbumGrid's useVirtualizer pattern) ──
   const containerRef = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
-  const [containerWidth, setContainerWidth] = useState(0);
   const [scrollMargin, setScrollMargin] = useState(0);
 
   useLayoutEffect(() => {
     const el = containerRef.current;
     if (!el) return;
     const measure = () => {
-      setContainerWidth(el.clientWidth);
       if (gridRef.current) setScrollMargin(gridRef.current.offsetTop);
     };
     measure();
@@ -103,14 +94,18 @@ export function PlaylistList({
   // re-measure its offset (the virtualizer's scrollMargin) when that height changes.
   useLayoutEffect(() => {
     if (gridRef.current) setScrollMargin(gridRef.current.offsetTop);
-  }, [creating, playlists.length, containerWidth]);
+  }, [creating, playlists.length]);
 
-  const available = containerWidth > 0 ? containerWidth - GRID_PAD_X * 2 : 0;
-  const cols = Math.max(1, Math.floor((available + GRID_GAP) / (CARD_MIN + GRID_GAP)));
-  const cardWidth = available > 0 ? (available - GRID_GAP * (cols - 1)) / cols : CARD_MIN;
-  const rowHeight = Math.round(cardWidth) + ART_MARGIN + INFO_HEIGHT;
+  const { attachProbe, geometry } = useCardGridGeometry();
+  // No rows until the grid is laid out: guessing a size first would mount rows for the wrong one.
+  const cols = geometry?.columnCount ?? 0;
+  // Rows are measured, since a long name wraps to a second line; unmeasured rows are estimated
+  // as square art plus the caption of a row on screen.
+  const [captionHeight, setCaptionHeight] = useState(0);
+  const rowHeight = Math.round(geometry?.cardWidth ?? 0) + captionHeight;
 
   const rows = useMemo<PlaylistRow[][]>(() => {
+    if (cols === 0) return [];
     const result: PlaylistRow[][] = [];
     for (let i = 0; i < playlists.length; i += cols) result.push(playlists.slice(i, i + cols));
     return result;
@@ -125,10 +120,17 @@ export function PlaylistList({
     getScrollElement: () => containerRef.current,
     getItemKey: getRowKey,
     estimateSize: () => rowHeight,
-    gap: GRID_GAP,
+    gap: geometry?.rowGap ?? 0,
     overscan: 3,
     scrollMargin,
   });
+
+  const hasRows = rows.length > 0;
+  useLayoutEffect(() => {
+    const row = gridRef.current?.querySelector<HTMLElement>("[data-index]");
+    const art = row?.querySelector<HTMLElement>(".playlist-card-art");
+    if (row && art) setCaptionHeight(row.offsetHeight - art.offsetHeight);
+  }, [geometry, hasRows]);
 
   // The virtualizer keeps its sizes until the column count changes, so rows it hasn't measured
   // would keep the old estimate. Mounted rows report again here: they won't on their own
@@ -267,16 +269,7 @@ export function PlaylistList({
           </button>
         </form>
       )}
-      {isLoading && (
-        <CardGridSkeleton
-          count={12}
-          minWidth={CARD_MIN}
-          gap={GRID_GAP}
-          padding={GRID_PAD_X}
-          captioned
-          label="Loading playlists"
-        />
-      )}
+      {isLoading && <CardGridSkeleton count={12} className="playlist-card-grid" captioned label="Loading playlists" />}
       {loadError !== null && playlists.length === 0 && (
         <LoadError title="Couldn't read your playlists" error={loadError} onRetry={() => onRetry?.()} />
       )}
@@ -290,7 +283,12 @@ export function PlaylistList({
         </div>
       )}
       {playlists.length > 0 && (
-        <div ref={gridRef} style={{ height: `${virtualizer.getTotalSize()}px`, position: "relative" }}>
+        <div
+          ref={gridRef}
+          className="playlist-card-grid"
+          style={{ height: `${virtualizer.getTotalSize()}px`, position: "relative" }}
+        >
+          <CardGridProbe probeRef={attachProbe} />
           {virtualizer.getVirtualItems().map((virtualRow) => {
             const rowItems = rows[virtualRow.index];
             if (!rowItems) return null;
@@ -299,15 +297,10 @@ export function PlaylistList({
                 key={virtualRow.key}
                 ref={virtualizer.measureElement}
                 data-index={virtualRow.index}
+                className="card-grid-row"
                 style={{
-                  position: "absolute",
-                  top: 0,
-                  left: `${GRID_PAD_X}px`,
-                  right: `${GRID_PAD_X}px`,
                   transform: `translateY(${virtualRow.start - scrollMargin}px)`,
-                  display: "grid",
                   gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
-                  columnGap: `${GRID_GAP}px`,
                 }}
               >
                 {rowItems.map((pl) => {

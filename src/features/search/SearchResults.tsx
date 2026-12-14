@@ -1,12 +1,14 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Music, User } from "lucide-react";
-import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { resolvePortraitUrl } from "../../clients/lastfm";
 import { getCoverArtUrl } from "../../clients/navidromeUrls";
 import { useAlbumDisplayName } from "../../hooks/useAlbumDisplayName";
 import { resolveArtistImageUrl, useArtistImageMap } from "../../hooks/useArtistImageCache";
+import { useCardGridGeometry } from "../../hooks/useCardGridGeometry";
 import type { ServerWithCredential } from "../../hooks/useServer";
 import type { AlbumRow, ArtistRow } from "../../types/library";
+import { CardGridProbe } from "../../ui/CardGridProbe";
 import { ContextMenu, ContextMenuSubmenu } from "../../ui/ContextMenu";
 import { AlbumIdentifyDialog, ArtistIdentifyDialog } from "../enrichment/components/IdentifyDialog";
 import { PinMenuItem } from "../pins/components/PinMenuItem";
@@ -43,44 +45,23 @@ const ROW_IMAGE_SIZE = 64;
 const ALBUM_LIMIT = 12;
 const TRACK_LIMIT = 16;
 
-// Row geometry for the virtualized result lists (mirrors SearchResults.css).
-const SEARCH_PAD_X = 16; // --space-md horizontal padding on .search-results
-const GRID_GAP = 4; // --space-2xs (column + row gap on the result grids)
-// Row content: info block (primary text-md 18px*1.5 + gap 4px + secondary text-base 16px*1.5)
-// plus row vertical padding (--space-xs 8px * 2). This is the tallest case (two text lines,
-// taller than any thumbnail); rows with a single text line get a little extra gap.
-const ROW_CONTENT_HEIGHT = 27 + 4 + 24 + 16;
-const ROW_HEIGHT = ROW_CONTENT_HEIGHT + GRID_GAP;
-
-const ARTIST_CARD_MIN = 180; // .search-artist-list minmax
-const ALBUM_CARD_MIN = 260; // .search-album-list minmax
-const TRACK_CARD_MIN = 300; // .search-track-list minmax
-
 // All sections share the single .search-results scroller, so each measures its own
 // offset within it (offsetTop) and feeds it as scrollMargin.
 function VirtualSection<T>({
   items,
   scrollElement,
-  cardMin,
+  listClassName,
   renderItem,
 }: {
   items: T[];
   scrollElement: HTMLDivElement | null;
-  cardMin: number;
+  /** Carries the section's `--card-grid-min` (see ui/CardGrid.css). */
+  listClassName: string;
   renderItem: (item: T) => ReactNode;
 }) {
   const listRef = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(0);
   const [scrollMargin, setScrollMargin] = useState(0);
-
-  useLayoutEffect(() => {
-    if (!scrollElement) return;
-    const measure = () => setWidth(scrollElement.clientWidth);
-    measure();
-    const obs = new ResizeObserver(measure);
-    obs.observe(scrollElement);
-    return () => obs.disconnect();
-  }, [scrollElement]);
+  const { attachProbe, geometry } = useCardGridGeometry();
 
   // Re-measure this list's offset within the shared scroller on every layout
   // pass (sections above can expand/collapse). Guarded so it converges.
@@ -91,50 +72,52 @@ function VirtualSection<T>({
     }
   });
 
-  const available = width > 0 ? width - SEARCH_PAD_X * 2 : 0;
-  const cols = Math.max(1, Math.floor((available + GRID_GAP) / (cardMin + GRID_GAP)));
+  // No rows until the grid is laid out: guessing a size first would mount rows for the wrong one.
+  const cols = geometry?.columnCount ?? 0;
 
   const rows = useMemo<T[][]>(() => {
+    if (cols === 0) return [];
     const result: T[][] = [];
     for (let i = 0; i < items.length; i += cols) result.push(items.slice(i, i + cols));
     return result;
   }, [items, cols]);
 
+  // Keyed by column count so regrouped rows are measured afresh rather than inheriting a size.
+  const getRowKey = useCallback((index: number) => `${cols}:${index}`, [cols]);
+  // Rows are measured; one not yet on screen is estimated as one that was.
+  const measuredRowHeightRef = useRef(0);
+
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scrollElement,
-    estimateSize: () => ROW_HEIGHT,
+    getItemKey: getRowKey,
+    estimateSize: () => measuredRowHeightRef.current,
+    gap: geometry?.rowGap ?? 0,
     overscan: 3,
     scrollMargin,
   });
-
-  const prevLayoutKey = useRef(`${cols}-${rows.length}-${scrollMargin}`);
-  useLayoutEffect(() => {
-    const key = `${cols}-${rows.length}-${scrollMargin}`;
-    if (prevLayoutKey.current !== key) {
-      prevLayoutKey.current = key;
-      virtualizer.measure();
-    }
-  }, [cols, rows.length, scrollMargin, virtualizer]);
+  const [measuredRowHeight] = virtualizer.itemSizeCache.values();
+  if (measuredRowHeight !== undefined) measuredRowHeightRef.current = measuredRowHeight;
 
   return (
-    <div ref={listRef} style={{ height: `${virtualizer.getTotalSize()}px`, position: "relative" }}>
+    <div
+      ref={listRef}
+      className={listClassName}
+      style={{ height: `${virtualizer.getTotalSize()}px`, position: "relative" }}
+    >
+      <CardGridProbe probeRef={attachProbe} />
       {virtualizer.getVirtualItems().map((virtualRow) => {
         const rowItems = rows[virtualRow.index];
         if (!rowItems) return null;
         return (
           <div
             key={virtualRow.key}
+            ref={virtualizer.measureElement}
+            data-index={virtualRow.index}
+            className="card-grid-row"
             style={{
-              position: "absolute",
-              top: 0,
-              left: 0,
-              right: 0,
               transform: `translateY(${virtualRow.start - scrollMargin}px)`,
-              height: `${ROW_CONTENT_HEIGHT}px`,
-              display: "grid",
               gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
-              columnGap: `${GRID_GAP}px`,
             }}
           >
             {rowItems.map((item) => renderItem(item))}
@@ -261,7 +244,7 @@ export function SearchResults({
           <VirtualSection
             items={visibleArtists}
             scrollElement={scrollElement}
-            cardMin={ARTIST_CARD_MIN}
+            listClassName="search-artist-list"
             renderItem={(artist) => (
               <button
                 key={artist.name}
@@ -302,7 +285,7 @@ export function SearchResults({
           <VirtualSection
             items={visibleAlbums}
             scrollElement={scrollElement}
-            cardMin={ALBUM_CARD_MIN}
+            listClassName="search-album-list"
             renderItem={(album) => (
               <button
                 key={album.id}
@@ -341,7 +324,7 @@ export function SearchResults({
           <VirtualSection
             items={visibleTracks}
             scrollElement={scrollElement}
-            cardMin={TRACK_CARD_MIN}
+            listClassName="search-track-list"
             renderItem={(track) => (
               <button
                 key={track.id}

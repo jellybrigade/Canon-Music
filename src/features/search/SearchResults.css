@@ -6,6 +6,10 @@
   flex-direction: column;
   gap: var(--space-lg);
   position: relative; /* offsetParent for each virtualized section's scrollMargin */
+  /* Result grids (see ui/CardGrid.css); each list sets its own --card-grid-min. */
+  --card-grid-column-gap: var(--space-2xs);
+  --card-grid-row-gap: var(--space-2xs);
+  --card-grid-inset: 0px;
 }
 
 .search-empty {
@@ -44,21 +48,15 @@
 }
 
 .search-artist-list {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-  gap: var(--space-2xs);
+  --card-grid-min: 180px;
 }
 
 .search-album-list {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-  gap: var(--space-2xs);
+  --card-grid-min: 260px;
 }
 
 .search-track-list {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-  gap: var(--space-2xs);
+  --card-grid-min: 300px;
 }
 
 .search-album-row,
