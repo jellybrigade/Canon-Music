@@ -13,7 +13,7 @@ import { forgetAnsweringRoute } from "../../../lib/transportHealth";
 import type { Server as ServerRow } from "../../../types/server";
 import { type AuthMethod, type ConnectionFields, useConnectionTest } from "../../setup/useConnectionTest";
 import type { SyncOptions } from "../../sync/sync";
-import { purgeServerData } from "../../sync/syncPrune";
+import { purgeServer } from "../../sync/syncPrune";
 
 interface Props {
   server: ServerRow | undefined;
@@ -184,9 +184,7 @@ export function ServerTab({ server, serverWithCredential, onRemoveServer, search
       // a keychain failure leaves the password-derived token in the OS keychain
       // with nothing left referencing it, so it can never be found or removed.
       await keychain.delete(`canon.server.${server.id}`, "credential");
-      const db = await getDb();
-      await purgeServerData(db, server.id);
-      await db.execute("DELETE FROM servers WHERE id=?", [server.id]);
+      await purgeServer(server.id);
       forgetAnsweringRoute(normalizeUrl(server.url));
       onRemoveServer();
     } catch (err) {

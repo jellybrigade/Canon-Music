@@ -339,6 +339,7 @@ pub fn run() {
             library_write::playlists::playlist_remove_track,
             library_write::playlists::playlist_delete,
             library_write::playlists::playlist_replace_tracks,
+            library_write::server_purge::purge_server,
             library_write::tag_mappings::save_tag_mapping,
             library_write::tag_mappings::delete_tag_mapping,
             library_write::tag_mappings::set_rap_to_hip_hop,

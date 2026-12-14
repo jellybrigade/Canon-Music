@@ -2,7 +2,7 @@
 vi.mock("@tauri-apps/api/core", async () => (await import("../../../test/mocks/tauri")).coreModule);
 vi.mock("@tauri-apps/api/event", async () => (await import("../../../test/mocks/tauri")).eventModule);
 vi.mock("../../../db", () => ({ getDb: vi.fn() }));
-vi.mock("../../sync/syncPrune", () => ({ purgeServerData: vi.fn() }));
+vi.mock("../../sync/syncPrune", () => ({ purgeServer: vi.fn() }));
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen } from "@testing-library/react";

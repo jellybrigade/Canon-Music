@@ -1,10 +1,10 @@
+import { invoke } from "@tauri-apps/api/core";
 import type Database from "@tauri-apps/plugin-sql";
-import { deleteTrackRowsSql, prunedTrackIdTables, purgedTrackIdTables } from "../../db/trackIdTables";
+import { deleteTrackRowsSql, prunedTrackIdTables } from "../../db/trackIdTables";
 import { executeIdChunks, SQLITE_MAX_VARIABLES } from "../../lib/dbBatch";
 import { forYouLocksKey } from "../../lib/forYouGroups";
 import { artistInLibrarySql } from "../../lib/libraryArtists";
 import { openSubsonicExtensionsKey } from "../../lib/sessionStateKeys";
-import { escapeLike } from "../../lib/sql";
 
 // Which tables carry track-keyed rows, and why the user's own rows are spared, is
 // db/trackIdTables.ts. album_identity/album_user_genres/album_cover_overrides are spared for the same reason.
@@ -79,44 +79,15 @@ export async function pruneAlbums(db: Database, albumIds: readonly string[]): Pr
   }
 }
 
-// Subselects on server_id, dependents first. Global/artist-name-keyed user tables
-// (artist_identity/covers/aliases, radio_signal_cache, tag_mappings, user_tree_nodes) are spared.
-// Track-keyed rows go by id prefix: scrobbles outlive a track prune, so their track row may be gone.
-export async function purgeServerData(db: Database, serverId: string): Promise<void> {
-  for (const { table, column } of purgedTrackIdTables()) {
-    await db.execute(`DELETE FROM ${table} WHERE ${column} LIKE ? ESCAPE '\\'`, [`${escapeLike(serverId)}:%`]);
-  }
-  const viaAlbums = (table: string, column: string) =>
-    `DELETE FROM ${table} WHERE ${column} IN (SELECT id FROM albums WHERE server_id = ?)`;
-  const statements = [
-    "DELETE FROM tracks WHERE server_id = ?",
-    viaAlbums("loved_albums", "album_id"),
-    viaAlbums("album_genres", "album_id"),
-    viaAlbums("album_unresolved_genres", "album_id"),
-    viaAlbums("album_genre_exclusions", "album_id"),
-    viaAlbums("album_user_genres", "album_id"),
-    viaAlbums("album_identity", "album_id"),
-    viaAlbums("album_covers", "album_id"),
-    "DELETE FROM album_release_lookups WHERE server_id = ?",
-    "DELETE FROM album_discogs WHERE server_id = ?",
-    "DELETE FROM album_cover_overrides WHERE server_id = ?",
-    "DELETE FROM albums WHERE server_id = ?",
-    "DELETE FROM playlist_resume WHERE playlist_id IN (SELECT id FROM playlists WHERE server_id = ?)",
-    "DELETE FROM playlist_tracks WHERE playlist_id IN (SELECT id FROM playlists WHERE server_id = ?)",
-    "DELETE FROM playlists WHERE server_id = ?",
-    "DELETE FROM artists WHERE server_id = ?",
-    "DELETE FROM pinned_albums WHERE server_id = ?",
-    "DELETE FROM pinned_artists WHERE server_id = ?",
-    "DELETE FROM recent_albums WHERE server_id = ?",
-    "DELETE FROM recent_artists WHERE server_id = ?",
-  ];
-  for (const sql of statements) {
-    await db.execute(sql, [serverId]);
-  }
-  await db.execute("DELETE FROM settings WHERE key IN (?, ?)", [
-    openSubsonicExtensionsKey(serverId),
-    forYouLocksKey(serverId),
-  ]);
+/** Every per-server settings key; the purge removes them with the server's rows. */
+export function serverSettingsKeys(serverId: string): string[] {
+  return [openSubsonicExtensionsKey(serverId), forYouLocksKey(serverId)];
+}
+
+// One Rust transaction (`purge_server`) takes every row the server owns and its `servers` row,
+// so a removal cut short leaves nothing half gone. Which tables go is listed there.
+export async function purgeServer(serverId: string): Promise<void> {
+  await invoke("purge_server", { serverId, settingsKeys: serverSettingsKeys(serverId) });
 }
 
 // Scrobbles carry no server_id; their track ids name the server before the first colon.
@@ -144,7 +115,7 @@ export async function purgeStrandedServers(db: Database): Promise<string[]> {
   const stranded = rows.map((r) => r.server_id).filter((id): id is string => id !== null);
   for (const serverId of stranded) {
     console.warn(`sync: purging rows left behind by removed server ${serverId}`);
-    await purgeServerData(db, serverId);
+    await purgeServer(serverId);
   }
   return stranded;
 }

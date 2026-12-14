@@ -9,6 +9,7 @@ pub mod artist_aliases;
 pub mod genre_carry;
 pub mod migrations;
 pub mod playlists;
+pub mod server_purge;
 pub mod tag_mappings;
 pub mod track_remap;
 pub mod user_tree;

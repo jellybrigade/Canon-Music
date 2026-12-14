@@ -3,7 +3,7 @@ vi.mock("@tauri-apps/api/core", async () => (await import("../../../test/mocks/t
 vi.mock("@tauri-apps/api/event", async () => (await import("../../../test/mocks/tauri")).eventModule);
 vi.mock("../../../db", () => ({ getDb: vi.fn() }));
 vi.mock("../../sync/syncWatermark", () => ({ clearSyncWatermark: vi.fn() }));
-vi.mock("../../sync/syncPrune", () => ({ purgeServerData: vi.fn() }));
+vi.mock("../../sync/syncPrune", () => ({ purgeServer: vi.fn() }));
 vi.mock("../../../clients/navidrome", () => ({
   authenticate: vi.fn(),
   authenticateWithApiKey: vi.fn(),
