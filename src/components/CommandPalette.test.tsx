@@ -602,6 +602,17 @@ describe("CommandPalette debounce", () => {
  * pinned for `useSearchShortcuts` in `App.keyboard.test.tsx`.
  */
 describe("CommandPalette listener churn", () => {
+  it("leaves no timer armed once closed before its input takes focus", () => {
+    // Each render brings its own query cache, which keeps a collection timer; only the palette's must go.
+    renderPalette({ open: false }).unmount();
+    const cacheTimers = vi.getTimerCount();
+    const view = renderPalette({ open: false });
+    view.rerenderWith({ open: true });
+    view.rerenderWith({ open: false });
+    view.unmount();
+    expect(vi.getTimerCount()).toBe(cacheTimers * 2);
+  });
+
   const spies: { mockRestore: () => void }[] = [];
   afterEach(() => {
     for (const spy of spies.splice(0)) spy.mockRestore();

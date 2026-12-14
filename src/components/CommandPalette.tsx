@@ -425,16 +425,16 @@ export function CommandPalette({
   );
 
   useEffect(() => {
-    if (open) {
-      setRaw("");
-      // Reset the debounced value too, or the palette re-opens showing the
-      // previous session's results for the 150ms until the timer catches up.
-      setDeferred("");
-      setFocusedKey(null);
-      setExpandedShelfRows([]);
-      setPinMenu(null);
-      setTimeout(() => inputRef.current?.focus(), 0);
-    }
+    if (!open) return;
+    setRaw("");
+    // Reset the debounced value too, or the palette re-opens showing the
+    // previous session's results for the 150ms until the timer catches up.
+    setDeferred("");
+    setFocusedKey(null);
+    setExpandedShelfRows([]);
+    setPinMenu(null);
+    const focusTimer = setTimeout(() => inputRef.current?.focus(), 0);
+    return () => clearTimeout(focusTimer);
   }, [open]);
 
   useEffect(() => {
