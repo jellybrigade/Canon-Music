@@ -107,4 +107,16 @@ describe("useStartRadio", () => {
     expect(db.selectCount).toBe(readsAfterMount);
     expect(startRadioFrom).toHaveBeenCalledTimes(5);
   });
+
+  it("uses the stored choice when started before the setting is read", async () => {
+    setStored("queue_last");
+    const { result } = renderHook(() => useStartRadio());
+
+    await act(async () => {
+      await result.current(request);
+    });
+
+    expect(useRadioStartStore.getState().pending).toBeNull();
+    expect(startRadioFrom).toHaveBeenCalledWith("queue_last", request);
+  });
 });

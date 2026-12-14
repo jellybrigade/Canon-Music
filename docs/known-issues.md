@@ -42,7 +42,7 @@ Classes a sweep test guards have no entry: see `src/lib/*Guard.test.ts`, `server
 - **One-shot reports of live state go wrong once it moves.** `useScrobble` now-playing gates on `isPlaying`; `useRadio` needs `hasPlayedRef`; a restored queue isn't news (`useQueueSync` waits for a play).
 
 ## Data / SQL / sync
-- **A decision stored from inputs still loading is final.** Lookups wait for tracks and `useSetting`'s loaded flag; `identifyAndSaveAlbum` retries transients. grep: `useSetting\(|useBoolSetting\(`
+- **A decision stored from inputs still loading is final.** Lookups wait for tracks and `useSetting`'s loaded flag, handlers `readSetting`; `identifyAndSaveAlbum` retries transients. grep: `useSetting\(|useBoolSetting\(`
 - **Scores from names alone tie releases sharing them.** Auto-confirm needs artist and title each at `AUTO_CONFIRM_NAME_FLOOR`; cover and bio matches need name equality; a free-text miss isn't "none".
 - **Claims stamped on start and cleared on success stick.** Every terminal path decides the flag; refs hold the id, not a boolean. grep: `useRef\(false\)`
 - **A request refused because work runs is lost.** `queueIfBusy` runs one follow-up; the forced run applies `forceTrackPass`; a writer of tag inputs runs `renormalizeAlbum`. grep: `runSync\(|clearSyncWatermark`

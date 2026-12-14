@@ -7,7 +7,9 @@ import { replayGainFromRow } from "../lib/replayGainRow";
 import { shuffleArray } from "../lib/shuffle";
 import type { AlbumRow } from "../types/library";
 import type { ServerWithCredential } from "./useServer";
-import { useSetting } from "./useSetting";
+import { readSetting, useSetting } from "./useSetting";
+
+export const ALBUM_PLAY_ACTION_SETTING = "album.play_action";
 
 /** Always appends the album's tracks to the end of the queue (no setting override). */
 export function useAddAlbumToQueue(serverWithCred: ServerWithCredential) {
@@ -44,11 +46,14 @@ export function usePlayAlbum(serverWithCred: ServerWithCredential | undefined) {
   const playQueue = usePlayerStore((s) => s.playQueue);
   const addToQueue = usePlayerStore((s) => s.addToQueue);
   const playNext = usePlayerStore((s) => s.playNext);
-  const [playAction] = useSetting("album.play_action", "replace");
+  const [loadedPlayAction, , isPlayActionLoaded] = useSetting(ALBUM_PLAY_ACTION_SETTING, "replace");
 
   return useCallback(
     async (album: AlbumRow) => {
       if (!server || !credential) return;
+      const playAction = isPlayActionLoaded
+        ? loadedPlayAction
+        : await readSetting(ALBUM_PLAY_ACTION_SETTING, "replace");
       const tracks = await loadAlbumTracksForPlay(server, credential, album);
       if (tracks.length === 0) return;
 
@@ -76,6 +81,6 @@ export function usePlayAlbum(serverWithCred: ServerWithCredential | undefined) {
         await playQueue(trackObjs, 0);
       }
     },
-    [server, credential, playQueue, addToQueue, playNext, playAction],
+    [server, credential, playQueue, addToQueue, playNext, loadedPlayAction, isPlayActionLoaded],
   );
 }

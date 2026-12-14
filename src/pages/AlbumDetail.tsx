@@ -30,8 +30,9 @@ import { useCoverUrl } from "../hooks/useCoverRevisions";
 import { useGenreMappings } from "../hooks/useGenreDisplay";
 import { useLoved } from "../hooks/useLoved";
 import { useMissingTracksRepair } from "../hooks/useMissingTracksRepair";
+import { ALBUM_PLAY_ACTION_SETTING } from "../hooks/usePlayAlbum";
 import type { ServerWithCredential } from "../hooks/useServer";
-import { useBoolSetting, useSetting } from "../hooks/useSetting";
+import { readSetting, useBoolSetting, useSetting } from "../hooks/useSetting";
 import { useTracks } from "../hooks/useTracks";
 import { fetchAlbumTracks } from "../lib/albumTracks";
 import { shuffleArray } from "../lib/shuffle";
@@ -176,7 +177,7 @@ export function AlbumDetail({
       setIsTagRefreshing(false);
     }
   }, [album.id, album.server_id, isTagRefreshing, isMbAutoIdentifyLoaded, mbAutoIdentify, queryClient, doSyncTracks]);
-  const [playAction] = useSetting("album.play_action", "replace");
+  const [playAction, , isPlayActionLoaded] = useSetting(ALBUM_PLAY_ACTION_SETTING, "replace");
 
   const { isFetching: autoIdentifyFetching } = useAutoIdentifyAlbum({
     albumId: album.id,
@@ -215,14 +216,15 @@ export function AlbumDetail({
     playQueue(tracks.map(buildTrackObj), startIndex >= 0 ? startIndex : 0);
   }
 
-  function handlePlayAlbum() {
+  async function handlePlayAlbum() {
     if (!tracks || tracks.length === 0) return;
     const trackObjs = tracks.map(buildTrackObj);
-    if (playAction === "queue_last") {
+    const action = isPlayActionLoaded ? playAction : await readSetting(ALBUM_PLAY_ACTION_SETTING, "replace");
+    if (action === "queue_last") {
       addManyToQueue(trackObjs);
-    } else if (playAction === "queue_next") {
+    } else if (action === "queue_next") {
       playNextMany(trackObjs);
-    } else if (playAction === "shuffle") {
+    } else if (action === "shuffle") {
       void playQueue(shuffleArray(trackObjs), 0);
     } else {
       void playQueue(trackObjs, 0);
@@ -256,7 +258,7 @@ export function AlbumDetail({
         }}
         playAction={playAction}
         canPlay={!!tracks && tracks.length > 0}
-        onPlayAlbum={handlePlayAlbum}
+        onPlayAlbum={() => void handlePlayAlbum()}
         isLoved={isAlbumLoved}
         onToggleLove={() => toggleAlbumLove(album.id, serverWithCredential)}
         onIdentify={() => coverDialogs.openIdentify(album.id)}

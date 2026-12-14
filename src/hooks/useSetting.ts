@@ -29,6 +29,37 @@ export function storeSetting(key: string, value: string): Promise<void> {
   return write;
 }
 
+// Reads go through here so a hook's first read and a handler's read share one query.
+const pendingReads = new Map<string, Promise<string | null>>();
+
+function readStoredValue(key: string): Promise<string | null> {
+  const pending = pendingReads.get(key);
+  if (pending) return pending;
+  const read = getDb()
+    .then((db) => db.select<{ value: string }[]>("SELECT value FROM settings WHERE key = ?", [key]))
+    .then((rows) => rows[0]?.value ?? null)
+    .finally(() => pendingReads.delete(key));
+  pendingReads.set(key, read);
+  return read;
+}
+
+/** The setting's value for a handler acting now: the cached value, else the stored one once read. A failed read gives the default. */
+export async function readSetting(key: string, defaultValue: string): Promise<string> {
+  const cached = settingCache.get(key);
+  if (cached !== undefined) return cached;
+  try {
+    const stored = (await readStoredValue(key)) ?? defaultValue;
+    if (!storedValues.has(key)) storedValues.set(key, stored);
+    // A change made while this read was out is newer than what it returned.
+    const resolved = settingCache.get(key) ?? stored;
+    settingCache.set(key, resolved);
+    return resolved;
+  } catch (e) {
+    console.error("Failed to load setting:", key, e);
+    return defaultValue;
+  }
+}
+
 export function useBoolSetting(key: string, defaultValue: boolean): [boolean, (v: boolean) => Promise<void>, boolean] {
   const [raw, setRaw, loaded] = useSetting(key, defaultValue ? "true" : "false");
   const set = useCallback((v: boolean) => setRaw(v ? "true" : "false"), [setRaw]);
@@ -55,11 +86,10 @@ export function useSetting(key: string, defaultValue: string): [string, (v: stri
 
     setLoaded(false);
     let cancelled = false;
-    getDb()
-      .then((db) => db.select<{ value: string }[]>("SELECT value FROM settings WHERE key = ?", [key]))
-      .then((rows) => {
+    readStoredValue(key)
+      .then((stored) => {
         if (cancelled) return;
-        const read = rows[0]?.value ?? defaultValue;
+        const read = stored ?? defaultValue;
         if (!storedValues.has(key)) storedValues.set(key, read);
         // A change made while this read was out is newer than what it returned.
         const resolved = settingCache.get(key) ?? read;
@@ -126,4 +156,5 @@ export function __resetSettingCache(): void {
   settingCache.clear();
   storedValues.clear();
   pendingWrites.clear();
+  pendingReads.clear();
 }
