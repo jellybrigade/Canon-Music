@@ -238,6 +238,26 @@ describe("PlaylistList", () => {
       );
     });
 
+    it("says the rules can't be read instead of opening nothing", async () => {
+      renderWithQueryClient(
+        <PlaylistList
+          playlists={[{ ...playlist(0), is_smart: 1, rules_json: "{broken" }]}
+          serverWithCredential={SRV}
+          onSelect={() => {}}
+          onCreatePlaylist={async () => {}}
+          onCreateSmartPlaylist={async () => {}}
+          onUpdateSmartRules={async () => {}}
+        />,
+      );
+      const card = document.querySelector<HTMLElement>("[data-index] button");
+      if (!card) throw new Error("no playlist card");
+      fireEvent.contextMenu(card);
+      fireEvent.click(screen.getByRole("button", { name: "Edit Smart Rules" }));
+      expect(useDismissibleNoticeStore.getState().notice?.message).toBe(
+        "Couldn't edit the rules of Playlist 0: its saved rules can't be read",
+      );
+    });
+
     it("says why a delete failed", async () => {
       openMenu({ onDelete: refusal });
       fireEvent.click(screen.getByRole("button", { name: "Delete" }));

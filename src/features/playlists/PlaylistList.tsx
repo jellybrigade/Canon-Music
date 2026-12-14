@@ -14,6 +14,7 @@ import "./PlaylistList.css";
 import { CoverImg } from "../../components/CoverImg";
 import { LoadError } from "../../components/LoadError";
 import { plural } from "../../lib/plural";
+import { useDismissibleNoticeStore } from "../../store/dismissibleNotice";
 import { reportPlaylistFailure } from "./reportPlaylistFailure";
 
 // Grid geometry (mirrors .playlist-card-grid in PlaylistList.css)
@@ -378,8 +379,14 @@ export function PlaylistList({
           {onUpdateSmartRules && !!contextMenu.playlist.is_smart && (
             <button
               onClick={() => {
-                setEditSmartPlaylist(contextMenu.playlist);
                 setContextMenu(null);
+                if (!parseSmartFilters(contextMenu.playlist.rules_json)) {
+                  useDismissibleNoticeStore
+                    .getState()
+                    .report(`Couldn't edit the rules of ${contextMenu.playlist.name}: its saved rules can't be read`);
+                  return;
+                }
+                setEditSmartPlaylist(contextMenu.playlist);
               }}
             >
               Edit Smart Rules
