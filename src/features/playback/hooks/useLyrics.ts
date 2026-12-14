@@ -123,6 +123,9 @@ export function useLyrics(
                fetched_at = excluded.fetched_at`,
             [track.id, plain, synced],
           );
+          // The saved row is now the track's lyrics; the cached lookup without a search would
+          // otherwise show the old answer after Reset until it is dropped from memory.
+          queryClient.setQueryData(QK.lyrics(track.id, null, null), { plain, synced });
         }
         return { plain, synced };
       }

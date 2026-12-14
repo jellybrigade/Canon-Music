@@ -168,6 +168,22 @@ describe("useLyrics", () => {
     expect(view.result.current.error).toBeInstanceOf(TypeError);
   });
 
+  it("shows a manual search's saved lyrics after Reset, as a reopen would", async () => {
+    vi.mocked(fetchLyrics).mockResolvedValue({ plain: "first lookup", synced: null });
+    const view = renderHook(({ override }) => useLyrics(TRACK, override, null), {
+      wrapper,
+      initialProps: { override: null as { artist: string; title: string } | null },
+    });
+    await waitFor(() => expect(view.result.current.plain).toBe("first lookup"));
+
+    vi.mocked(fetchLyrics).mockResolvedValue({ plain: "searched", synced: null });
+    view.rerender({ override: { artist: "mbv", title: "Only Shallow" } });
+    await waitFor(() => expect(view.result.current.plain).toBe("searched"));
+
+    view.rerender({ override: null });
+    expect(view.result.current.plain).toBe("searched");
+  });
+
   it("looks the track up again after a refresh cleared the stored lyrics", async () => {
     vi.mocked(fetchLyrics).mockResolvedValue({ plain: "loveless", synced: null });
     const view = await mountSettled();
