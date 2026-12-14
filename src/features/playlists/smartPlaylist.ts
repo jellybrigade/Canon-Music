@@ -46,7 +46,15 @@ export function parseSmartFilters(rulesJson: string | null): SmartFilters | null
     const merged = { ...DEFAULT_SMART_FILTERS, ...(parsed as Partial<SmartFilters>) };
     if (!Array.isArray(merged.selectedGenres)) merged.selectedGenres = [];
     if (merged.genreMode !== "include" && merged.genreMode !== "exclude") merged.genreMode = "include";
-    if (typeof merged.name !== "string") merged.name = "";
+    for (const key of ["name", "sort", "artistContains", "albumContains", "titleContains"] as const) {
+      if (typeof merged[key] !== "string") merged[key] = DEFAULT_SMART_FILTERS[key];
+    }
+    for (const key of ["limit", "minPlayCount"] as const) {
+      if (!Number.isFinite(merged[key])) merged[key] = DEFAULT_SMART_FILTERS[key];
+    }
+    for (const key of ["yearFrom", "yearTo"] as const) {
+      if (merged[key] !== null && !Number.isFinite(merged[key])) merged[key] = null;
+    }
     return merged;
   } catch {
     return null;
