@@ -321,6 +321,30 @@ describe("findCanonicalSync", () => {
     expect(findCanonicalSync(raw, "genre", tree).node).toBe(genre);
   });
 
+  it("walks a kind's nodes once, however many tags miss an exact match", () => {
+    const tree = buildTree([
+      node({ id: "sw", name: "Synthwave" }),
+      node({ id: "sg", name: "Shoegaze" }),
+      node({ id: "dp", name: "Dream Pop" }),
+    ]);
+    const genres = tree.nodesByKind.get("genre") ?? [];
+    let nodeReads = 0;
+    const countedGenres = new Proxy(genres, {
+      get(target, property, receiver) {
+        if (typeof property === "string" && /^\d+$/.test(property)) nodeReads++;
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    tree.nodesByKind.set("genre", countedGenres);
+
+    expect(findCanonicalSync("Synthwav", "genre", tree).node?.id).toBe("sw");
+    expect(findCanonicalSync("seen live", "genre", tree).node).toBeNull();
+    expect(findCanonicalSync("seen live", "genre", tree).node).toBeNull();
+    expect(findCanonicalSync("Shoegazer", "genre", tree).node?.id).toBe("sg");
+
+    expect(nodeReads).toBe(genres.length);
+  });
+
   it("breaks a spacing tie by id rather than by tree order", () => {
     const spaced = node({ id: "hyper-techno", name: "Hyper Techno" });
     const joined = node({ id: "hypertechno", name: "Hypertechno" });
