@@ -25,6 +25,7 @@ import type { RecentItem } from "../features/recents/recents";
 import type { ServerWithCredential } from "../hooks/useServer";
 import { resetTauriMocks } from "../test/mocks/tauri";
 import { createMigratedTestDb, type FakeDatabase } from "../test/sqlite";
+import { useModalChrome } from "../ui/useModalChrome";
 import { CommandPalette } from "./CommandPalette";
 
 const SRV: ServerWithCredential = {
@@ -802,6 +803,27 @@ describe("CommandPalette keyboard navigation", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(onNavigate).not.toHaveBeenCalled();
+  });
+
+  it("leaves every key to a dialog that opens above it", () => {
+    const onDialogClose = vi.fn();
+    function Dialog() {
+      const chrome = useModalChrome(onDialogClose);
+      return (
+        <div {...chrome}>
+          <button type="button">Install</button>
+        </div>
+      );
+    }
+    renderPalette();
+    const dialog = render(<Dialog />);
+    for (const key of ["ArrowRight", "Enter", "Escape"]) fireEvent.keyDown(window, { key });
+    expect(onDialogClose).toHaveBeenCalledTimes(1);
+    expect(onNavigate).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    dialog.unmount();
+    fireEvent.keyDown(window, { key: "Enter" });
+    expect(onNavigate.mock.calls).toEqual([["home"]]);
   });
 });
 

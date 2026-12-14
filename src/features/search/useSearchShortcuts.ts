@@ -43,7 +43,7 @@ export function useSearchShortcuts(options: SearchShortcutOptions) {
       const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
 
       if ((e.ctrlKey || e.metaKey) && key === "k") {
-        if (typing && !commandPaletteOpen) return;
+        if (!commandPaletteOpen && (typing || overlayAbove)) return;
         e.preventDefault();
         toggleCommandPalette();
         return;

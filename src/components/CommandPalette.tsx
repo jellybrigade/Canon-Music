@@ -26,6 +26,7 @@ import type { AlbumRow } from "../types/library";
 import "./CommandPalette.css";
 import { ContextMenu } from "../ui/ContextMenu";
 import { useOwnKeyboard } from "../ui/keyboardOwners";
+import { useAnyModalOpen } from "../ui/useModalChrome";
 import { useOverlayDismiss } from "../ui/useOverlayDismiss";
 import { CoverImg } from "./CoverImg";
 
@@ -450,6 +451,7 @@ export function CommandPalette({
   // re-added for every keystroke, every arrow press and every result set that arrives - all of
   // which rebuild `items`. Same pattern as useSearchShortcuts.
   const dismiss = useOverlayDismiss(onClose);
+  const isModalAbove = useAnyModalOpen();
 
   // The tile's neighbour in its row takes the focus, so Delete can be pressed again in place.
   const unpin = (pin: PinnedItem) => {
@@ -467,6 +469,7 @@ export function CommandPalette({
     activate,
     unpin,
     isMenuOpen: pinMenu !== null,
+    isModalAbove,
     onClose,
     trimmedRaw,
     deferred,
@@ -477,8 +480,10 @@ export function CommandPalette({
   useEffect(() => {
     if (!open) return;
     function onKeyDown(e: KeyboardEvent) {
-      const { items, rows, focusedIdx, activate, unpin, isMenuOpen, onClose, trimmedRaw, deferred } = keysRef.current;
-      if (isMenuOpen) return;
+      const { items, rows, focusedIdx, activate, unpin, isMenuOpen, isModalAbove, onClose, trimmedRaw, deferred } =
+        keysRef.current;
+      // The palette never registers as a modal, so any open one sits above it and owns the keys.
+      if (isMenuOpen || isModalAbove) return;
       if (e.key === "Escape") {
         onClose();
         return;
