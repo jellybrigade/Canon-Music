@@ -96,6 +96,8 @@ function resetPlayerState() {
     currentTrack: null,
     queue: [],
     queueIndex: -1,
+    isShuffled: false,
+    shuffleOrder: [],
     isPlaying: false,
     elapsed: 0,
   });
@@ -411,6 +413,38 @@ describe("useQueueSync debounced save", () => {
     ]);
   });
 
+  it("sends a shuffled queue to the server in play order", async () => {
+    const [t1, t2, t3] = [makeTrack("srv-a:t1"), makeTrack("srv-a:t2"), makeTrack("srv-a:t3")];
+    usePlayerStore.setState({
+      isPlaying: true,
+      currentTrack: t3,
+      queue: [t1, t2, t3],
+      isShuffled: true,
+      shuffleOrder: [2, 0, 1],
+      queueIndex: 0,
+    });
+
+    renderSync(swc());
+    await tick(10_000);
+
+    expect(vi.mocked(savePlayQueue).mock.calls[0]?.[3]).toEqual(["t3", "t1", "t2"]);
+  });
+
+  it("resends the queue in the new play order when shuffle is turned on", async () => {
+    const [t1, t2, t3] = [makeTrack("srv-a:t1"), makeTrack("srv-a:t2"), makeTrack("srv-a:t3")];
+    usePlayerStore.setState({ isPlaying: true, currentTrack: t1, queue: [t1, t2, t3], queueIndex: 0 });
+
+    renderSync(swc());
+    await tick(10_000);
+    act(() => {
+      usePlayerStore.setState({ isShuffled: true, shuffleOrder: [0, 2, 1] });
+    });
+    await tick(10_000);
+
+    expect(savePlayQueue).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(savePlayQueue).mock.calls[1]?.[3]).toEqual(["t1", "t3", "t2"]);
+  });
+
   it("logs a save the server never took instead of leaving it unhandled", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.mocked(savePlayQueue).mockRejectedValue(new Error("savePlayQueue failed after 3 attempts"));
@@ -542,6 +576,26 @@ describe("useQueueSync immediate save on visibility change / unload", () => {
     });
 
     expect(savePlayQueue).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends a shuffled queue in play order when the tab becomes hidden", async () => {
+    const [t1, t2, t3] = [makeTrack("srv-a:t1"), makeTrack("srv-a:t2"), makeTrack("srv-a:t3")];
+    usePlayerStore.setState({
+      isPlaying: true,
+      currentTrack: t2,
+      queue: [t1, t2, t3],
+      isShuffled: true,
+      shuffleOrder: [1, 2, 0],
+      queueIndex: 0,
+    });
+
+    renderSync(swc());
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+
+    expect(vi.mocked(savePlayQueue).mock.calls[0]?.[3]).toEqual(["t2", "t3", "t1"]);
   });
 
   it("does nothing when visibility changes to visible", async () => {

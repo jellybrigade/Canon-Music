@@ -6,10 +6,23 @@ import type { ServerWithCredential } from "../../../hooks/useServer";
 import { onQuit } from "../../../lib/quitFlush";
 import { REPLAY_GAIN_COLUMNS, type ReplayGainColumns, replayGainFromRow } from "../../../lib/replayGainRow";
 import { usePlayerStore } from "../store/player";
+import type { CurrentTrack } from "../store/playerTypes";
+import { queueInPlayOrder } from "../store/queueOrder";
+
+// In play order, so another client resuming this queue plays the same next track; a shuffled
+// queue restored from the server comes back unshuffled in that order.
+function serverQueueIds(serverId: string, queue: CurrentTrack[], isShuffled: boolean, shuffleOrder: number[]) {
+  const prefix = `${serverId}:`;
+  return queueInPlayOrder(queue, isShuffled, shuffleOrder)
+    .map(({ track }) => (track.id.startsWith(prefix) ? track.id.slice(prefix.length) : null))
+    .filter((id): id is string => id != null);
+}
 
 export function useQueueSync(serverWithCred: ServerWithCredential | null | undefined) {
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const queue = usePlayerStore((s) => s.queue);
+  const isShuffled = usePlayerStore((s) => s.isShuffled);
+  const shuffleOrder = usePlayerStore((s) => s.shuffleOrder);
   const restoreQueue = usePlayerStore((s) => s.restoreQueue);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
 
@@ -110,12 +123,7 @@ export function useQueueSync(serverWithCred: ServerWithCredential | null | undef
 
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     saveTimerRef.current = setTimeout(() => {
-      const nativeIds = queue
-        .map((t) => {
-          const prefix = `${server.id}:`;
-          return t.id.startsWith(prefix) ? t.id.slice(prefix.length) : null;
-        })
-        .filter((id): id is string => id != null);
+      const nativeIds = serverQueueIds(server.id, queue, isShuffled, shuffleOrder);
 
       const currentNativeId = currentTrack.id.startsWith(`${server.id}:`)
         ? currentTrack.id.slice(server.id.length + 1)
@@ -138,8 +146,8 @@ export function useQueueSync(serverWithCred: ServerWithCredential | null | undef
     };
     // Depends on the queue array itself, not its length: a reorder, or a removal paired with
     // an addition, changes the queue without changing how long it is, and keying on length
-    // meant the server kept the stale order.
-  }, [serverWithCred, currentTrack?.id, queue, hasPlayed]);
+    // meant the server kept the stale order. Shuffle changes the play order the server is sent.
+  }, [serverWithCred, currentTrack?.id, queue, isShuffled, shuffleOrder, hasPlayed]);
 
   // Save immediately on visibility change (tab loses focus) or quit
   useEffect(() => {
@@ -147,12 +155,11 @@ export function useQueueSync(serverWithCred: ServerWithCredential | null | undef
     const { server, credential } = serverWithCred;
 
     function saveNow(): Promise<void> {
-      const { queue: q, currentTrack: ct, elapsed: el } = usePlayerStore.getState();
+      const state = usePlayerStore.getState();
+      const { queue: q, currentTrack: ct, elapsed: el } = state;
       if (!ct || q.length === 0 || !hasPlayedRef.current) return Promise.resolve();
       const prefix = `${server.id}:`;
-      const nativeIds = q
-        .map((t) => (t.id.startsWith(prefix) ? t.id.slice(prefix.length) : null))
-        .filter((id): id is string => id != null);
+      const nativeIds = serverQueueIds(server.id, q, state.isShuffled, state.shuffleOrder);
       const currentNativeId = ct.id.startsWith(prefix) ? ct.id.slice(prefix.length) : null;
       return savePlayQueue(
         server.url,
