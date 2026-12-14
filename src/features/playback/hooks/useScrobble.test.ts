@@ -146,6 +146,34 @@ describe("useScrobble", () => {
     expect(queueRows().map((r) => r.track_id)).toEqual(["srv-a:t1"]);
   });
 
+  it("waits for the stored thresholds before judging a play against the defaults", async () => {
+    await db.execute("INSERT INTO settings (key, value) VALUES ('scrobble.threshold_percent', '90')");
+    let releaseSettings = () => {};
+    const settingsHeld = new Promise<void>((resolve) => {
+      releaseSettings = resolve;
+    });
+    const realSelect = db.select.bind(db);
+    db.select = (async (sql: string, binds?: unknown[]) => {
+      if (sql.includes("FROM settings")) await settingsHeld;
+      return realSelect(sql, binds);
+    }) as typeof db.select;
+    const track = makeTrack();
+    renderHook(() => useScrobble(track, SWC));
+
+    await tickTo(120);
+    expect(queueRows()).toHaveLength(0);
+
+    await act(async () => {
+      releaseSettings();
+      await settingsHeld;
+    });
+    await tickTo(150);
+    expect(queueRows()).toHaveLength(0);
+
+    await tickTo(185);
+    expect(queueRows().map((r) => r.track_id)).toEqual(["srv-a:t1"]);
+  });
+
   it("does not count a seek past the threshold as listening", async () => {
     const track = makeTrack();
     renderHook(() => useScrobble(track, SWC));
