@@ -210,15 +210,6 @@ describe("findCanonicalSync", () => {
     expect(result).toEqual({ node: hipHop, matchType: "exact" });
   });
 
-  it("prefers a saved mapping over an exact key match", () => {
-    const hipHop = node({ id: "hh", name: "Hip Hop" });
-    const other = node({ id: "other", name: "Something Else" });
-    const tree = buildTree([hipHop, other]);
-    const mappings = new Map([["Hip Hop:genre", "other"]]);
-    const result = findCanonicalSync("Hip Hop", "genre", tree, mappings);
-    expect(result).toEqual({ node: other, matchType: "mapping" });
-  });
-
   it("falls back to cross-type match when no same-kind node exists", () => {
     const lofi = node({ id: "lofi", name: "Lo-Fi", type: "mood" });
     const tree = buildTree([lofi]);
@@ -335,13 +326,6 @@ describe("findCanonicalSync", () => {
     const joined = node({ id: "hypertechno", name: "Hypertechno" });
     expect(findCanonicalSync("Hy Pertechno", "genre", buildTree([joined, spaced])).node).toBe(spaced);
     expect(findCanonicalSync("Hy Pertechno", "genre", buildTree([spaced, joined])).node).toBe(spaced);
-  });
-
-  it("resolves a mapping to null when the mapped id no longer exists in the tree", () => {
-    const tree = buildTree([node({ id: "hh", name: "Hip Hop" })]);
-    const mappings = new Map([["Old Tag:genre", "deleted-id"]]);
-    const result = findCanonicalSync("Old Tag", "genre", tree, mappings);
-    expect(result).toEqual({ node: null, matchType: "mapping" });
   });
 });
 

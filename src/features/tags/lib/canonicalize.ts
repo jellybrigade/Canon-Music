@@ -2,7 +2,7 @@ import canonTreeData from "../../../assets/canon-tree.json";
 import { getDb } from "../../../db";
 
 export type TagKind = "genre" | "mood";
-export type MatchType = "exact" | "fuzzy" | "mapping" | "cross-type" | "none";
+export type MatchType = "exact" | "fuzzy" | "cross-type" | "none";
 
 export type NodeSection = "genres" | "descriptors" | "scenes-and-movements";
 
@@ -300,21 +300,8 @@ export function getAncestorIds(node: TreeNode, byId: Map<string, TreeNode>): str
   return result;
 }
 
-export function findCanonicalSync(
-  rawValue: string,
-  kind: TagKind,
-  tree: CanonTree,
-  existingMappings?: Map<string, string>,
-): FindResult {
+export function findCanonicalSync(rawValue: string, kind: TagKind, tree: CanonTree): FindResult {
   const key = canonicalKey(applyAliases(rawValue));
-
-  if (existingMappings) {
-    const mappedId = existingMappings.get(`${rawValue}:${kind}`);
-    if (mappedId) {
-      const node = tree.byId.get(mappedId) ?? null;
-      return { node, matchType: "mapping" };
-    }
-  }
 
   const kindKeyMap = tree.byKindAndKey.get(kind);
   const kindNodes = tree.nodesByKind.get(kind) ?? [];
