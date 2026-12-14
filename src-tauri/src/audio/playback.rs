@@ -3,7 +3,7 @@ use super::gain::{with_replay_gain, SharedGain};
 use super::output::follow_track_rate;
 use super::playing::{AudioFormat, DownloadTicket, NextTrack, PlayingDownload, PlayingFormat};
 use super::visualizer::Tapped;
-use super::{http_client, open_decoder, AudioReader, AudioState, PosTracker};
+use super::{http_client, http_client_long, open_decoder, AudioReader, AudioState, PosTracker};
 use crate::stream_classify::{
     classify_stream_response, StreamFailure, StreamVerdict, STREAM_HEAD_BYTES,
 };
@@ -13,6 +13,7 @@ use crate::streaming::{
 };
 use rodio::source::EmptyCallback;
 use rodio::{Player, Source};
+use std::collections::HashMap;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
@@ -1001,9 +1002,70 @@ impl AsRef<[u8]> for SharedBytes {
     }
 }
 
-// Full track buffers, not thumbnails — cap far below MAX_COVER_CACHE_ENTRIES to bound RSS growth
-// from Radio Auto-DJ's 10-track lookahead prefetching tracks that get skipped before playback.
+// One play can prefetch several next tracks as queue edits change it, each a whole track in RAM.
 const MAX_PREFETCH_CACHE_ENTRIES: usize = 12;
+// Past this the live path spills to disk anyway, so a warm start isn't worth the RAM.
+const MAX_PREFETCH_BYTES: u64 = SPILL_THRESHOLD;
+
+/// A prefetch request's answer, before its body is read.
+struct PrefetchAnswer<R> {
+    status: u16,
+    content_type: String,
+    content_length: Option<u64>,
+    body: R,
+}
+
+#[derive(Debug, PartialEq)]
+enum PrefetchEnd {
+    Cached,
+    TooLarge,
+    Superseded,
+    Rejected(String),
+}
+
+/// Reads a prefetched track into `cache`. A play started meanwhile drops it: that play either
+/// already fetches the track live or cleared the cache for another one.
+fn cache_prefetch<R: Read>(
+    cache: &Mutex<HashMap<String, Prefetched>>,
+    url: String,
+    mut answer: PrefetchAnswer<R>,
+    is_current: &dyn Fn() -> bool,
+) -> PrefetchEnd {
+    if answer
+        .content_length
+        .is_some_and(|len| len > MAX_PREFETCH_BYTES)
+    {
+        return PrefetchEnd::TooLarge;
+    }
+    let mut bytes = Vec::new();
+    let mut chunk = vec![0u8; 64 * 1024];
+    loop {
+        if !is_current() {
+            return PrefetchEnd::Superseded;
+        }
+        match answer.body.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) if (bytes.len() + n) as u64 > MAX_PREFETCH_BYTES => return PrefetchEnd::TooLarge,
+            Ok(n) => bytes.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return PrefetchEnd::Rejected(e.to_string()),
+        }
+    }
+    let prefetched = match Prefetched::checked(answer.status, &answer.content_type, bytes) {
+        Ok(prefetched) => prefetched,
+        Err(failure) => return PrefetchEnd::Rejected(failure.message),
+    };
+    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+    // Checked under the lock audio_play clears the cache under, after it starts a new play.
+    if !is_current() {
+        return PrefetchEnd::Superseded;
+    }
+    if cache.len() >= MAX_PREFETCH_CACHE_ENTRIES {
+        cache.clear();
+    }
+    cache.insert(url, prefetched);
+    PrefetchEnd::Cached
+}
 
 #[tauri::command]
 pub async fn audio_prefetch(
@@ -1011,43 +1073,34 @@ pub async fn audio_prefetch(
     url: String,
 ) -> Result<(), String> {
     let cache_arc = Arc::clone(&state.prefetch_cache);
+    let play_id_arc = Arc::clone(&state.play_id);
+    let snap_id = play_id_arc.load(Ordering::Relaxed);
     std::thread::spawn(move || {
-        let response = match http_client().get(&url).send() {
+        // The 30s client's deadline covers the body, which a large or slow track outlasts.
+        let response = match http_client_long().get(&url).send() {
             Ok(r) => r,
             Err(e) => {
-                eprintln!("audio_prefetch fetch error: {e}");
+                // The URL carries the login.
+                eprintln!("audio_prefetch fetch error: {}", e.without_url());
                 return;
             }
         };
-        let status = response.status().as_u16();
-        let ct = response
-            .headers()
-            .get("content-type")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_string();
-        let bytes = match response.bytes() {
-            Ok(b) => b.to_vec(),
-            Err(e) => {
-                eprintln!("audio_prefetch fetch error: {e}");
-                return;
-            }
+        let answer = PrefetchAnswer {
+            status: response.status().as_u16(),
+            content_type: response
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string(),
+            content_length: response.content_length(),
+            body: response,
         };
-        let prefetched = match Prefetched::checked(status, &ct, bytes) {
-            Ok(prefetched) => prefetched,
-            Err(failure) => {
-                eprintln!(
-                    "audio_prefetch discarded a non-audio response: {}",
-                    failure.message
-                );
-                return;
-            }
-        };
-        let mut cache = cache_arc.lock().unwrap_or_else(|e| e.into_inner());
-        if cache.len() >= MAX_PREFETCH_CACHE_ENTRIES {
-            cache.clear();
+        let is_current = || play_id_arc.load(Ordering::Relaxed) == snap_id;
+        if let PrefetchEnd::Rejected(reason) = cache_prefetch(&cache_arc, url, answer, &is_current)
+        {
+            eprintln!("audio_prefetch discarded its answer: {reason}");
         }
-        cache.insert(url, prefetched);
     });
     Ok(())
 }
@@ -1168,6 +1221,104 @@ mod tests {
         reader.read_to_end(&mut played).unwrap();
         tap.read_to_end(&mut tapped).unwrap();
         assert!(played == bytes && tapped == bytes);
+    }
+
+    fn wav_answer(content_length: Option<u64>) -> PrefetchAnswer<Cursor<Vec<u8>>> {
+        PrefetchAnswer {
+            status: 200,
+            content_type: "audio/wav".into(),
+            content_length,
+            body: Cursor::new(crate::audio::test_wav(1)),
+        }
+    }
+
+    #[test]
+    fn a_prefetched_track_is_cached_under_its_url() {
+        let cache = Mutex::new(HashMap::new());
+        let end = cache_prefetch(&cache, "u".into(), wav_answer(None), &|| true);
+        assert_eq!(end, PrefetchEnd::Cached);
+        assert!(cache.lock().unwrap().contains_key("u"));
+    }
+
+    #[test]
+    fn a_prefetch_announcing_more_than_the_spill_threshold_is_left_to_the_live_path() {
+        let cache = Mutex::new(HashMap::new());
+        let answer = wav_answer(Some(MAX_PREFETCH_BYTES + 1));
+        let end = cache_prefetch(&cache, "u".into(), answer, &|| true);
+        assert_eq!(end, PrefetchEnd::TooLarge);
+        assert!(cache.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_prefetch_without_a_length_stops_reading_at_the_spill_threshold() {
+        let cache = Mutex::new(HashMap::new());
+        let answer = PrefetchAnswer {
+            status: 200,
+            content_type: "audio/mpeg".into(),
+            content_length: None,
+            body: std::io::repeat(0).take(MAX_PREFETCH_BYTES + 1),
+        };
+        let end = cache_prefetch(&cache, "u".into(), answer, &|| true);
+        assert_eq!(end, PrefetchEnd::TooLarge);
+        assert!(cache.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_play_started_during_a_prefetch_stops_its_download() {
+        let cache = Mutex::new(HashMap::new());
+        let checks = AtomicU64::new(0);
+        // Current for the first read only: the play starts while the body downloads.
+        let is_current = || checks.fetch_add(1, Ordering::Relaxed) == 0;
+        let answer = PrefetchAnswer {
+            status: 200,
+            content_type: "audio/mpeg".into(),
+            content_length: None,
+            body: std::io::repeat(0).take(1024 * 1024),
+        };
+        let end = cache_prefetch(&cache, "u".into(), answer, &is_current);
+        assert_eq!(end, PrefetchEnd::Superseded);
+        assert_eq!(checks.load(Ordering::Relaxed), 2);
+        assert!(cache.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_prefetch_landing_after_a_play_started_is_not_cached() {
+        let cache = Mutex::new(HashMap::new());
+        let checks = AtomicU64::new(0);
+        // Current through the whole download, superseded before the insert.
+        let is_current = || checks.fetch_add(1, Ordering::Relaxed) < 2;
+        let end = cache_prefetch(&cache, "u".into(), wav_answer(None), &is_current);
+        assert_eq!(end, PrefetchEnd::Superseded);
+        assert!(cache.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_prefetched_error_page_is_dropped_before_the_cache() {
+        let cache = Mutex::new(HashMap::new());
+        let answer = PrefetchAnswer {
+            status: 200,
+            content_type: "application/json".into(),
+            content_length: None,
+            body: Cursor::new(
+                br#"{"subsonic-response":{"status":"failed","error":{"code":70,"message":"x"}}}"#
+                    .to_vec(),
+            ),
+        };
+        let end = cache_prefetch(&cache, "u".into(), answer, &|| true);
+        assert!(matches!(end, PrefetchEnd::Rejected(_)));
+        assert!(cache.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_full_prefetch_cache_starts_over() {
+        let cache = Mutex::new(HashMap::new());
+        for i in 0..MAX_PREFETCH_CACHE_ENTRIES {
+            cache_prefetch(&cache, format!("u{i}"), wav_answer(None), &|| true);
+        }
+        assert_eq!(cache.lock().unwrap().len(), MAX_PREFETCH_CACHE_ENTRIES);
+        cache_prefetch(&cache, "last".into(), wav_answer(None), &|| true);
+        let keys: Vec<String> = cache.lock().unwrap().keys().cloned().collect();
+        assert_eq!(keys, ["last"]);
     }
 
     #[test]
