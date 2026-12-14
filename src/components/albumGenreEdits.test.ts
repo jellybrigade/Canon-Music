@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("@tauri-apps/api/core", async () => (await import("../test/mocks/tauri")).coreModule);
 vi.mock("../db", () => ({ getDb: vi.fn() }));
 vi.mock("../clients/lastfm", () => ({ fetchAlbumTags: vi.fn(), fetchArtistGenreTags: vi.fn() }));
 vi.mock("../features/tags/lib/canonicalize", async (importOriginal) => {
@@ -11,6 +12,8 @@ import { fetchAlbumTags, fetchArtistGenreTags } from "../clients/lastfm";
 import { getDb } from "../db";
 import { type CanonTree, getCanonTree, type TreeNode } from "../features/tags/lib/canonicalize";
 import { normalizeAlbum } from "../features/tags/lib/tagNormalize";
+import { applyAlbumGenreWrite, armReplaceAlbumGenres } from "../test/albumGenreWrite";
+import { onInvoke } from "../test/mocks/tauri";
 import { createMigratedTestDb, type FakeDatabase } from "../test/sqlite";
 import { addAlbumGenre, excludeAlbumGenre, removeAlbumGenre } from "./albumGenreEdits";
 
@@ -40,6 +43,7 @@ let db: FakeDatabase;
 
 beforeEach(async () => {
   db = await createMigratedTestDb();
+  armReplaceAlbumGenres(db);
   vi.mocked(getDb).mockResolvedValue(db as unknown as Awaited<ReturnType<typeof getDb>>);
   vi.mocked(getCanonTree).mockResolvedValue(treeOf([shoegaze]));
   vi.mocked(fetchAlbumTags).mockResolvedValue({ genres: [], moods: [] });
@@ -90,15 +94,14 @@ describe("album genre edits", () => {
     const gate = new Promise<void>((resolve) => {
       releaseRunningNormalize = resolve;
     });
-    const execute = db.execute.bind(db);
     let isFirstGenreWrite = true;
-    vi.spyOn(db, "execute").mockImplementation(async (sql: string, params?: unknown[]) => {
-      if (isFirstGenreWrite && sql.startsWith("DELETE FROM album_genres")) {
+    onInvoke("replace_album_genres", async (args) => {
+      if (isFirstGenreWrite) {
         isFirstGenreWrite = false;
         reachedWrite();
         await gate;
       }
-      return execute(sql, params);
+      applyAlbumGenreWrite(db, args);
     });
 
     const running = normalizeAlbum(ALBUM_ID);

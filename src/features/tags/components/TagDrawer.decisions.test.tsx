@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("@tauri-apps/api/core", async () => (await import("../../../test/mocks/tauri")).coreModule);
 vi.mock("../../../db", () => ({ getDb: vi.fn() }));
 vi.mock("../../../clients/lastfm", () => ({ fetchAlbumTags: vi.fn(), fetchArtistGenreTags: vi.fn() }));
 vi.mock("../lib/canonicalize", async (importOriginal) => ({
@@ -15,6 +16,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { fetchAlbumTags, fetchArtistGenreTags } from "../../../clients/lastfm";
 import { getDb } from "../../../db";
+import { armReplaceAlbumGenres } from "../../../test/albumGenreWrite";
 import { createMigratedTestDb, type FakeDatabase } from "../../../test/sqlite";
 import { type CanonTree, getCanonTree, sqlNorm } from "../lib/canonicalize";
 import { invalidateManualMappings } from "../lib/manualMappings";
@@ -54,6 +56,7 @@ const emptyTree: CanonTree = {
 beforeEach(async () => {
   invalidateManualMappings();
   db = await createMigratedTestDb();
+  armReplaceAlbumGenres(db);
   vi.mocked(getDb).mockResolvedValue(db as unknown as Awaited<ReturnType<typeof getDb>>);
   vi.mocked(getCanonTree).mockResolvedValue(emptyTree);
   vi.mocked(fetchAlbumTags).mockResolvedValue({ genres: [], moods: [] });

@@ -330,6 +330,7 @@ pub fn run() {
             library_read::playlists::get_playlists,
             library_read::playlists::get_playlist_cover,
             library_read::tags::get_unmapped_tag_count,
+            library_write::album_genres::replace_album_genres,
             library_write::artist_aliases::merge_artist,
             library_write::genre_carry::carry_genre_renames,
             library_write::genre_carry::repair_dangling_genre_id,
