@@ -126,6 +126,9 @@
   --notice-bar-height: 24px;
 
   /* Art and dialog sizes shared across views. */
+  --art-thumb-xs: 32px;
+  --art-thumb-sm: 36px;
+  --art-thumb-md: 44px;
   --art-thumb: 64px;
   --art-tile-min: 132px;
   --art-compare: 160px;
