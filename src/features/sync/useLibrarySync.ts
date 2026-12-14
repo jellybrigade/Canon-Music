@@ -203,6 +203,9 @@ export function useLibrarySync(target: ServerWithCredential | undefined) {
         if (libraryChanged) {
           useAlbumBrowseSessionStore.getState().bumpRefresh();
           void queryClient.invalidateQueries({ queryKey: QK.genreTreeAll() });
+          // Play counts from other clients and pruned albums arrive only through sync.
+          void queryClient.invalidateQueries({ queryKey: QK.albumsListeningStatsAll() });
+          void queryClient.invalidateQueries({ queryKey: QK.albumsPartiallyHeardAll() });
         }
         // A prune drops pins and recents along with their albums, tracks or last album of an artist.
         if (libraryChanged || changed.artists) {

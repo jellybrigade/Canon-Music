@@ -757,6 +757,22 @@ describe("useLibrarySync auto-sync interval", () => {
     expect(genreTreeRefreshes()).toBe(1);
   });
 
+  it("reads Home's play counts again once for a run that changed albums or tracks", async () => {
+    queryClient = new QueryClient();
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    const refreshesOf = (key: readonly string[]) =>
+      invalidate.mock.calls.filter(([filters]) => filters?.queryKey?.[1] === key[1]).length;
+    const { result } = renderSync(SRV_A);
+    await tick();
+
+    await settle(0, { changed: { artists: true, loved: true } });
+    expect([refreshesOf(QK.albumsListeningStatsAll()), refreshesOf(QK.albumsPartiallyHeardAll())]).toEqual([0, 0]);
+
+    act(() => void result.current.runSync(SRV_A));
+    await settle(1, { changed: { albums: true } });
+    expect([refreshesOf(QK.albumsListeningStatsAll()), refreshesOf(QK.albumsPartiallyHeardAll())]).toEqual([1, 1]);
+  });
+
   it("drops the settle fan-out for a sync that outlives its hook", async () => {
     const { unmount } = renderSync(SRV_A);
     await tick();
