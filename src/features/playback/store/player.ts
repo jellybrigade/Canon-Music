@@ -341,12 +341,13 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     },
 
     prev: async () => {
-      const { queue, queueIndex, elapsed, isShuffled, shuffleOrder, error, currentTrack } = get();
+      const { queue, queueIndex, elapsed, isShuffled, shuffleOrder, error, currentTrack, streamUrl } = get();
       if (queue.length === 0) return;
       const restart = elapsed > PREV_RESTART_THRESHOLD_S;
       // Restarting the track the engine already holds is a seek, not a load: playTrack would
-      // re-fetch and re-decode the whole file for something the sink can do instantly. A failed track has no sink, so that still reloads.
-      if (restart && currentTrack && !error) {
+      // re-fetch and re-decode the whole file for something the sink can do instantly. A failed or
+      // never-loaded (restored) track has no sink, so that still reloads.
+      if (restart && currentTrack && !error && streamUrl) {
         await get().seek(0);
         return;
       }
@@ -380,8 +381,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       }
       // A session restored from queue_state has never loaded into the engine; resuming anyway
       // left the store claiming to play with position stuck at 0, past the stall watchdog's recovery.
+      // It loads at elapsed, the position the session was saved at.
       if (!streamUrl) {
-        get().retryCurrent();
+        void playTrack(currentTrack, false, get().elapsed);
         return;
       }
       runtime.pauseRequestedDuringLoad = false;

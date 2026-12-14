@@ -7,6 +7,7 @@ import {
   buildShuffleOrder,
   normalizeShuffleOrder,
   resolveTrack,
+  resumePosition,
   trimQueueToCap,
 } from "./queueOrder";
 import { withdrawGaplessHandOffIfNotNext } from "./withdrawGaplessHandOff";
@@ -37,7 +38,8 @@ export function createQueueActions(
   return {
     // Seeds the queue from a saved session without starting playback: playQueue calls playTrack,
     // which used to fetch a whole track at startup and race a pause() against it. resume() routes a first play through retryCurrent instead.
-    restoreQueue: (tracks, position) => {
+    // elapsed doubles as the resume point: resume() starts an unloaded track there.
+    restoreQueue: (tracks, position, positionSeconds = 0) => {
       if (tracks.length === 0) return;
       const clamped = Math.max(0, Math.min(position, tracks.length - 1));
       set({
@@ -48,7 +50,7 @@ export function createQueueActions(
         currentTrack: tracks[clamped] ?? null,
         streamUrl: null,
         isPlaying: false,
-        elapsed: 0,
+        elapsed: resumePosition(positionSeconds),
       });
       void persistQueueState();
     },

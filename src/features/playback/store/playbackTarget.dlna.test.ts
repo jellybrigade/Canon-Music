@@ -119,3 +119,21 @@ describe("DlnaTarget stream format", () => {
     expect(sent?.mime).toBe("*");
   });
 });
+
+describe("DlnaTarget start position", () => {
+  it("starts a restored track at its saved position on the renderer", async () => {
+    const target = new DlnaTarget({ renderer, onTrackEnd: () => {}, readMaxBitrate: () => 320 });
+    await target.load(streamUrl, track(), 1, 83);
+    target.teardown();
+
+    const actions = soapBodies.map((body) => /<u:(\w+)/.exec(body)?.[1]);
+    expect(actions.slice(0, 3)).toEqual(["SetAVTransportURI", "Play", "Seek"]);
+    expect(soapBodies[2]).toContain("<Target>0:01:23</Target>");
+  });
+
+  it("starts at the top with no Seek when there is no saved position", async () => {
+    await castTrack(new DlnaTarget({ renderer, onTrackEnd: () => {}, readMaxBitrate: () => 320 }), track());
+
+    expect(soapBodies.some((body) => body.includes("<u:Seek"))).toBe(false);
+  });
+});

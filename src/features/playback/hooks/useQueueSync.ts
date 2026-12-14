@@ -89,12 +89,13 @@ export function useQueueSync(serverWithCred: ServerWithCredential | null | undef
       }));
 
       const currentCanonId = saved.currentId ? `${server.id}:${saved.currentId}` : null;
-      const startIndex = currentCanonId ? trackObjs.findIndex((t) => t.id === currentCanonId) : 0;
+      const startIndex = currentCanonId ? trackObjs.findIndex((t) => t.id === currentCanonId) : -1;
 
       // Seeds the queue only. Loading the track here would download and decode it at startup
       // for playback the user never asked for, and the pause that followed had to win a race
-      // against the download thread appending to the sink.
-      restoreQueue(trackObjs, startIndex >= 0 ? startIndex : 0);
+      // against the download thread appending to the sink. The saved position is the current track's.
+      if (startIndex >= 0) restoreQueue(trackObjs, startIndex, saved.positionMs / 1000);
+      else restoreQueue(trackObjs, 0);
     })();
     return () => {
       isCancelled = true;

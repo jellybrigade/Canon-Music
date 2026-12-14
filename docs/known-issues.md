@@ -26,7 +26,7 @@ Classes a sweep test guards have no entry: see `src/lib/*Guard.test.ts`, `server
 - **Fire-and-forget commands owe an event on every exit.** A Rust `Err` without an emit strands a one-shot `listen()`; `await invoke()` on a `thread::spawn` command measures IPC, not work. grep: `await listen`
 - **Late listeners miss what was sent.** One app-wide waveform listener keeps every run's chunks; single-writer temp files need TS enforcement (`waveformInFlight`).
 - **Resuming after an await checks intent, not state.** `pauseRequestedDuringLoad`, `awaitHostBudget`, `DlnaTarget`'s position epoch and one-at-a-time Pause/Play; a fast path around `next()` skipped its guards.
-- **A command that returns early can't be acted on yet.** `audio_play` returns before the sink exists (`reconcile_pause`); a poller diffing readings misses out-and-back (`EmptyCallback` records `play_id`).
+- **A command that returns early can't be acted on yet.** `audio_play` returns before the sink exists (`reconcile_pause`, start position rides `startSeconds`); a poller diffing out-and-back misses it (`EmptyCallback`).
 - **Publish a thread's result under the lock that checks it is still current.** A skip or Stop while a sink was built left it playing; `publish_if_current`. grep: `sink_arc.lock\(\)`
 - **An optimistic local write needs the remote answer and an undo.** `toggleLove` and `seek` restore on refusal; `latestWrite` withdraws older ratings and queue saves.
 - **A file served before its record exists can be cached, swept or lost.** A cover choice is served only to a URL naming its revision; TS runs saves, clears and loads one at a time.

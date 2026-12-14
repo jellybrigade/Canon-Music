@@ -29,8 +29,15 @@ export function createPlayerPersistence(get: PlayerGet) {
 
   async function persistQueueStateNow() {
     try {
-      const { queue, queueIndex, shuffleOrder, isShuffled, currentTrack } = get();
-      const snapshot: QueueSnapshot = { queue, queueIndex, shuffleOrder, isShuffled, currentTrack };
+      const { queue, queueIndex, shuffleOrder, isShuffled, currentTrack, elapsed } = get();
+      const snapshot: QueueSnapshot = {
+        queue,
+        queueIndex,
+        shuffleOrder,
+        isShuffled,
+        currentTrack,
+        positionSeconds: elapsed,
+      };
       const db = await getDb();
       await writeSetting(db, SESSION_STATE_KEYS.queueState, JSON.stringify(snapshot));
     } catch (e) {
@@ -69,11 +76,12 @@ export function createPlayerPersistence(get: PlayerGet) {
     }, 500);
   }
 
-  // A skip, shuffle or volume change right before close is still waiting on its debounce.
+  // A skip, shuffle or volume change right before close is still waiting on its debounce, and
+  // the position in the current track moved without any queue edit to save it.
   onQuit(async () => {
     const writes: Promise<void>[] = [];
-    if (runtime.queuePersistTimer) {
-      clearTimeout(runtime.queuePersistTimer);
+    if (runtime.queuePersistTimer || get().currentTrack) {
+      if (runtime.queuePersistTimer) clearTimeout(runtime.queuePersistTimer);
       runtime.queuePersistTimer = null;
       writes.push(persistQueueStateNow());
     }

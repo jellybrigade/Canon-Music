@@ -51,7 +51,7 @@ pub fn audio_set_speed(state: tauri::State<'_, AudioState>, speed: f32) {
 }
 
 /// `Duration::from_secs_f64` panics on negative, NaN and overflowing input.
-fn seek_target(seconds: f64) -> Option<Duration> {
+pub(super) fn seek_target(seconds: f64) -> Option<Duration> {
     Duration::try_from_secs_f64(seconds.max(0.0)).ok()
 }
 

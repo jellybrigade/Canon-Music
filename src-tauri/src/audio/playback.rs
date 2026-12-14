@@ -1,4 +1,5 @@
 use super::buffered::{BufferedSource, OnFailedSeek};
+use super::control::seek_target;
 use super::gain::{with_replay_gain, SharedGain};
 use super::output::follow_track_rate;
 use super::playing::{AudioFormat, DownloadTicket, NextTrack, PlayingDownload, PlayingFormat};
@@ -32,13 +33,23 @@ const STREAM_RETRY: RetryPolicy = RetryPolicy {
 
 type IsCurrent = Arc<dyn Fn() -> bool + Send + Sync>;
 
+/// Where a play asked to start, if anywhere past the top (a restored session resuming).
+fn start_position(start_seconds: Option<f64>) -> Option<Duration> {
+    start_seconds
+        .and_then(seek_target)
+        .filter(|start| !start.is_zero())
+}
+
 #[tauri::command]
 pub async fn audio_play(
     app: tauri::AppHandle,
     state: tauri::State<'_, AudioState>,
     url: String,
     replay_gain: f32,
+    start_seconds: Option<f64>,
 ) -> Result<(), String> {
+    // A seek sent after this returns finds no player yet, so the start travels with the play.
+    let start = start_position(start_seconds);
     // No output yet is not final: the play thread opens one, or reports the output lost.
     let output_arc = Arc::clone(&state.output);
 
@@ -59,7 +70,7 @@ pub async fn audio_play(
     {
         let mut pos = state.pos.lock().unwrap_or_else(|e| e.into_inner());
         pos.play_start = None;
-        pos.offset = 0.0;
+        pos.offset = start.map_or(0.0, |start| start.as_secs_f64());
     }
 
     let play_id_arc = Arc::clone(&state.play_id);
@@ -146,7 +157,7 @@ pub async fn audio_play(
         }
 
         // Building the decoder blocks (via Condvar) until enough bytes arrive for format probing.
-        let decoder = match open_decoder(reader, byte_len) {
+        let mut decoder = match open_decoder(reader, byte_len) {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("audio_play decode error: {e}");
@@ -162,6 +173,14 @@ pub async fn audio_play(
         };
 
         // A newer play arrived during format probing — discard.
+        if !is_current() {
+            return;
+        }
+        // Seeked here on the play thread, never in the output callback. A position the decoder
+        // can't reach (past the end, or a file grown shorter) plays from the top instead.
+        let started_at = start
+            .filter(|start| decoder.try_seek(*start).is_ok())
+            .map_or(0.0, |start| start.as_secs_f64());
         if !is_current() {
             return;
         }
@@ -238,7 +257,7 @@ pub async fn audio_play(
 
         {
             let mut pos = pos_arc.lock().unwrap_or_else(|e| e.into_inner());
-            pos.offset = 0.0;
+            pos.offset = started_at;
             pos.speed = current_speed;
             pos.play_start = Some(Instant::now());
         }
@@ -1110,6 +1129,27 @@ mod tests {
     use super::*;
     use rodio::buffer::SamplesBuffer;
     use rodio::nz;
+
+    #[test]
+    fn start_position_resumes_a_saved_position() {
+        assert_eq!(
+            start_position(Some(83.5)),
+            Some(Duration::from_millis(83_500))
+        );
+    }
+
+    #[test]
+    fn start_position_starts_at_the_top_without_a_usable_position() {
+        for start in [
+            None,
+            Some(0.0),
+            Some(-4.0),
+            Some(f64::NAN),
+            Some(f64::INFINITY),
+        ] {
+            assert_eq!(start_position(start), None, "{start:?}");
+        }
+    }
 
     fn tone(samples: usize) -> SamplesBuffer {
         SamplesBuffer::new(nz!(1), nz!(44_100), vec![0.5; samples])

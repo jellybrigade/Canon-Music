@@ -442,7 +442,7 @@ export function createPlayerEngine(
   // nav=true: debounces 100ms so rapid prev/next coalesces to one HTTP request.
   // The URL always comes from the builder App registers for the active server: a caller-built one
   // can ignore its track (every radio pick once replayed the seed).
-  async function playTrack(track: CurrentTrack, nav = false) {
+  async function playTrack(track: CurrentTrack, nav = false, startSeconds = 0) {
     const { streamUrlFor } = get();
     if (!streamUrlFor) {
       set({
@@ -468,7 +468,7 @@ export function createPlayerEngine(
       isLoading: true,
       isBuffering: true,
       error: null,
-      elapsed: 0,
+      elapsed: startSeconds,
       playStartedAt: Date.now(),
       waveformPeaks: null,
       audioFormat: null,
@@ -486,7 +486,7 @@ export function createPlayerEngine(
       const target = runtime.activeTarget;
       const isOvertaken = () => runtime.activeTarget !== target || get().currentTrack?.id !== track.id;
       try {
-        await target.load(url, track, replayGainFor(track, get()));
+        await target.load(url, track, replayGainFor(track, get()), startSeconds);
         if (isOvertaken()) return;
         const paused = runtime.pauseRequestedDuringLoad;
         runtime.pauseRequestedDuringLoad = false;

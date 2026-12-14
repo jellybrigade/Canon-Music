@@ -252,6 +252,36 @@ describe("useQueueSync restore", () => {
     expect(usePlayerStore.getState().currentTrack?.id).toBe("srv-a:t2");
   });
 
+  it("resumes the restored track at the server's saved position", async () => {
+    setRestoreOnStartup("true");
+    seedTrack("t1");
+    seedTrack("t2");
+    vi.mocked(getPlayQueue).mockResolvedValue(
+      savedQueue({ trackIds: ["t1", "t2"], currentId: "t2", positionMs: 83_000 }),
+    );
+
+    renderSync(swc());
+    await tick();
+
+    expect(usePlayerStore.getState().currentTrack?.id).toBe("srv-a:t2");
+    expect(usePlayerStore.getState().elapsed).toBe(83);
+  });
+
+  it("starts at the top when the server's saved current track is not in the restored queue", async () => {
+    setRestoreOnStartup("true");
+    seedTrack("t1");
+    seedTrack("t2");
+    vi.mocked(getPlayQueue).mockResolvedValue(
+      savedQueue({ trackIds: ["t1", "t2"], currentId: "ghost", positionMs: 83_000 }),
+    );
+
+    renderSync(swc());
+    await tick();
+
+    expect(usePlayerStore.getState().queueIndex).toBe(0);
+    expect(usePlayerStore.getState().elapsed).toBe(0);
+  });
+
   // Guard at the top of the async chain reads store state once at mount; a local restore that
   // lands during the network + DB round trip must win the race rather than get overwritten.
   it("does not clobber a currentTrack set while the restore is in flight", async () => {

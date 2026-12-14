@@ -456,6 +456,34 @@ describe("player store - transport intent", () => {
       expect(state.isPlaying).toBe(false);
     });
 
+    it("resumes a restored track at its saved position", async () => {
+      onInvoke("audio_play", () => Promise.resolve(undefined));
+      usePlayerStore.getState().restoreQueue(makeTracks(2), 1, 83);
+      expect(usePlayerStore.getState().elapsed).toBe(83);
+
+      usePlayerStore.getState().resume();
+      await vi.advanceTimersByTimeAsync(0);
+
+      const plays = invoke.mock.calls.filter((c) => c[0] === "audio_play");
+      expect(plays).toHaveLength(1);
+      expect(plays[0]?.[1]).toMatchObject({ url: "http://test/1", startSeconds: 83 });
+      expect(usePlayerStore.getState().elapsed).toBe(83);
+    });
+
+    it("restarts a restored track from the top on Previous instead of seeking a track never loaded", async () => {
+      onInvoke("audio_play", () => Promise.resolve(undefined));
+      usePlayerStore.getState().restoreQueue(makeTracks(2), 1, 83);
+
+      await usePlayerStore.getState().prev();
+      await vi.advanceTimersByTimeAsync(150);
+
+      const plays = invoke.mock.calls.filter((c) => c[0] === "audio_play");
+      expect(plays).toHaveLength(1);
+      expect(plays[0]?.[1]).toMatchObject({ url: "http://test/1" });
+      expect(plays[0]?.[1]).not.toHaveProperty("startSeconds");
+      expect(invoke.mock.calls.filter((c) => c[0] === "audio_seek")).toHaveLength(0);
+    });
+
     it("with no currentTrack is a no-op: no engine call, no ticker started", () => {
       usePlayerStore.setState({ currentTrack: null, streamUrl: null });
       const timersBefore = vi.getTimerCount();
@@ -2333,6 +2361,41 @@ describe("player store - loadSettings restore_on_startup (SQLite path)", () => {
     });
   });
 
+  it("resumes a restored queue_state at its saved position", async () => {
+    mockSettingsDb({
+      "queue.restore_on_startup": "true",
+      queue_state: JSON.stringify({
+        queue: [makeTrack(`${SRV}:saved`)],
+        queueIndex: 0,
+        currentTrack: makeTrack(`${SRV}:saved`),
+        positionSeconds: 83,
+      }),
+    });
+
+    await usePlayerStore.getState().loadSettings();
+
+    expect(usePlayerStore.getState().elapsed).toBe(83);
+  });
+
+  it("starts a restored queue_state with no or a bad saved position at the top", async () => {
+    for (const positionSeconds of [undefined, -4, "12", null]) {
+      usePlayerStore.setState({ currentTrack: null, elapsed: 0 });
+      mockSettingsDb({
+        "queue.restore_on_startup": "true",
+        queue_state: JSON.stringify({
+          queue: [makeTrack(`${SRV}:saved`)],
+          queueIndex: 0,
+          currentTrack: makeTrack(`${SRV}:saved`),
+          positionSeconds,
+        }),
+      });
+
+      await usePlayerStore.getState().loadSettings();
+
+      expect(usePlayerStore.getState().elapsed).toBe(0);
+    }
+  });
+
   it("does not restore queue_state when restore_on_startup is not 'true'", async () => {
     mockSettingsDb({
       "queue.restore_on_startup": "false",
@@ -2838,6 +2901,22 @@ describe("player store - quit flush", () => {
     );
     expect(queueWrites).toHaveLength(1);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("saves the playing position with the queue on quit", async () => {
+    const db = mockDb();
+    const current = makeTrack("1");
+    usePlayerStore.setState({ queue: makeTracks(2), queueIndex: 1, currentTrack: current, elapsed: 42.5 });
+
+    await runQuitFlushes(1000);
+
+    const queueWrites = db.execute.mock.calls.filter(
+      ([, params]) => Array.isArray(params) && params[0] === "queue_state",
+    );
+    expect(queueWrites).toHaveLength(1);
+    const [, params] = queueWrites[0] ?? [];
+    const snapshot = JSON.parse(String(Array.isArray(params) ? params[1] : ""));
+    expect(snapshot.positionSeconds).toBe(42.5);
   });
 
   it("writes nothing on quit when no edit is pending", async () => {
