@@ -32,7 +32,7 @@ Classes a sweep test guards have no entry: see `src/lib/*Guard.test.ts`, `server
 - **A file served before its record exists can be cached, swept or lost.** A cover choice is served only to a URL naming its revision; TS runs saves, clears and loads one at a time.
 - **Cancel work by batch, not id, and cap it.** `audio_keep_waveforms` keeps the playing and next two tracks; waveforms read the player's own bytes (`StreamTap`), never a transcode per track.
 - **Pre-scheduled work must carry its decision.** `gaplessEnqueued` holds `{track, position, wraps, wrapOrder}`; later setting or queue edits withdraw it (`withdrawGaplessHandOff*`, `handOffKey`).
-- **Deadlines bound bodies and streams, not only headers.** `boundedFetch` rearms across the body; `fail()` vs `finish()` only if `play_id` matches; a transcode's length is an estimate (`correct_total`).
+- **Deadlines bound bodies and streams; waits use the monotonic clock.** `boundedFetch` rearms across the body; `fail()`/`finish()` need the `play_id`; transcode length is estimated (`correct_total`); `holdOffHost`.
 - **Un-abortable promises and timers write to dead components.** Mounted guards, timers cleared on unmount, set in setup (StrictMode-safe: `renderHook` `reactStrictMode`). grep: `^\s+(void )?setTimeout\(|useRef\(true\)`
 - **An in-flight guard must outlive the effect.** Module `Set` keyed by server (`useScrobbleFlush`), one chain for log flushes; an awaited resource escapes cleanup (`useWakeLock`). grep: `^\s{4,}let \w+ = false;`
 - **Router callbacks in deps re-arm listeners.** `navigate` changes per location; hold it in a ref. grep: `\}, \[[^]]*(navigate|searchParams|location)`

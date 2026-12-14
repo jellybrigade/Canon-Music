@@ -1,5 +1,5 @@
 import type { DeezerAlbumHit, DiscographyEntry, Edition } from "../features/releaseDates/lib/releaseMatch";
-import { awaitHostBudget, makeHostBudget } from "../lib/hostBudget";
+import { awaitHostBudget, holdOffHost, makeHostBudget } from "../lib/hostBudget";
 import { boundedNativeFetch } from "./boundedFetch";
 
 const DEEZER_API = "https://api.deezer.com";
@@ -25,7 +25,7 @@ function isObject(value: unknown): value is JsonObject {
 }
 
 function holdOff(): void {
-  budget.cooldownUntil = Date.now() + DEEZER_QUOTA_COOLDOWN_MS;
+  holdOffHost(budget, DEEZER_QUOTA_COOLDOWN_MS);
 }
 
 /** The answer's body, null for Deezer's "no data"; rejects on anything else that isn't an answer. */

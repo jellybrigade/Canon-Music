@@ -5,7 +5,7 @@ import { resolvePortraitUrl } from "../clients/lastfm";
 import { getArtistImageUrl } from "../clients/navidromeUrls";
 import { getDb } from "../db";
 import { runPool } from "../lib/asyncPool";
-import { awaitHostBudget, type HostBudget, makeHostBudget } from "../lib/hostBudget";
+import { awaitHostBudget, type HostBudget, holdOffHost, makeHostBudget } from "../lib/hostBudget";
 import { QK } from "../lib/queryKeys";
 
 // Wikimedia 429s on bursts: a per-host token bucket owns the rate, a worker pool owns
@@ -62,7 +62,7 @@ async function fetchAndStoreArtistImage(artistName: string, portraitUrl: string)
       if (attempt === MAX_RETRIES_429) break;
       // Back off the whole host, not just this request: a per-request sleep lets other workers
       // keep hammering a host that just said "slow down", burning their own retry budgets too.
-      budget.cooldownUntil = Math.max(budget.cooldownUntil, Date.now() + RETRY_BASE_DELAY_MS * 2 ** attempt);
+      holdOffHost(budget, RETRY_BASE_DELAY_MS * 2 ** attempt);
     }
     if (!res!.ok) {
       console.error(`Artist image cache: ${res!.status} ${res!.statusText} fetching ${artistName} from ${url}`);

@@ -1,5 +1,5 @@
 import type { DiscogsRelease, DiscogsSearchHit } from "../features/albumFacts/lib/discogsMatch";
-import { awaitHostBudget, makeHostBudget } from "../lib/hostBudget";
+import { awaitHostBudget, holdOffHost, makeHostBudget } from "../lib/hostBudget";
 import { boundedNativeFetch } from "./boundedFetch";
 
 const DISCOGS_API = "https://api.discogs.com";
@@ -32,7 +32,7 @@ async function getJson(path: string, params: Record<string, string> = {}): Promi
   for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
   await awaitHostBudget(budget);
   const res = await boundedNativeFetch(url.toString(), { headers: { "User-Agent": USER_AGENT } });
-  if (res.status === 429) budget.cooldownUntil = Date.now() + DISCOGS_QUOTA_COOLDOWN_MS;
+  if (res.status === 429) holdOffHost(budget, DISCOGS_QUOTA_COOLDOWN_MS);
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`Discogs ${path} returned ${res.status}`);
   const body: unknown = await res.json();

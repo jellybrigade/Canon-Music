@@ -4,8 +4,6 @@ import { makeRateLimiter } from "./rateLimiter";
 describe("makeRateLimiter", () => {
   beforeEach(() => {
     vi.useFakeTimers();
-    // Not epoch 0: the limiter starts with `lastRequestAt = 0`, so at a system time of 0 the
-    // very first call looks like it happened one interval ago and gets delayed.
     vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
   });
   afterEach(() => {
@@ -49,6 +47,30 @@ describe("makeRateLimiter", () => {
     const rateLimit = makeRateLimiter(500);
     await rateLimit();
     await vi.advanceTimersByTimeAsync(5000);
+    let settled = false;
+    void rateLimit().then(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).toBe(true);
+  });
+
+  it("keeps spacing calls when the wall clock is set back", async () => {
+    const rateLimit = makeRateLimiter(250);
+    await rateLimit();
+    vi.setSystemTime(new Date("2025-12-31T23:00:00Z"));
+    let settled = false;
+    void rateLimit().then(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(settled).toBe(true);
+  });
+
+  it("lets the first call through right after start", async () => {
+    vi.useRealTimers();
+    vi.useFakeTimers({ now: 0 });
+    const rateLimit = makeRateLimiter(1000);
     let settled = false;
     void rateLimit().then(() => {
       settled = true;

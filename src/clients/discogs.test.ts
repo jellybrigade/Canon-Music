@@ -27,13 +27,15 @@ function requestOf(index: number): { url: URL; headers: Headers } {
   return { url: new URL(String(url)), headers: new Headers(init?.headers) };
 }
 
-// The host budget outlives each test, so every test starts an hour after the last one's clock.
-let clock = Date.UTC(2026, 10, 5);
-
+// The host budget outlives each test and runs on the monotonic clock, which fake timers restart
+// at 0, so every test starts an hour past the last one's spacing and hold-off.
+const HOUR_MS = 60 * 60 * 1000;
+let testsStarted = 0;
 beforeEach(() => {
   vi.useFakeTimers();
-  clock += 60 * 60 * 1000;
-  vi.setSystemTime(clock);
+  testsStarted++;
+  vi.advanceTimersByTime(testsStarted * HOUR_MS);
+  vi.setSystemTime(Date.UTC(2026, 10, 5) + testsStarted * HOUR_MS);
 });
 
 afterEach(() => {
