@@ -72,7 +72,7 @@ export function localReleaseKind(releaseType: string | null, trackCount: number)
 // Stricter than `normalizeForMatch`: "P.I.S.S." is another band than "PISS", and "(Remastered)"
 // is another edition, so punctuation and edition words stay. Only case, accents, quote styles,
 // spacing and a featured-artist credit are ignored.
-function strictKey(text: string): string {
+export function strictKey(text: string): string {
   return text
     .normalize("NFKD")
     .replace(/\p{M}/gu, "")
