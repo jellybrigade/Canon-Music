@@ -433,9 +433,16 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     },
 
     seek: async (seconds: number) => {
-      runtime.seekGen++;
+      const seekGen = ++runtime.seekGen;
+      const previousElapsed = get().elapsed;
       set({ elapsed: seconds });
-      await runtime.activeTarget.seek(seconds);
+      try {
+        await runtime.activeTarget.seek(seconds);
+      } catch (e) {
+        console.error("Seek failed:", e);
+        // Playback never left the old position; the bar shouldn't claim otherwise until the next poll.
+        if (runtime.seekGen === seekGen) set({ elapsed: previousElapsed });
+      }
     },
 
     setStreamUrlFor: (fn) => {

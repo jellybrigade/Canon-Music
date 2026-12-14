@@ -56,7 +56,7 @@ fn seek_target(seconds: f64) -> Option<Duration> {
 }
 
 #[tauri::command]
-pub fn audio_seek(state: tauri::State<'_, AudioState>, seconds: f64) {
+pub fn audio_seek(state: tauri::State<'_, AudioState>, seconds: f64) -> Result<(), String> {
     let fade_gen = Arc::clone(&state.fade_gen);
     let gen = fade_gen.fetch_add(1, Ordering::Relaxed) + 1;
 
@@ -66,7 +66,7 @@ pub fn audio_seek(state: tauri::State<'_, AudioState>, seconds: f64) {
         sink.set_volume(0.0);
         let Some(duration) = seek_target(seconds) else {
             sink.set_volume(target_vol);
-            return;
+            return Err(format!("cannot seek to {seconds} s"));
         };
         // Written before the seek: a seek the decoder fails corrects the position from its own
         // thread, and that correction must land after this write, not under it.
@@ -83,12 +83,11 @@ pub fn audio_seek(state: tauri::State<'_, AudioState>, seconds: f64) {
             before
         };
         if let Err(e) = sink.try_seek(duration) {
-            eprintln!("audio_seek error: {e}");
             let mut pos = state.pos.lock().unwrap_or_else(|e| e.into_inner());
             (pos.offset, pos.play_start) = before;
             drop(pos);
             sink.set_volume(target_vol);
-            return;
+            return Err(format!("seek failed: {e}"));
         }
 
         // Ramp volume back up over 80 ms to mask any DC-offset click at the seek boundary.
@@ -109,6 +108,7 @@ pub fn audio_seek(state: tauri::State<'_, AudioState>, seconds: f64) {
             }
         });
     }
+    Ok(())
 }
 
 #[tauri::command]

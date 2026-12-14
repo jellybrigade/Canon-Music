@@ -512,6 +512,33 @@ describe("player store - transport intent", () => {
     expect(usePlayerStore.getState().elapsed).toBe(5);
   });
 
+  it("puts the position back when the engine refuses a seek", async () => {
+    onInvoke("audio_play", () => Promise.resolve(undefined));
+    await usePlayerStore.getState().play(makeTrack("a"));
+    usePlayerStore.setState({ elapsed: 30 });
+    onInvoke("audio_seek", () => Promise.reject(new Error("not seekable")));
+
+    await expect(usePlayerStore.getState().seek(90)).resolves.toBeUndefined();
+
+    expect(usePlayerStore.getState().elapsed).toBe(30);
+  });
+
+  it("keeps a newer seek's position when an older one is refused", async () => {
+    onInvoke("audio_play", () => Promise.resolve(undefined));
+    await usePlayerStore.getState().play(makeTrack("a"));
+    usePlayerStore.setState({ elapsed: 30 });
+    const refusal = deferred<undefined>();
+    onInvoke("audio_seek", () => refusal.promise.then(() => Promise.reject(new Error("not seekable"))));
+    const olderSeek = usePlayerStore.getState().seek(90);
+
+    onInvoke("audio_seek", () => Promise.resolve(undefined));
+    await usePlayerStore.getState().seek(120);
+    refusal.resolve(undefined);
+    await olderSeek;
+
+    expect(usePlayerStore.getState().elapsed).toBe(120);
+  });
+
   it("natural-end fallback advance does not fire while isPlaying is false", async () => {
     const firstTrack = makeTrack("0");
     const tracks = [firstTrack, makeTrack("1")];
