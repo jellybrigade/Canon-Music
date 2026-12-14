@@ -40,10 +40,15 @@ export async function restoreSettingsBackup(text: string): Promise<void> {
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     throw new Error(NOT_A_BACKUP);
   }
+  const preferences: [string, string][] = [];
   for (const [key, value] of Object.entries(parsed)) {
-    if (typeof value === "string" && isPreference(key)) {
-      await storeSetting(key, value);
+    if (typeof value !== "string") {
+      throw new Error(`The setting "${key}" is not text, so nothing was imported.`);
     }
+    if (isPreference(key)) preferences.push([key, value]);
+  }
+  for (const [key, value] of preferences) {
+    await storeSetting(key, value);
   }
 }
 

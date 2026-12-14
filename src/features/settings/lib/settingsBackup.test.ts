@@ -74,6 +74,13 @@ describe("settings backup", () => {
     expect(setting("0")).toBeUndefined();
   });
 
+  it("refuses a backup holding a non-text value as a whole and names the key", async () => {
+    await expect(
+      restoreSettingsBackup(JSON.stringify({ "player.gapless": "false", "player.volume": 0.5 })),
+    ).rejects.toThrow(/player\.volume/);
+    expect(setting("player.gapless")).toBeUndefined();
+  });
+
   it("an imported file reaches playback without a restart", async () => {
     usePlayerStore.setState({ gapless: true, replayGainMode: "off" });
 
