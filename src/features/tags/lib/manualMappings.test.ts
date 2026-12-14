@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
- * `getManualGenreMappings` holds module-level cache/inFlight/generation state,
+ * `getManualMappings` holds module-level cache/inFlight/generation state,
  * so each test needs a fresh module instance via vi.resetModules() + vi.doMock("../../../db")
  * + dynamic import, same convention as canonicalize.test.ts's bustCanonTreeCache block.
  */
@@ -22,40 +22,40 @@ async function freshModule(select: ReturnType<typeof vi.fn>) {
   return import("./manualMappings");
 }
 
-describe("getManualGenreMappings", () => {
+describe("getManualMappings", () => {
   beforeEach(() => {
     vi.resetModules();
   });
 
   it("queries tag_mappings on first call", async () => {
     const select = vi.fn(async () => [{ raw_value: "Hip Hop", canonical_id: "hh" }]);
-    const { getManualGenreMappings } = await freshModule(select);
+    const { getManualMappings } = await freshModule(select);
 
-    const map = await getManualGenreMappings();
+    const map = await getManualMappings("genre");
 
     expect(select).toHaveBeenCalledTimes(1);
-    expect(select).toHaveBeenCalledWith(expect.stringContaining("tag_mappings"));
+    expect(select).toHaveBeenCalledWith(expect.stringContaining("tag_mappings"), ["genre"]);
     expect(map.get(await import("./canonicalize").then((m) => m.canonicalKey("Hip Hop")))).toBe("hh");
   });
 
   it("resolves to an empty map, and caches it, when the table has no manual rows", async () => {
     const select = vi.fn(async () => []);
-    const { getManualGenreMappings } = await freshModule(select);
+    const { getManualMappings } = await freshModule(select);
 
-    const map1 = await getManualGenreMappings();
+    const map1 = await getManualMappings("genre");
     expect(map1.size).toBe(0);
 
-    const map2 = await getManualGenreMappings();
+    const map2 = await getManualMappings("genre");
     expect(select).toHaveBeenCalledTimes(1);
     expect(map2.size).toBe(0);
   });
 
   it("returns the same Map reference to every caller on a cache hit", async () => {
     const select = vi.fn(async () => [{ raw_value: "Rock", canonical_id: "rk" }]);
-    const { getManualGenreMappings } = await freshModule(select);
+    const { getManualMappings } = await freshModule(select);
 
-    const map1 = await getManualGenreMappings();
-    const map2 = await getManualGenreMappings();
+    const map1 = await getManualMappings("genre");
+    const map2 = await getManualMappings("genre");
 
     expect(select).toHaveBeenCalledTimes(1);
     expect(map2).toBe(map1);
@@ -64,10 +64,10 @@ describe("getManualGenreMappings", () => {
   it("de-dupes concurrent callers into a single db read while the first is in flight", async () => {
     const d = deferred<{ raw_value: string; canonical_id: string }[]>();
     const select = vi.fn(() => d.promise);
-    const { getManualGenreMappings } = await freshModule(select);
+    const { getManualMappings } = await freshModule(select);
 
-    const p1 = getManualGenreMappings();
-    const p2 = getManualGenreMappings();
+    const p1 = getManualMappings("genre");
+    const p2 = getManualMappings("genre");
 
     d.resolve([{ raw_value: "Jazz", canonical_id: "jz" }]);
     const [map1, map2] = await Promise.all([p1, p2]);
@@ -92,7 +92,7 @@ describe("getManualGenreMappings", () => {
       vi.doMock("../../../db", () => ({ getDb: async () => db }));
       const module = await import("./manualMappings");
       const { tagMatchKey } = await import("./canonicalize");
-      return { map: await module.getManualGenreMappings(), tagMatchKey };
+      return { map: await module.getManualMappings("genre"), tagMatchKey };
     }
 
     it("takes the locked spelling's decision whatever order the rows were written in", async () => {
@@ -128,23 +128,23 @@ describe("getManualGenreMappings", () => {
   describe("invalidateManualMappings", () => {
     it("forces the next call to re-read from the db", async () => {
       const select = vi.fn(async () => []);
-      const { getManualGenreMappings, invalidateManualMappings } = await freshModule(select);
+      const { getManualMappings, invalidateManualMappings } = await freshModule(select);
 
-      await getManualGenreMappings();
-      await getManualGenreMappings();
+      await getManualMappings("genre");
+      await getManualMappings("genre");
       expect(select).toHaveBeenCalledTimes(1);
 
       invalidateManualMappings();
-      await getManualGenreMappings();
+      await getManualMappings("genre");
       expect(select).toHaveBeenCalledTimes(2);
     });
 
     it("drops a stale in-flight read: does not cache it, and the next call re-queries", async () => {
       const d = deferred<{ raw_value: string; canonical_id: string }[]>();
       const select = vi.fn(() => d.promise);
-      const { getManualGenreMappings, invalidateManualMappings } = await freshModule(select);
+      const { getManualMappings, invalidateManualMappings } = await freshModule(select);
 
-      const inFlightCall = getManualGenreMappings();
+      const inFlightCall = getManualMappings("genre");
       // a write landed and invalidated while the read above was still pending
       invalidateManualMappings();
       d.resolve([{ raw_value: "Metal", canonical_id: "mt" }]);
@@ -155,7 +155,7 @@ describe("getManualGenreMappings", () => {
 
       // but it must not have been cached over the invalidation
       const select2 = vi.fn(async () => []);
-      const nextCall = getManualGenreMappings();
+      const nextCall = getManualMappings("genre");
       // still using the same module instance/select mock (not select2) -
       // assert a fresh db read happened, proving cache stayed empty
       await nextCall;
@@ -172,10 +172,10 @@ describe("getManualGenreMappings", () => {
       .fn<() => Promise<{ raw_value: string; canonical_id: string }[]>>()
       .mockRejectedValueOnce(new Error("db unreachable"))
       .mockResolvedValue([{ raw_value: "Rock", canonical_id: "rk" }]);
-    const { getManualGenreMappings } = await freshModule(select);
+    const { getManualMappings } = await freshModule(select);
 
-    await expect(getManualGenreMappings()).rejects.toThrow("db unreachable");
-    const map = await getManualGenreMappings();
+    await expect(getManualMappings("genre")).rejects.toThrow("db unreachable");
+    const map = await getManualMappings("genre");
 
     expect(select).toHaveBeenCalledTimes(2);
     expect(map.size).toBe(1);
@@ -184,10 +184,10 @@ describe("getManualGenreMappings", () => {
   it("still de-dupes concurrent callers of a read that ends up failing", async () => {
     const gate = deferred<{ raw_value: string; canonical_id: string }[]>();
     const select = vi.fn(() => gate.promise);
-    const { getManualGenreMappings } = await freshModule(select);
+    const { getManualMappings } = await freshModule(select);
 
-    const first = getManualGenreMappings();
-    const second = getManualGenreMappings();
+    const first = getManualMappings("genre");
+    const second = getManualMappings("genre");
     gate.reject(new Error("db unreachable"));
 
     await expect(first).rejects.toThrow("db unreachable");
@@ -201,17 +201,17 @@ describe("getManualGenreMappings", () => {
       .fn<() => Promise<{ raw_value: string; canonical_id: string }[]>>()
       .mockImplementationOnce(() => failing.promise)
       .mockResolvedValue([{ raw_value: "Rock", canonical_id: "rk" }]);
-    const { getManualGenreMappings, invalidateManualMappings } = await freshModule(select);
+    const { getManualMappings, invalidateManualMappings } = await freshModule(select);
 
-    const doomed = getManualGenreMappings();
+    const doomed = getManualMappings("genre");
     invalidateManualMappings();
-    const fresh = getManualGenreMappings();
+    const fresh = getManualMappings("genre");
     failing.reject(new Error("db unreachable"));
 
     await expect(doomed).rejects.toThrow("db unreachable");
     await expect(fresh).resolves.toBeInstanceOf(Map);
     // The cache the second read wrote survives the first read's late failure.
-    expect((await getManualGenreMappings()).size).toBe(1);
+    expect((await getManualMappings("genre")).size).toBe(1);
     expect(select).toHaveBeenCalledTimes(2);
   });
 });

@@ -64,7 +64,7 @@ Classes a sweep test guards have no entry: see `src/lib/*Guard.test.ts`, `server
 - **A write updating one copy leaves others stale.** List every copy of the column: RQ keys, session stores, `refreshAliasReads`, `loadSettings` after import. grep: `UPDATE (albums|artists|tracks) SET`
 - **Ties in `ORDER BY`/`GROUP BY` pick arbitrarily.** Every `LIMIT` needs a total order ending on id; `ROW_NUMBER()`/`MIN()` over bare columns; a tagged year dates the edition (`reissueSql`). grep(rs): `GROUP BY`
 - **A sum over rows keyed wider than the fact overcounts.** `track_tags` has a row per source; sum over distinct `(track_id, canonical_id, kind)`; damp by every genre carried. grep: `(SUM|COUNT)\((sw|tt)\.`
-- **Identifiers need normalized, owner-keyed compares.** `LOWER(TRIM())` both sides, `sqlNorm` = `sqlNormExpression`, per spelling group (`tagMatchKey`), `creditedArtistKeys`. grep: `REPLACE\(REPLACE\(TRIM`
+- **Identifiers need normalized, owner-keyed compares.** `LOWER(TRIM())` both sides, `sqlNorm` = `sqlNormExpression`, spellings (`tagMatchKey`, `getManualMappings`), `creditedArtistKeys`. grep: `REPLACE\(REPLACE\(TRIM`
 - **Every mirrored read is scoped by `server_id` from the row.** `purgeServerData` before the `servers` delete; caps apply after the server filter; Home and genre counts take the active server. grep: `AS MATERIALIZED`
 - **Process-wide state answers for servers it never saw.** Key breakers, cover URLs, caches by server; ignore re-opens in a cooldown; a refusal isn't evidence (`TransportStalledError`). grep: `Failures\+\+`
 - **A secret outlives its row, and leaks into errors.** Roll back the keychain write; `logger.ts` and `boundedFetch` redact; covers are always `cover://`. grep: `[?&][a-zA-Z_]+=\$\{[^}]*(key|token)`

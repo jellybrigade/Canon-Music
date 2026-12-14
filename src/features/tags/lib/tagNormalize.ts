@@ -16,7 +16,7 @@ import {
   tagMatchKey,
 } from "./canonicalize";
 import { tagWeightSql } from "./fileGenreWeight";
-import { getManualGenreMappings } from "./manualMappings";
+import { getManualMappings } from "./manualMappings";
 import { bucketize } from "./tagBuckets";
 
 export type TagSource =
@@ -269,7 +269,7 @@ async function _doNormalizeAlbum(albumId: string): Promise<NormalizedTags> {
 
   // Manual mappings override auto tree-matching. Cached across albums, dropped by
   // whatever mutation writes tag_mappings (see src/features/tags/lib/manualMappings.ts).
-  const manualMap = await getManualGenreMappings();
+  const manualMap = await getManualMappings("genre");
 
   const lfmArtist = input.lastfm_artist_name ?? input.artist ?? "";
   const lfmAlbum = input.lastfm_album_name ?? input.name;

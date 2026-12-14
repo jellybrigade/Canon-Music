@@ -25,7 +25,8 @@ import { fetchTrackTags } from "../../../clients/lastfm";
 import { getDb } from "../../../db";
 import { __resetSettingCache } from "../../../hooks/useSetting";
 import { createMigratedTestDb, type FakeDatabase, holdSettingReads } from "../../../test/sqlite";
-import { type CanonTree, getCanonTree, type TreeNode } from "../../tags/lib/canonicalize";
+import { type CanonTree, getCanonTree, sqlNorm, type TreeNode } from "../../tags/lib/canonicalize";
+import { invalidateManualMappings } from "../../tags/lib/manualMappings";
 import { useEnrichAlbumTracks } from "./useEnrichAlbumTracks";
 
 const ALBUM_ID = "srv-a:alb";
@@ -96,6 +97,7 @@ function trackTagRows(): { track_id: string; raw_value: string }[] {
 
 beforeEach(async () => {
   __resetSettingCache();
+  invalidateManualMappings();
   db = await createMigratedTestDb();
   vi.mocked(getDb).mockResolvedValue(db as unknown as Awaited<ReturnType<typeof getDb>>);
   vi.mocked(fetchTrackTags).mockResolvedValue({ genres: ["shoegaze"], moods: [] });
@@ -143,6 +145,29 @@ describe("useEnrichAlbumTracks", () => {
     );
     expect(db.raw.prepare("SELECT raw_value, canonical_id FROM track_tags ORDER BY raw_value").all()).toEqual([
       { raw_value: "shoegazee", canonical_id: "shoegaze" },
+    ]);
+  });
+
+  it("applies a manual decision to a Last.fm track tag spelt differently from the decided one", async () => {
+    const decide = db.raw.prepare(
+      "INSERT INTO tag_mappings (raw_value, kind, canonical_id, source, norm_value) VALUES (?, ?, ?, 'manual', ?)",
+    );
+    decide.run("Shoé Gaze", "genre", "dreampop", sqlNorm("Shoé Gaze"));
+    decide.run("SEEN  LIVE", "genre", "__ignored__", sqlNorm("SEEN  LIVE"));
+    decide.run("Mellow!", "mood", "__ignored__", sqlNorm("Mellow!"));
+    vi.mocked(getCanonTree).mockResolvedValue(
+      treeOf([genreNode("shoegaze", "Shoegaze"), genreNode("dreampop", "Dream Pop")]),
+    );
+    vi.mocked(fetchTrackTags).mockResolvedValue({ genres: ["shoe gaze", "Seen Live"], moods: ["mellow"] });
+    renderHook(() => useEnrichAlbumTracks(ALBUM_ID, "my bloody valentine"), { wrapper });
+
+    await waitFor(() =>
+      expect(db.raw.prepare("SELECT tags_enriched_at FROM tracks WHERE id = 'srv-a:t1'").get()).not.toEqual({
+        tags_enriched_at: null,
+      }),
+    );
+    expect(db.raw.prepare("SELECT raw_value, canonical_id FROM track_tags ORDER BY raw_value").all()).toEqual([
+      { raw_value: "shoe gaze", canonical_id: "dreampop" },
     ]);
   });
 
