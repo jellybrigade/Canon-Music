@@ -85,7 +85,7 @@ export function AboutTab({ searchQuery }: Props) {
           <option value="1440">Every day</option>
         </select>
       </SettingRow>
-      <div className="settings-field settings-field--row" style={{ marginTop: "0.75rem" }}>
+      <div className="settings-field settings-field--row settings-update-actions">
         {updateCheckState !== "available" ? (
           <button
             className="settings-btn"
