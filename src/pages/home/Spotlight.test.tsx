@@ -8,7 +8,7 @@ vi.mock("../../hooks/useAlbumAccent", () => ({ useAlbumAccent: () => null }));
 import { fireEvent, render, screen } from "@testing-library/react";
 import type { ServerWithCredential } from "../../hooks/useServer";
 import type { AlbumRow } from "../../types/library";
-import { Spotlight } from "./Spotlight";
+import { buildSpotlightCandidates, Spotlight } from "./Spotlight";
 
 const SERVER: ServerWithCredential = {
   server: {
@@ -59,5 +59,33 @@ describe("Spotlight", () => {
 
     expect(props.onAddToQueue).toHaveBeenCalledWith(ALBUM);
     expect(props.onSelectAlbum).toHaveBeenCalledWith(ALBUM);
+  });
+});
+
+describe("More from", () => {
+  const album = (id: string, artist: string): AlbumRow => ({
+    id,
+    server_id: "a",
+    name: id,
+    artist,
+    year: null,
+    artwork_url: "cover",
+  });
+  const moreFrom = (currentArtist: string, albums: AlbumRow[]) =>
+    buildSpotlightCandidates(currentArtist, "a:playing", [], [], undefined, undefined, albums, "a", []).find((pick) =>
+      pick.kicker.startsWith("More from"),
+    );
+
+  it("More from ignores featured artists", () => {
+    const featuredOnly = album("a:by-b", "B");
+    const byPrimary = album("a:by-a", "A");
+    expect(moreFrom("A feat. B", [featuredOnly, byPrimary])?.album.id).toBe("a:by-a");
+    expect(moreFrom("A feat. B", [featuredOnly])).toBeUndefined();
+  });
+
+  it("More from matches the album artist regardless of case and spacing", () => {
+    const pick = moreFrom("joni  feat. Someone", [album("a:blue", " Joni ")]);
+    expect(pick?.album.id).toBe("a:blue");
+    expect(pick?.kicker).toBe("More from joni");
   });
 });
