@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useState } from "react";
 import { getCoverArtUrl } from "../clients/navidromeUrls";
+import { LoadError } from "../components/LoadError";
 import { AlbumIdentifyDialog } from "../features/enrichment/components/IdentifyDialog";
 import { PinMenuItem } from "../features/pins/components/PinMenuItem";
 import { usePlayerStore } from "../features/playback/store/player";
@@ -128,6 +129,8 @@ export function HomeView({
     almostDone,
     playedAlbumIds,
     isLoading: statsLoading,
+    error: statsError,
+    retry: retryStats,
   } = useListeningStats(server.id);
   const { lovedAlbumIds, lovedTrackAlbumIds } = useLoved();
 
@@ -242,13 +245,13 @@ export function HomeView({
   const forYouSources = useMemo<Record<string, AlbumRow[]>>(
     () => ({
       "jump-back-in": recentItems ?? [],
-      "on-repeat": onRepeat as AlbumRow[],
-      rediscover: rediscover as AlbumRow[],
-      "finish-the-album": finishTheAlbum as AlbumRow[],
-      "hidden-gem": hiddenGem as AlbumRow[],
+      "on-repeat": onRepeat,
+      rediscover: rediscover,
+      "finish-the-album": finishTheAlbum,
+      "hidden-gem": hiddenGem,
       loved: lovedSource ?? [],
       unplayed: unplayedWithArt,
-      "almost-done": almostDone as AlbumRow[],
+      "almost-done": almostDone,
       ...customCategorySources,
     }),
     [
@@ -281,7 +284,7 @@ export function HomeView({
     seed: forYouSeed,
     isReady: !forYouLoading,
   });
-  const onRepeatItems = useMemo(() => onRepeat.slice(0, 20) as AlbumRow[], [onRepeat]);
+  const onRepeatItems = useMemo(() => onRepeat.slice(0, 20), [onRepeat]);
   const newestItems = useMemo(() => allAlbums?.slice(0, 20), [allAlbums]);
   const newAlbumsCheck = useNewAlbumsCheck({
     serverWithCred: serverWithCredential,
@@ -446,6 +449,9 @@ export function HomeView({
               if (a) onStartRadio(a, "same-genre");
             }}
           />
+          {statsError != null && (
+            <LoadError title="Couldn't read your play history" error={statsError} onRetry={retryStats} />
+          )}
           <AlbumCarousel
             title="On Repeat"
             subtitle="Your most-played"

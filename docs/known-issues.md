@@ -86,7 +86,7 @@ Classes a sweep test guards have no entry: see `src/lib/*Guard.test.ts`, `server
 - **A prerequisite gate has three states.** Pending, failed, absent: use `CredentialGate`/`CredentialNotice`; an error path must not build values that can throw (`pingFailureMessage`). grep: `new URL\(`
 - **Partial opt-out of the `input, button` base rule keeps what it forgot.** Box-shadow, radius, `text-align: center`; use `.btn-bare`, no `!important` resets. grep(css): `background: none`
 - **CSS geometry traps.** A hit-area halo grows away from neighbours; a pseudo-element overlay breaks on variable shapes; a `display: contents` cell that renders `null` shifts columns. grep(css): `inset: -|subgrid`
-- **Callers reaching past a shared entry point skip its setting.** Every radio start goes through `useStartRadio`. grep: `getState\(\).startRadio\(`
+- **Callers reaching past a shared entry point skip its rule.** Every radio start goes through `useStartRadio`; Home's "heard" is `TRACK_HEARD_SQL` (offline queue too). grep: `getState\(\).startRadio\(`
 - **A shuffle with a constant seed repeats.** Seed per mount (`useVaultPicks`), store the pick per seed (For You); `sampleFromHead` has no unshuffled seed. grep: `seededShuffle\(|sampleFromHead\(`
 - **State about one subject dies with it.** Store which option was chosen (`sleepTimerMinutes`), not that one was; popup sub-modes live in the popup (`TrackContextMenu`).
 - **Narrow columns and `vh` can't show what they hold.** Playback errors get a full-width row (`BottomNotices`); check fixed columns against 560 less the player bar; scroll, don't clip. grep(css): `flex: 0 0 [0-9]+px`

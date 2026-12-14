@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import { getDb } from "../db";
 import { HOME_GC_TIME, HOME_STALE_TIME } from "../lib/homeQueryTiming";
 import { QK } from "../lib/queryKeys";
@@ -12,10 +12,52 @@ export interface AlbumStatRow extends AlbumRow {
 
 /** A partially-heard album, carrying the counts both "finish the album" and
  *  "almost done" are derived from. */
-export interface PartialAlbumRow extends AlbumStatRow {
+export interface PartialAlbumRow extends AlbumRow {
   heard: number;
   total: number;
 }
+
+// The same three sources the album play count adds up: the server's count, what Canon
+// scrobbled, and plays still waiting in the offline queue.
+const TRACK_HEARD_SQL = `(t.play_count > 0
+  OR EXISTS (SELECT 1 FROM scrobble_history sh WHERE sh.track_id = t.id)
+  OR EXISTS (SELECT 1 FROM scrobble_queue sq WHERE sq.track_id = t.id))`;
+
+const RECENT_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+
+export interface ListeningLists {
+  /** Albums heard within the window, most plays first. */
+  onRepeat: AlbumStatRow[];
+  /** Albums with play history not heard within the window, oldest first. */
+  rediscover: AlbumStatRow[];
+  /** Albums with 1-3 plays, oldest first. */
+  hiddenGem: AlbumStatRow[];
+  /** Every played album, least recently played first. */
+  vault: AlbumStatRow[];
+  /** Albums where at least half the tracks were heard, but not all. */
+  almostDone: PartialAlbumRow[];
+}
+
+const byLastPlayed = (a: AlbumStatRow, b: AlbumStatRow) => a.last_played.localeCompare(b.last_played);
+
+export function deriveListeningLists(
+  stats: AlbumStatRow[],
+  partiallyHeard: PartialAlbumRow[],
+  cutoff: string,
+): ListeningLists {
+  const onRepeat = stats.filter((s) => s.last_played >= cutoff);
+  const recentIds = new Set(onRepeat.map((s) => s.id));
+  return {
+    onRepeat,
+    rediscover: stats.filter((s) => !recentIds.has(s.id)).sort(byLastPlayed),
+    hiddenGem: stats.filter((s) => s.plays >= 1 && s.plays <= 3).sort(byLastPlayed),
+    vault: [...stats].sort(byLastPlayed),
+    almostDone: partiallyHeard.filter((a) => a.heard * 2 >= a.total),
+  };
+}
+
+const NO_STATS: AlbumStatRow[] = [];
+const NO_PARTIALS: PartialAlbumRow[] = [];
 
 export function useListeningStats(serverId: string) {
   const query = useQuery<AlbumStatRow[]>({
@@ -53,7 +95,7 @@ export function useListeningStats(serverId: string) {
          WHERE a.server_id = ? AND a.artwork_url IS NOT NULL
          GROUP BY a.id
          HAVING plays > 0
-         ORDER BY plays DESC`,
+         ORDER BY plays DESC, a.id`,
         [serverId],
       );
     },
@@ -69,17 +111,14 @@ export function useListeningStats(serverId: string) {
       const db = await getDb();
       return db.select<PartialAlbumRow[]>(
         `SELECT a.id, a.server_id, a.name, a.artist, a.year, a.artwork_url,
-                a.play_count AS plays,
-                '' AS last_played,
-                COUNT(CASE WHEN t.play_count > 0 OR sh.track_id IS NOT NULL THEN 1 END) AS heard,
+                COUNT(CASE WHEN ${TRACK_HEARD_SQL} THEN 1 END) AS heard,
                 COUNT(t.id) AS total
          FROM albums a
          JOIN tracks t ON t.album_id = a.id
-         LEFT JOIN (SELECT DISTINCT track_id FROM scrobble_history) sh ON sh.track_id = t.id
          WHERE a.server_id = ? AND a.artwork_url IS NOT NULL
          GROUP BY a.id
          HAVING heard > 0 AND heard < total
-         ORDER BY a.name`,
+         ORDER BY a.name, a.id`,
         [serverId],
       );
     },
@@ -87,53 +126,35 @@ export function useListeningStats(serverId: string) {
     gcTime: HOME_GC_TIME,
   });
 
-  const stats = query.data ?? [];
+  const stats = query.data ?? NO_STATS;
+  const finishTheAlbum = partialQuery.data ?? NO_PARTIALS;
 
   const cutoff = useMemo(
-    () => new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString(),
+    () => new Date(Date.now() - RECENT_WINDOW_MS).toISOString(),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [Math.floor(Date.now() / (60 * 60 * 1000))], // re-derive at most once per hour
   );
 
-  // High-play albums heard within the last 30 days, sorted by plays desc
-  const onRepeat = useMemo(() => {
-    return stats.filter((s) => s.last_played >= cutoff);
-  }, [stats, cutoff]);
-
-  // Albums with any play history, not heard in last 30 days, oldest first
-  const rediscover = useMemo(() => {
-    const recentIds = new Set(onRepeat.map((s) => s.id));
-    return stats.filter((s) => !recentIds.has(s.id)).sort((a, b) => a.last_played.localeCompare(b.last_played));
-  }, [stats, onRepeat]);
-
-  // Albums with 1-3 total plays, oldest last_played first
-  const hiddenGem = useMemo(() => {
-    return stats.filter((s) => s.plays >= 1 && s.plays <= 3).sort((a, b) => a.last_played.localeCompare(b.last_played));
-  }, [stats]);
-
-  // Least-recently-played albums overall
-  const vault = useMemo(() => {
-    return [...stats].sort((a, b) => a.last_played.localeCompare(b.last_played));
-  }, [stats]);
+  const lists = useMemo(() => deriveListeningLists(stats, finishTheAlbum, cutoff), [stats, finishTheAlbum, cutoff]);
 
   // Set of album ids that have any play history, built from stats (not returned
   // from queryFn directly to avoid React Query structuralSharing Set-ref bug)
   const playedAlbumIds = useMemo(() => new Set(stats.map((s) => s.id)), [stats]);
 
-  const finishTheAlbum = partialQuery.data ?? [];
-  // Albums where >=50% of tracks have been played, but not 100%
-  const almostDone = useMemo(() => finishTheAlbum.filter((a) => a.heard * 2 >= a.total), [finishTheAlbum]);
+  const { refetch: refetchStats } = query;
+  const { refetch: refetchPartials } = partialQuery;
+  const retry = useCallback(() => {
+    void refetchStats();
+    void refetchPartials();
+  }, [refetchStats, refetchPartials]);
 
   return {
-    ...query,
     isLoading: query.isLoading || partialQuery.isLoading,
+    error: query.error ?? partialQuery.error,
+    retry,
     stats,
-    onRepeat,
-    rediscover,
-    vault,
-    hiddenGem,
+    ...lists,
     finishTheAlbum,
-    almostDone,
     playedAlbumIds,
   };
 }
