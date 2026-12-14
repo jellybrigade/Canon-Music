@@ -1,6 +1,7 @@
 import type { MbReleaseGroupCandidate, MbReleaseTrack } from "../../../clients/musicbrainz";
+import { normalizeForMatch, stripDiacritics } from "../../../lib/matchText";
 import { parseNumberOr } from "../../../lib/numberSetting";
-import { containsWholeWords, normalizeForMatch, similarity, stripDiacritics, titleSimilarity } from "./titleSimilarity";
+import { containsWholeWords, similarity, titleSimilarity } from "./titleSimilarity";
 import { compareTracks, type LocalTrack, type TrackComparison } from "./trackComparison";
 
 // "Eno" inside "Brian Eno", "Queen" inside "Queen + Adam Lambert": strong, not certain.

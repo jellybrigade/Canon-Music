@@ -1,4 +1,4 @@
-import { normalizeForMatch, stripTrailingBrackets } from "../../enrichment/lib/titleSimilarity";
+import { normalizeForMatch, stripTrailingBrackets } from "../../../lib/matchText";
 import { isSameArtist } from "../../releaseDates/lib/releaseMatch";
 
 function albumKey(title: string): string {

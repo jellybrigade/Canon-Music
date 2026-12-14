@@ -1,5 +1,6 @@
 import type { MbReleaseTrack } from "../../../clients/musicbrainz";
-import { normalizeForMatch, titleSimilarity } from "./titleSimilarity";
+import { normalizeForMatch } from "../../../lib/matchText";
+import { titleSimilarity } from "./titleSimilarity";
 import { assignMinCost } from "./trackAssignment";
 
 /** One of the album's own tracks, as the server lists it. */
