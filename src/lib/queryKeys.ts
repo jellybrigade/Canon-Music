@@ -26,6 +26,9 @@ export const QK = {
 
   search: (serverId: string, query: string) => ["search", serverId, query] as const,
 
+  /** A playlist's custom cover image; the revision changes whenever the image does. */
+  playlistCover: (playlistId: string, revision: string | null) => ["playlist-cover", playlistId, revision] as const,
+
   pins: (serverId: string | undefined) => ["pins", serverId] as const,
   pinsAll: () => ["pins"] as const,
   recents: (serverId: string | undefined) => ["recents", serverId] as const,

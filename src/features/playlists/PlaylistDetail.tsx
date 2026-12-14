@@ -36,6 +36,7 @@ import {
 } from "./playlistSort";
 import { SmartPlaylistModal } from "./SmartPlaylistModal";
 import { parseSmartFilters, type SmartFilters } from "./smartPlaylist";
+import { usePlaylistCover } from "./usePlaylistCover";
 import { usePlaylistResumePoint } from "./usePlaylistResumePoint";
 import type { PlaylistRow } from "./usePlaylists";
 import { usePlaylistTracks } from "./usePlaylistTracks";
@@ -88,6 +89,7 @@ export function PlaylistDetail({
   onSelectArtist,
 }: Props) {
   const { server } = serverWithCredential;
+  const cover = usePlaylistCover(playlist, server.id, 300);
   const { data: playlistTracks, isLoading, removeTrack } = usePlaylistTracks(playlist.id);
   const [chosenSort, setChosenSort] = useState<PlaylistSort | null>(null);
   const sort = activePlaylistSort(chosenSort, playlist.id);
@@ -333,10 +335,6 @@ export function PlaylistDetail({
       .catch((err) => reportPlaylistFailure("Couldn't set the playlist cover", err));
   }
 
-  const displayCoverUrl =
-    playlist.custom_cover_data ??
-    (playlist.cover_art_url ? getCoverArtUrl(server.id, playlist.cover_art_url, 300) : null);
-
   return (
     <div className="album-detail">
       <div className="album-detail-header">
@@ -345,12 +343,14 @@ export function PlaylistDetail({
         </button>
         <div className="album-detail-hero">
           <div className="album-detail-art playlist-art-wrapper">
-            {displayCoverUrl ? (
-              <CoverImg src={displayCoverUrl} alt={playlist.name} className="album-detail-art-img" draggable={false} />
+            {cover.url ? (
+              <CoverImg src={cover.url} alt={playlist.name} className="album-detail-art-img" draggable={false} />
             ) : (
-              <div className="album-detail-art album-art--placeholder playlist-art-placeholder">
-                <Music size={40} />
-              </div>
+              !cover.isPending && (
+                <div className="album-detail-art album-art--placeholder playlist-art-placeholder">
+                  <Music size={40} />
+                </div>
+              )
             )}
             {onSetCustomCover && (
               <div className="playlist-cover-overlay">
@@ -361,7 +361,7 @@ export function PlaylistDetail({
                 >
                   <Camera size={14} />
                 </button>
-                {playlist.custom_cover_data && (
+                {playlist.custom_cover_revision !== null && (
                   <button
                     className="playlist-cover-remove-btn"
                     onClick={() => void onSetCustomCover(playlist.id, null)}

@@ -1,7 +1,6 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ListMusic, Music, Plus } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { getCoverArtUrl } from "../../clients/navidromeUrls";
 import { useScrollMemory } from "../../hooks/useScrollMemory";
 import type { ServerWithCredential } from "../../hooks/useServer";
 import { fileToScaledDataUri } from "../../lib/imageDataUri";
@@ -9,6 +8,7 @@ import { ContextMenu } from "../../ui/ContextMenu";
 import { CardGridSkeleton } from "../../ui/Skeleton";
 import { SmartPlaylistModal } from "./SmartPlaylistModal";
 import { parseSmartFilters, type SmartFilters } from "./smartPlaylist";
+import { usePlaylistCover } from "./usePlaylistCover";
 import type { PlaylistRow } from "./usePlaylists";
 import "./PlaylistList.css";
 import { CoverImg } from "../../components/CoverImg";
@@ -310,9 +310,6 @@ export function PlaylistList({
                 }}
               >
                 {rowItems.map((pl) => {
-                  const artUrl =
-                    pl.custom_cover_data ??
-                    (pl.cover_art_url ? getCoverArtUrl(server.id, pl.cover_art_url, 300) : null);
                   return (
                     <button
                       key={pl.id}
@@ -320,15 +317,7 @@ export function PlaylistList({
                       onClick={() => onSelect(pl)}
                       onContextMenu={(e) => handleContextMenu(e, pl)}
                     >
-                      <div className="playlist-card-art">
-                        {artUrl ? (
-                          <CoverImg src={artUrl} alt={pl.name} draggable={false} />
-                        ) : (
-                          <div className="playlist-card-art-placeholder">
-                            {pl.is_smart ? <ListMusic size={32} /> : <Music size={32} />}
-                          </div>
-                        )}
-                      </div>
+                      <PlaylistCardArt playlist={pl} serverId={server.id} />
                       <div className="playlist-card-info">
                         {renamingId === pl.id ? (
                           <input
@@ -417,6 +406,23 @@ export function PlaylistList({
           onSave={(filters) => onUpdateSmartRules(editSmartPlaylist, filters, serverWithCredential)}
           onClose={() => setEditSmartPlaylist(null)}
         />
+      )}
+    </div>
+  );
+}
+
+function PlaylistCardArt({ playlist, serverId }: { playlist: PlaylistRow; serverId: string }) {
+  const cover = usePlaylistCover(playlist, serverId, 300);
+  return (
+    <div className="playlist-card-art">
+      {cover.url ? (
+        <CoverImg src={cover.url} alt={playlist.name} draggable={false} />
+      ) : (
+        !cover.isPending && (
+          <div className="playlist-card-art-placeholder">
+            {playlist.is_smart ? <ListMusic size={32} /> : <Music size={32} />}
+          </div>
+        )
       )}
     </div>
   );

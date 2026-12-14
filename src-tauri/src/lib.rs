@@ -321,6 +321,7 @@ pub fn run() {
             library_read::genres::get_recent_genres,
             library_read::loved::get_loved,
             library_read::playlists::get_playlists,
+            library_read::playlists::get_playlist_cover,
             library_read::tags::get_unmapped_tag_count,
             library_write::artist_aliases::merge_artist,
             library_write::genre_carry::carry_genre_renames,

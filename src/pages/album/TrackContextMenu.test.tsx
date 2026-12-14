@@ -19,7 +19,7 @@ const playlist: PlaylistRow = {
   comment: null,
   track_count: 0,
   cover_art_url: null,
-  custom_cover_data: null,
+  custom_cover_revision: null,
   is_smart: 0,
   rules_json: null,
 };

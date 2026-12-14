@@ -42,7 +42,7 @@ export interface PlaylistRow {
   comment: string | null;
   track_count: number;
   cover_art_url: string | null;
-  custom_cover_data: string | null;
+  custom_cover_revision: string | null;
   is_smart: number;
   rules_json: string | null;
 }

@@ -36,7 +36,7 @@ const SMART: PlaylistRow = {
   comment: null,
   track_count: 0,
   cover_art_url: null,
-  custom_cover_data: null,
+  custom_cover_revision: null,
   is_smart: 1,
   rules_json: JSON.stringify({ ...DEFAULT_SMART_FILTERS, name: "Mix" }),
 };

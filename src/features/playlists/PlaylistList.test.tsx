@@ -1,10 +1,17 @@
 // @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { ReactElement } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ServerWithCredential } from "../../hooks/useServer";
 import { useDismissibleNoticeStore } from "../../store/dismissibleNotice";
 import { PlaylistList } from "./PlaylistList";
 import type { PlaylistRow } from "./usePlaylists";
+
+function renderWithQueryClient(ui: ReactElement) {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(<QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>);
+}
 
 const SRV: ServerWithCredential = {
   server: {
@@ -32,7 +39,7 @@ function playlist(index: number): PlaylistRow {
     comment: null,
     track_count: 10,
     cover_art_url: null,
-    custom_cover_data: null,
+    custom_cover_revision: null,
     is_smart: 0,
     rules_json: null,
   };
@@ -93,7 +100,7 @@ afterEach(() => {
 });
 
 function renderList(count = 12) {
-  render(
+  renderWithQueryClient(
     <PlaylistList
       playlists={Array.from({ length: count }, (_, i) => playlist(i))}
       serverWithCredential={SRV}
@@ -148,7 +155,7 @@ describe("PlaylistList", () => {
   describe("renaming", () => {
     function startRenaming() {
       const onRename = vi.fn(async () => {});
-      render(
+      renderWithQueryClient(
         <PlaylistList
           playlists={[playlist(0)]}
           serverWithCredential={SRV}
@@ -202,7 +209,7 @@ describe("PlaylistList", () => {
     };
 
     function openMenu(props: Partial<Parameters<typeof PlaylistList>[0]>) {
-      render(
+      renderWithQueryClient(
         <PlaylistList
           playlists={[playlist(0)]}
           serverWithCredential={SRV}
@@ -259,7 +266,7 @@ describe("PlaylistList", () => {
 
   it("says a failed read failed, with a way to read again, instead of loading forever", () => {
     const onRetry = vi.fn();
-    render(
+    renderWithQueryClient(
       <PlaylistList
         playlists={undefined}
         loadError="database is locked"
