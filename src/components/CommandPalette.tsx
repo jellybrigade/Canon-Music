@@ -279,8 +279,9 @@ export function CommandPalette({
   const inputRef = useRef<HTMLInputElement>(null);
   const focusedRef = useRef<HTMLButtonElement>(null);
   // Held by identity, not position: `items` rebuilds asynchronously, so a stored index would
-  // silently land the highlight (and Enter) on whatever row inherited that ordinal.
-  const [focusedKey, setFocusedKey] = useState<string | null>(null);
+  // silently land the highlight (and Enter) on whatever row inherited that ordinal. Stored with
+  // the query it was chosen under, so a new query starts on its first row from its first paint.
+  const [focus, setFocus] = useState<{ query: string; key: string | null }>({ query: "", key: null });
   const [expandedShelfRows, setExpandedShelfRows] = useState<ShelfRow[]>([]);
   const [pinMenu, setPinMenu] = useState<{ x: number; y: number; pin: PinnedItem } | null>(null);
 
@@ -289,6 +290,9 @@ export function CommandPalette({
     const t = setTimeout(() => setDeferred(trimmedRaw), SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(t);
   }, [trimmedRaw]);
+
+  const focusedKey = focus.query === deferred ? focus.key : null;
+  const setFocusedKey = useCallback((key: string | null) => setFocus({ query: deferred, key }), [deferred]);
 
   const libraryServerId = serverId ?? serverWithCredential?.server.id;
   const { data: results, isError } = useSearch(deferred, libraryServerId);
@@ -421,6 +425,7 @@ export function CommandPalette({
       onOpened,
       libraryServerId,
       onClose,
+      setFocusedKey,
     ],
   );
 
@@ -430,16 +435,12 @@ export function CommandPalette({
     // Reset the debounced value too, or the palette re-opens showing the
     // previous session's results for the 150ms until the timer catches up.
     setDeferred("");
-    setFocusedKey(null);
+    setFocus({ query: "", key: null });
     setExpandedShelfRows([]);
     setPinMenu(null);
     const focusTimer = setTimeout(() => inputRef.current?.focus(), 0);
     return () => clearTimeout(focusTimer);
   }, [open]);
-
-  useEffect(() => {
-    setFocusedKey(null);
-  }, [deferred]);
 
   // .cp-results scrolls and can hold more rows than fit, so arrowing down past the fold
   // otherwise moves a selection the user can't see.
@@ -503,13 +504,14 @@ export function CommandPalette({
         // Derived from the previous key rather than the render-time index: this is a native
         // listener, so two presses arriving in one task are batched and both would read the
         // same snapshot and move a single row between them.
-        setFocusedKey((current) => {
+        setFocus((current) => {
+          const currentKey = current.query === deferred ? current.key : null;
           const from = Math.max(
             0,
-            items.findIndex((item) => itemKey(item) === current),
+            items.findIndex((item) => itemKey(item) === currentKey),
           );
           const to = items[arrowTarget(rows, from, key) ?? from];
-          return to ? itemKey(to) : current;
+          return { query: deferred, key: to ? itemKey(to) : currentKey };
         });
       } else if (e.key === "Enter") {
         e.preventDefault();
