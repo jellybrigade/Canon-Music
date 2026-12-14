@@ -25,6 +25,8 @@ export function useQueueSync(serverWithCred: ServerWithCredential | null | undef
     if (!serverWithCred || isPlaying || currentTrack) return;
 
     const { server, credential } = serverWithCred;
+    // A switch to another server or an unmount while this restore awaits retires it.
+    let isCancelled = false;
 
     void (async () => {
       const db = await getDb();
@@ -72,7 +74,7 @@ export function useQueueSync(serverWithCred: ServerWithCredential | null | undef
       // The "nothing is playing" check above ran before a network round trip and two DB reads.
       // loadSettings' own queue_state restore can land inside that window, and restoreQueue
       // would overwrite it. Whoever got there first wins.
-      if (usePlayerStore.getState().currentTrack) return;
+      if (isCancelled || usePlayerStore.getState().currentTrack) return;
 
       const trackObjs = orderedTracks.map((r) => ({
         id: r.id,
@@ -94,6 +96,9 @@ export function useQueueSync(serverWithCred: ServerWithCredential | null | undef
       // against the download thread appending to the sink.
       restoreQueue(trackObjs, startIndex >= 0 ? startIndex : 0);
     })();
+    return () => {
+      isCancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [serverWithCred?.server.id]);
 

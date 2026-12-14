@@ -279,6 +279,54 @@ describe("useQueueSync restore", () => {
     expect(usePlayerStore.getState().currentTrack?.id).toBe("srv-a:local");
   });
 
+  it("drops a saved queue that arrives after switching to another server", async () => {
+    setRestoreOnStartup("true");
+    seedTrack("t1");
+    let resolveFirstServer!: (v: SavedPlayQueue | null) => void;
+    vi.mocked(getPlayQueue).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveFirstServer = resolve;
+        }),
+    );
+
+    const { rerender } = renderSync(swc());
+    await tick();
+    rerender({ v: swc({ ...SRV, id: "srv-b" }) });
+    await tick();
+
+    await act(async () => {
+      resolveFirstServer(savedQueue({ trackIds: ["t1"] }));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(usePlayerStore.getState().queue).toEqual([]);
+    expect(usePlayerStore.getState().currentTrack).toBeNull();
+  });
+
+  it("drops a saved queue that arrives after unmount", async () => {
+    setRestoreOnStartup("true");
+    seedTrack("t1");
+    let resolveQueue!: (v: SavedPlayQueue | null) => void;
+    vi.mocked(getPlayQueue).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveQueue = resolve;
+        }),
+    );
+
+    const { unmount } = renderSync(swc());
+    await tick();
+    unmount();
+
+    await act(async () => {
+      resolveQueue(savedQueue({ trackIds: ["t1"] }));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(usePlayerStore.getState().queue).toEqual([]);
+  });
+
   it("does not restore twice across a rerender that keeps the same server id", async () => {
     setRestoreOnStartup("true");
     seedTrack("t1");
