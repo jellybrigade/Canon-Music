@@ -334,6 +334,16 @@ input:disabled {
   cursor: not-allowed;
 }
 
+/* Full opt-out of the base button look, for text links and icon buttons. */
+.btn-bare {
+  background: none;
+  border: none;
+  border-radius: var(--radius-sm);
+  padding: 0;
+  box-shadow: none;
+  text-align: inherit;
+}
+
 button.primary {
   background-color: var(--accent);
   color: #fff;

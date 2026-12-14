@@ -84,7 +84,7 @@ Classes a sweep test guards have no entry: see `src/lib/*Guard.test.ts`, `server
 - **Router and saved-row state must resync.** A router value in `useState` never follows (`useCoverPickerDialogs(album.id)`); a copied saved-row field describes that row. grep: `useState\((searchParams|params)`
 - **`null` for pending, absent and failed paints one blank.** Name pending, hooks return `error`, views render it first (`LoadError`); a refetch with rows isn't loading; `keepPreviousData` where the old answer is fair.
 - **A prerequisite gate has three states.** Pending, failed, absent: use `CredentialGate`/`CredentialNotice`; an error path must not build values that can throw (`pingFailureMessage`). grep: `new URL\(`
-- **Partial opt-out of the `input, button` base rule keeps what it forgot.** Box-shadow, radius, `text-align: center` (open: scoped base rule or `.btn-bare`). grep(css): `background: none`
+- **Partial opt-out of the `input, button` base rule keeps what it forgot.** Box-shadow, radius, `text-align: center`; use `.btn-bare`, no `!important` resets. grep(css): `background: none`
 - **CSS geometry traps.** A hit-area halo grows away from neighbours; a pseudo-element overlay breaks on variable shapes; a `display: contents` cell that renders `null` shifts columns. grep(css): `inset: -|subgrid`
 - **Callers reaching past a shared entry point skip its setting.** Every radio start goes through `useStartRadio`. grep: `getState\(\).startRadio\(`
 - **A shuffle with a constant seed repeats.** Seed per mount (`useVaultPicks`), store the pick per seed (For You); `sampleFromHead` has no unshuffled seed. grep: `seededShuffle\(|sampleFromHead\(`

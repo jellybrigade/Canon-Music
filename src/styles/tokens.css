@@ -135,6 +135,8 @@
   --dialog-width-sm: 420px;
   --dialog-width-md: 520px;
   --dialog-width-lg: 640px;
+  --notice-width: 560px;
+  --icon-button-sm: 24px;
 
   --z-panel: 50;
   --z-dropdown: 100;
