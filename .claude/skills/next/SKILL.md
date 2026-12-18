@@ -29,6 +29,8 @@ Bug items only (skip for features): one `pi-research` run (Bash, background), ne
 - **feature-dev**: everything else: every what-to-do feature, bugs with an unclear cause or a class across many places, races, new Rust commands, schema changes, anything with an open design choice. Go to section 5.
 - Phase item (`instructions/<slug>.md`, see section 6): its plan is approved, so run section 5 from phase 5 onward on that phase only.
 
+Before the first edit on either track: create the item's work branch or Orca worktree off `development` (CLAUDE.md). Sections 1-3 only read, so they run before it.
+
 ## 4. Direct track
 
 1. **Plan** in 3 lines (what, files, risks) plus the `Done when` points, then proceed without waiting.
@@ -73,5 +75,6 @@ Add one donow item at the top of the matching tier: `**<Feature>, next phase.** 
 
 1. **Done gate**: targeted only: `pnpm vitest run <touched areas>`, `pnpm tsc --noEmit` if TS changed, `cargo test` if Rust changed, ARCHITECTURE updated. Full `bash scripts/run-local-checks.sh` only when `/commit` step 4 calls for it (huge or possibly breaking). Prove each `Done when` point; one not met → the item stays, its open points are written back into it.
 2. **Remove the item** from donow.md (and its row + detail section from what-to-do.md if it came from there); add this run's findings in the same edit.
-3. **Commit** via `/commit`.
-4. **Report**: what was built, each `Done when` point with its proof, behavior answers pinned, one-line `/release` suggestion if the work is user-visible, plus every failure hit, whether it's pre-existing, and that it's filed.
+3. **Commit** via `/commit` on the work branch.
+4. **Review and merge**: `/pi-review` with base `development` (background); fix confirmed findings via `/commit`, or report them and ask; then merge per CLAUDE.md. Multi-session plan: merge each finished phase, the next phase gets a fresh branch.
+5. **Report**: what was built, each `Done when` point with its proof, behavior answers pinned, one-line `/release` suggestion if the work is user-visible, plus every failure hit, whether it's pre-existing, and that it's filed.
