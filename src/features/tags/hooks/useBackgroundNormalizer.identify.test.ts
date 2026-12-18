@@ -18,7 +18,10 @@ vi.mock("../../../clients/lastfm", () => ({
     imageUrl: null,
   }),
 }));
-vi.mock("../lib/tagNormalize", () => ({ normalizeAlbum: vi.fn().mockResolvedValue(undefined) }));
+vi.mock("../lib/tagNormalize", () => ({
+  normalizeAlbum: vi.fn().mockResolvedValue(undefined),
+  renormalizeAlbum: vi.fn().mockResolvedValue(undefined),
+}));
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
@@ -32,7 +35,7 @@ import { QK } from "../../../lib/queryKeys";
 import { createMigratedTestDb, type FakeDatabase, holdSettingReads } from "../../../test/sqlite";
 import { MAX_CONSECUTIVE_IDENTIFY_ERRORS } from "../../enrichment/lib/backgroundIdentify";
 import { stopPullRuns } from "../lib/pullRun";
-import { normalizeAlbum } from "../lib/tagNormalize";
+import { normalizeAlbum, renormalizeAlbum } from "../lib/tagNormalize";
 import { useTagsStore } from "../store/tags";
 import { runEnrichment, useBackgroundNormalizer } from "./useBackgroundNormalizer";
 
@@ -121,6 +124,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.mocked(tauriFetch).mockReset();
   vi.mocked(normalizeAlbum).mockClear();
+  vi.mocked(renormalizeAlbum).mockClear();
   vi.mocked(fetchArtistInfo).mockClear();
 });
 
@@ -149,7 +153,7 @@ describe("background identify pass", () => {
     expect(identifiedGroup("already-identified")).toBe("kept");
     const askedUrls = vi.mocked(tauriFetch).mock.calls.map(([input]) => String(input));
     expect(askedUrls.some((url) => url.includes("good-2") || url.includes("good-3"))).toBe(false);
-    expect(vi.mocked(normalizeAlbum).mock.calls).toEqual([["fresh-tagged"]]);
+    expect(vi.mocked(renormalizeAlbum).mock.calls).toEqual([["fresh-tagged"]]);
   });
 
   it("asks MusicBrainz nothing until both settings are read back, nor with auto identify off", async () => {
