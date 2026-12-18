@@ -1,9 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const soapBodies: string[] = [];
+const refusedActions = new Set<string>();
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: (command: string, args: { body?: string }) => {
-    if (command === "upnp_soap" && args.body) soapBodies.push(args.body);
+    if (command === "upnp_soap" && args.body) {
+      soapBodies.push(args.body);
+      const action = /<u:(\w+)/.exec(args.body)?.[1];
+      if (action && refusedActions.has(action)) return Promise.reject(new Error(`${action} refused`));
+    }
     return Promise.resolve("");
   },
 }));
@@ -60,6 +65,7 @@ async function castTrack(target: DlnaTarget, castTrackInput: CurrentTrack) {
 
 afterEach(() => {
   soapBodies.length = 0;
+  refusedActions.clear();
 });
 
 describe("DlnaTarget cover art", () => {
@@ -129,6 +135,15 @@ describe("DlnaTarget start position", () => {
     const actions = soapBodies.map((body) => /<u:(\w+)/.exec(body)?.[1]);
     expect(actions.slice(0, 3)).toEqual(["SetAVTransportURI", "Play", "Seek"]);
     expect(soapBodies[2]).toContain("<Target>0:01:23</Target>");
+  });
+
+  it("keeps playing from the top when the renderer refuses the Seek to the saved position", async () => {
+    refusedActions.add("Seek");
+    const target = new DlnaTarget({ renderer, onTrackEnd: () => {}, readMaxBitrate: () => 320 });
+
+    await expect(target.load(streamUrl, track(), 1, 83)).resolves.toBeUndefined();
+    expect(await target.getPosition()).toBeLessThan(1);
+    target.teardown();
   });
 
   it("starts at the top with no Seek when there is no saved position", async () => {

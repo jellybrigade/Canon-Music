@@ -178,7 +178,12 @@ export class DlnaTarget implements PlaybackTarget {
     const run = this.loadChain.then(() => this.sendLoad(generation, url, track));
     this.loadChain = run.catch(() => {});
     await run;
-    if (startSeconds > 0 && this.isCurrentLoad(generation)) await this.seek(startSeconds);
+    if (startSeconds > 0 && this.isCurrentLoad(generation)) {
+      // The track already plays; a renderer refusing the Seek leaves it at the top, not failed.
+      await this.seek(startSeconds).catch((err: unknown) => {
+        console.warn("cast: renderer refused the start position, playing from the top:", err);
+      });
+    }
   }
 
   private isCurrentLoad(generation: number): boolean {
