@@ -35,7 +35,7 @@ const SECTION_BY_NODE_TYPE = new Map<string, NodeSection>([
 ]);
 
 /** An unreadable `parent_ids` makes the node a root rather than failing the whole tree. */
-function parseParentIds(json: string): string[] {
+export function parseParentIds(json: string): string[] {
   try {
     const parsed: unknown = JSON.parse(json);
     return Array.isArray(parsed) && parsed.every((id) => typeof id === "string") ? parsed : [];

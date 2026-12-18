@@ -8,7 +8,7 @@ import { useOverlayDismiss } from "../../../ui/useOverlayDismiss";
 import type { UserTreeNode } from "../hooks/useUserTree";
 import { isSuperseeded, useUserNodes, useUserTreeChangelog } from "../hooks/useUserTree";
 import type { TreeNode } from "../lib/canonicalize";
-import { canonicalKey } from "../lib/canonicalize";
+import { canonicalKey, parseParentIds } from "../lib/canonicalize";
 import "./TagTreeTab.css";
 import { plural } from "../../../lib/plural";
 
@@ -35,7 +35,7 @@ export function NodeModal({ initialName = "", editingNode, treeNodes, onSave, on
   const [name, setName] = useState(editingNode?.name ?? initialName);
   const [type, setType] = useState<UserNodeType>((editingNode?.type as UserNodeType) ?? "genre");
   const [parentId, setParentId] = useState<string>(
-    editingNode ? ((JSON.parse(editingNode.parent_ids) as string[])[0] ?? "") : "",
+    editingNode ? (parseParentIds(editingNode.parent_ids)[0] ?? "") : "",
   );
   const [parentQuery, setParentQuery] = useState("");
   const [parentOpen, setParentOpen] = useState(false);
@@ -221,7 +221,7 @@ interface TreeNodeRowProps {
 }
 
 function UserNodeRow({ node, treeNodes, onEdit, onDelete }: TreeNodeRowProps) {
-  const parentIds = JSON.parse(node.parent_ids) as string[];
+  const parentIds = parseParentIds(node.parent_ids);
   const parentName = parentIds[0] ? (treeNodes.find((n) => n.id === parentIds[0])?.name ?? parentIds[0]) : null;
   const superseded = isSuperseeded(node);
 
