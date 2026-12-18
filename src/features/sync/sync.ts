@@ -418,11 +418,11 @@ export async function syncLibrary(
   // every album read this run has been written.
   const prunedAlbumTracks = albumsToPrune.length > 0 ? await tracksOfAlbums(db, albumsToPrune) : [];
   remappedTracks += await carryAcrossAlbums([...staleTracks, ...prunedAlbumTracks], arrivedTracks);
-  await deleteTracksByIds(
-    db,
-    staleTracks.map((row) => row.id),
-  );
-  prunedTracks = staleTracks.length;
+  // A track listed by a later album under the same id was moved there by its upsert, not deleted.
+  const arrivedIds = new Set(arrivedTracks.map((track) => track.id));
+  const goneTrackIds = staleTracks.map((row) => row.id).filter((id) => !arrivedIds.has(id));
+  await deleteTracksByIds(db, goneTrackIds);
+  prunedTracks = goneTrackIds.length;
   if (albumsToPrune.length > 0) {
     await pruneAlbums(db, albumsToPrune);
     prunedAlbums = albumsToPrune.length;

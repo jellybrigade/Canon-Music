@@ -910,6 +910,28 @@ describe("syncLibrary track id remap", () => {
     expect(await ids("SELECT track_id AS id FROM lyrics")).toEqual([`${SRV}:t2-new`]);
   });
 
+  it("keeps a track that moved to a later album under the same id", async () => {
+    serveLibrary([album("al-1", { songCount: 2 }), album("al-2", { songCount: 1 })], {
+      "al-1": [track("t1", "al-1", { path: "/m/1.flac" }), track("t2", "al-1", { path: "/m/2.flac" })],
+      "al-2": [track("t3", "al-2", { path: "/m/3.flac" })],
+    });
+    await syncLibrary(server(), CRED);
+    db().raw.exec(
+      `INSERT INTO lyrics (track_id, plain, source, fetched_at) VALUES ('${SRV}:t2', 'la', 'lrclib', '2026-01-01')`,
+    );
+
+    serveLibrary([album("al-1", { songCount: 1 }), album("al-2", { songCount: 2 })], {
+      "al-1": [track("t1", "al-1", { path: "/m/1.flac" })],
+      "al-2": [track("t3", "al-2", { path: "/m/3.flac" }), track("t2", "al-2", { path: "/m/2.flac" })],
+    });
+    const result = await syncLibrary(server(), CRED);
+
+    expect(await ids("SELECT id FROM tracks ORDER BY id")).toEqual([`${SRV}:t1`, `${SRV}:t2`, `${SRV}:t3`]);
+    expect(await ids(`SELECT album_id AS id FROM tracks WHERE id = '${SRV}:t2'`)).toEqual([`${SRV}:al-2`]);
+    expect(await ids("SELECT track_id AS id FROM lyrics")).toEqual([`${SRV}:t2`]);
+    expect(result.prunedTracks).toBe(0);
+  });
+
   it("asks nothing across albums when no track changed both id and album", async () => {
     await seedOneTrack();
     const { calls } = armCarry();
