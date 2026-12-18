@@ -46,7 +46,7 @@ Invoke the `feature-dev:feature-dev` skill with the item text (title, detail sec
 - **Phase 3 Questions**: ask everything in one message, together with the drafted `Done when` points so the user can correct them. Each answer that fixes behavior becomes a test. No open questions → say so and move on.
 - **Phase 4 Architecture**: the `code-architect` agents get the AGENTS.md constraints that bind this change (Rust scope, keychain, migrations, `library_write/` transactions, tokens, Biome/clippy rules). Present the recommendation and wait for approval. Work too big for one session → write the approved plan as `instructions/<slug>.md` (section 6) and implement only its first phase now.
 - **Phase 5 Implementation**: test-first per AGENTS.md, waste assertions where they apply. Don't launch the app or screenshot.
-- **Phase 6 Review**: fix every finding the `code-reviewer` agents return without asking, the same as `/release`. Ask only when a fix needs a behavior choice. Findings outside this item go to donow.
+- **Phase 6 Review**: fix every finding the `code-reviewer` agents return without asking. Ask only when a fix needs a behavior choice. Findings outside this item go to donow.
 - **Phase 7 Summary**: becomes section 7 below.
 
 ## 6. Multi-session plans

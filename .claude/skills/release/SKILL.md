@@ -3,20 +3,13 @@ name: release
 description: Merge development to main and publish a new release. Use when user says "release", "ship it", "merge to main", or invokes /release.
 ---
 
-Release Canon to main. Run these steps in order — do not skip any.
+Release Canon to main. Run these steps in order — do not skip any. No code review here: each work item is reviewed with `/pi-review` before it merges into development (CLAUDE.md).
 
-**Commit messages**: no trailer of any kind on any commit in this skill — not the code-review fixes, not the version bump, not the merge commit. No `Co-Authored-By`, no tool attribution, in commits, tags or release notes. This matches the AGENTS.md Git rules and overrides any harness default that says otherwise.
+**Commit messages**: no trailer of any kind on any commit in this skill — not the version bump, not the merge commit. No `Co-Authored-By`, no tool attribution, in commits, tags or release notes. This matches the AGENTS.md Git rules and overrides any harness default that says otherwise.
 
-1. **Code review** — first check scope: run `git diff main..development --stat` and `git log main..development --oneline`. (Prior releases are merged into main, so this range is the unreleased work, not the whole history.) Judge size (files touched, lines changed, count of distinct logical changes).
-
-   - **Small** (roughly: single-digit files, one or two logical changes, no risky/architectural surface): use `AskUserQuestion` offering "Spawn Code Review" vs "Do Small Review" (small review as recommended default). If "Do Small Review" chosen, review the diff yourself directly — read it, reason about correctness/cleanup issues precisely, no subagent fan-out. Fix what you find.
-   - **Not small**: skip the question, run `/code-review` on development (the full 8-finder-angle skill). **It defaults to the unpushed diff (`origin/development...HEAD`), which on a release of many commits is a small tail of the real scope** - pass the release range explicitly and check the range it reports back. If it reviewed less than the release scope, say so plainly in the summary rather than implying the release was fully reviewed.
-   - Either way: fix **every finding** returned (blockers and non-blockers alike) without asking for confirmation. Commit all fixes on development before continuing.
-
-2. **Combine commits** — always do this pass, even on a small release. Run `git log --oneline --stat origin/development..development` and look for groups that should be one commit:
+1. **Combine commits** — always do this pass, even on a small release. Run `git log --oneline --stat origin/development..development` and look for groups that should be one commit:
 
    - Commits that touch the same files for the same change (a feature and its follow-up tweaks, a fix and its fix-of-the-fix).
-   - Code-review fixes from step 1 that correct a commit in this same range. Fold each into the commit it fixes.
    - Commits doing the same thing in different places (the same rename, the same cleanup pattern, the same copy change).
 
    Do **not** combine unrelated changes because they share a file, and do not fold a bugfix into a feature commit that does not introduce it. When in doubt, leave them separate.
@@ -37,7 +30,7 @@ Release Canon to main. Run these steps in order — do not skip any.
 
    Subjects follow the AGENTS.md Git rules (subject only, no body, no trailer); the `commit-msg` hook still runs. If a reorder conflicts, `git rebase --abort`, `git reset --hard release-backup`, and drop that group rather than resolving by hand. Report the before/after commit count in the summary.
 
-3. **Verify green** — run the full check suite on GitHub before anything else touches the version or `main` (a dispatch checks every area, unlike path-filtered pushes):
+2. **Verify green** — run the full check suite on GitHub before anything else touches the version or `main` (a dispatch checks every area, unlike path-filtered pushes):
 
    ```bash
    git push
@@ -49,7 +42,7 @@ Release Canon to main. Run these steps in order — do not skip any.
 
    Every job must pass (`gh run view "$RUN" --log-failed` for details). **A red suite stops the release** — fix it and re-run, do not proceed and do not push. A pre-existing unrelated failure blocks the release too; say so and ask before continuing.
 
-4. **Determine next version** — read the current version from `src-tauri/tauri.conf.json`. Run `git log main..development --oneline` to survey all unreleased commits. Then pick the correct bump:
+3. **Determine next version** — read the current version from `src-tauri/tauri.conf.json`. Run `git log main..development --oneline` to survey all unreleased commits. Then pick the correct bump:
 
    - **Major** is never auto-selected — only present it if there is an explicit breaking change or architectural overhaul. This project is pre-1.0 so major bumps are extremely rare.
    - **Minor** (`x.Y.0`): one or more new user-visible features were added.
@@ -60,13 +53,13 @@ Release Canon to main. Run these steps in order — do not skip any.
    - Bugfixes / polish / internal changes only → **patch**.
    - Only use `AskUserQuestion` when it is genuinely unclear whether a change counts as a new feature or a bugfix. When you do ask, present only the two relevant options with a one-line reason each; never include major unless commits justify it.
 
-5. **Bump version** — update `"version"` in both `src-tauri/tauri.conf.json` and `package.json`, then commit on development:
+4. **Bump version** — update `"version"` in both `src-tauri/tauri.conf.json` and `package.json`, then commit on development:
    ```bash
    git add src-tauri/tauri.conf.json package.json
    git commit -m "Bump version to X.Y.Z"
    ```
 
-6. **Merge to main**:
+5. **Merge to main**:
 
    main already carries development's history (each release merge has development as a parent), so this is a plain merge that lands clean. Write the message explicitly with `-m`; never `--no-edit`. Confirm the trees match before pushing: `git diff development main --stat` must print nothing. Never use `--allow-unrelated-histories` or `git checkout --theirs` here: a conflict means main has a commit development lacks, so stop and ask.
 
@@ -117,8 +110,8 @@ Release Canon to main. Run these steps in order — do not skip any.
    Good: "Undoing a genre mapping removes every spelling."
    Bad: "deleteMapping clears track_tags by norm_value instead of raw_value."
 
-7. **Push**: `git push` — CI reads the version from `tauri.conf.json`, creates the `vX.Y.Z` tag, and builds Windows / macOS / Linux artifacts automatically.
+6. **Push**: `git push` — CI reads the version from `tauri.conf.json`, creates the `vX.Y.Z` tag, and builds Windows / macOS / Linux artifacts automatically.
 
-8. **Return to development**: `git checkout development && git push` — the bump and any review fixes live on development too, so it needs pushing as well as main.
+7. **Return to development**: `git checkout development && git push` — the bump lives on development too, so it needs pushing as well as main.
 
-9. **Confirm** (after CI finishes, ~5–10 min): `gh release view vX.Y.Z`
+8. **Confirm** (after CI finishes, ~5–10 min): `gh release view vX.Y.Z`
