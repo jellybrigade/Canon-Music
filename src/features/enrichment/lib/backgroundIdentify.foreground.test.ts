@@ -2,7 +2,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("./identifyAndSaveAlbum", () => ({ identifyUnidentifiedAlbum: vi.fn() }));
-vi.mock("../../tags/lib/tagNormalize", () => ({ normalizeAlbum: vi.fn() }));
+vi.mock("../../tags/lib/tagNormalize", () => ({ renormalizeAlbum: vi.fn() }));
 
 import type { Database as Db } from "../../../db";
 import { QK } from "../../../lib/queryKeys";

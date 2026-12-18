@@ -1,5 +1,5 @@
 /**
- * On album open, fetches Last.fm track tags for stale tracks, then re-runs normalizeAlbum so
+ * On album open, fetches Last.fm track tags for stale tracks, then re-runs album normalization so
  * radio and album genres see them. Gated by `tags.enrich_tracks`; failures are silent.
  */
 
@@ -14,7 +14,7 @@ import { useTrackListSessionStore } from "../../../store/trackListSessionStore";
 import { isArtistNameTag } from "../../tags/lib/artistNameTag";
 import { findCanonicalSync, getCanonTree, tagMatchKey } from "../../tags/lib/canonicalize";
 import { getManualMappings } from "../../tags/lib/manualMappings";
-import { normalizeAlbum } from "../../tags/lib/tagNormalize";
+import { renormalizeAlbum } from "../../tags/lib/tagNormalize";
 
 // Module-level dedupe: one enrichment run per album at a time across all mounts.
 const inFlight = new Map<string, Promise<void>>();
@@ -98,7 +98,7 @@ async function enrichAlbumTracks(albumId: string, albumArtist: string, staleDays
   if (!anySucceeded) return;
 
   // Re-run album normalization so consensus promotion + album_genres reflect new track tags.
-  await normalizeAlbum(albumId);
+  await renormalizeAlbum(albumId);
 }
 
 export function useEnrichAlbumTracks(albumId: string, albumArtist: string) {

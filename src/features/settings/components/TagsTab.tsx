@@ -17,7 +17,7 @@ import { identifyUnidentifiedAlbum } from "../../enrichment/lib/identifyAndSaveA
 import { UNIDENTIFIED_PREDICATE } from "../../enrichment/lib/identityStore";
 import { useRapToHipHop } from "../../tags/hooks/useTagMappings";
 import { beginPullRun } from "../../tags/lib/pullRun";
-import { normalizeAlbum } from "../../tags/lib/tagNormalize";
+import { renormalizeAlbum } from "../../tags/lib/tagNormalize";
 import { useTagsStore } from "../../tags/store/tags";
 import { warnIfLastfmKeyNeedsPro } from "../lib/lastfmProKey";
 import { SettingRow } from "./SettingRow";
@@ -120,7 +120,7 @@ export function TagsTab({ searchQuery, serverId, hideTagBadge, setHideTagBadge }
       for (const album of albums) {
         if (run.signal.aborted) break;
         try {
-          await normalizeAlbum(album.id);
+          await renormalizeAlbum(album.id);
         } catch (e) {
           console.warn("Last.fm sync failed for:", album.name, e);
         }

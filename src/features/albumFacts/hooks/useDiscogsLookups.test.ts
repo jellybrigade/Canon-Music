@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../../db", () => ({ getDb: vi.fn() }));
 vi.mock("../discogsLookups", () => ({ runDiscogsLookups: vi.fn() }));
-vi.mock("../../tags/lib/tagNormalize", () => ({ normalizeAlbum: vi.fn() }));
+vi.mock("../../tags/lib/tagNormalize", () => ({ renormalizeAlbum: vi.fn() }));
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
@@ -12,7 +12,7 @@ import { getDb } from "../../../db";
 import { __resetSettingCache, useSetting } from "../../../hooks/useSetting";
 import { QK } from "../../../lib/queryKeys";
 import { createMigratedTestDb, type FakeDatabase, holdSettingReads } from "../../../test/sqlite";
-import { normalizeAlbum } from "../../tags/lib/tagNormalize";
+import { renormalizeAlbum } from "../../tags/lib/tagNormalize";
 import { type DiscogsLookupOptions, runDiscogsLookups } from "../discogsLookups";
 import { useDiscogsLookups } from "./useDiscogsLookups";
 
@@ -68,7 +68,7 @@ beforeEach(async () => {
   db = await createMigratedTestDb();
   vi.mocked(getDb).mockResolvedValue(db as never);
   vi.mocked(runDiscogsLookups).mockResolvedValue();
-  vi.mocked(normalizeAlbum).mockResolvedValue({ genres: [], descriptors: [], scenes: [], computed_at: 1 });
+  vi.mocked(renormalizeAlbum).mockResolvedValue({ genres: [], descriptors: [], scenes: [], computed_at: 1 });
   client = new QueryClient();
 });
 
@@ -132,8 +132,8 @@ describe("useDiscogsLookups", () => {
 
     pass.options().onFound({ albumId: "a1", serverId: "s" });
 
-    expect(normalizeAlbum).toHaveBeenCalledTimes(1);
-    expect(normalizeAlbum).toHaveBeenCalledWith("a1");
+    expect(renormalizeAlbum).toHaveBeenCalledTimes(1);
+    expect(renormalizeAlbum).toHaveBeenCalledWith("a1");
     await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: QK.normalizedTags("a1") }));
     expect(invalidate).toHaveBeenCalledWith({ queryKey: QK.albumUnmatchedGenres("a1") });
     expect(invalidate).toHaveBeenCalledTimes(3);

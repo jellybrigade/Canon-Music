@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../../db", () => ({ getDb: vi.fn() }));
 vi.mock("../../../clients/lastfm", () => ({ fetchTrackTags: vi.fn() }));
-vi.mock("../../tags/lib/tagNormalize", () => ({ normalizeAlbum: vi.fn().mockResolvedValue(undefined) }));
+vi.mock("../../tags/lib/tagNormalize", () => ({ renormalizeAlbum: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("../../tags/lib/canonicalize", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../tags/lib/canonicalize")>();
   return { ...actual, getCanonTree: vi.fn() };
