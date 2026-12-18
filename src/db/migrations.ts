@@ -1,8 +1,18 @@
-import { errorMessage } from "../lib/errorMessage";
 export interface Migration {
   version: number;
   sql: string;
+  /** Re-adds a column an earlier block already adds, for installs where that block never ran. */
+  readdsColumn?: true;
 }
+
+/** What the Rust `apply_migration_block` command takes: one block, applied in one transaction. */
+export interface MigrationBlock {
+  version: number;
+  statements: string[];
+  allowsDuplicateColumn: boolean;
+}
+
+export type ApplyMigrationBlock = (block: MigrationBlock) => Promise<void>;
 
 /** Declared here so the test harness can drive the real runner instead of re-implementing it,
  * which is what let the two copies drift apart before. */
@@ -85,7 +95,7 @@ function rymRenameSql(): string {
   return statements.join(";\n");
 }
 
-export async function runMigrations(database: MigrationDb): Promise<void> {
+export async function runMigrations(database: MigrationDb, applyBlock: ApplyMigrationBlock): Promise<void> {
   // Without WAL, sqlx's pooled connections hit "database is locked" under concurrent
   // sync/scrobble/enrichment writes. WAL is a persistent setting, but PRAGMA is cheap to re-run.
   await database.execute("PRAGMA journal_mode=WAL");
@@ -106,38 +116,19 @@ export async function runMigrations(database: MigrationDb): Promise<void> {
     throw new SchemaTooNewError(current, LATEST_SCHEMA_VERSION);
   }
 
+  // The pool gives no connection affinity, so a BEGIN sent through it need not hold: each block
+  // and its version row commit in Rust, on one connection.
   for (const migration of migrations) {
-    if (migration.version > current) {
-      // tauri-plugin-sql only executes one statement per execute() call.
-      const statements = splitStatements(migration.sql);
-
-      // All-or-nothing per block, version row included: several blocks rebuild tables in steps.
-      // BEGIN holds only because the runner is sequential and getDb() gates every other caller.
-      await database.execute("BEGIN");
-      try {
-        for (const statement of statements) {
-          try {
-            await database.execute(statement);
-          } catch (e) {
-            // Duplicate column name happens when a version was recorded but the DDL ran twice
-            // (e.g. HMR race); tauri-plugin-sql rejects with a plain string, not an Error, so check both.
-            const message = errorMessage(e);
-            if (!message.includes("duplicate column name")) throw e;
-          }
-        }
-        await database.execute("INSERT INTO schema_migrations (version) VALUES (?)", [migration.version]);
-        await database.execute("COMMIT");
-      } catch (e) {
-        // A ROLLBACK that fails must not replace the error that says what actually went wrong.
-        try {
-          await database.execute("ROLLBACK");
-        } catch {
-          /* keep the original failure */
-        }
-        throw e;
-      }
-    }
+    if (migration.version > current) await applyBlock(migrationBlock(migration));
   }
+}
+
+export function migrationBlock(migration: Migration): MigrationBlock {
+  return {
+    version: migration.version,
+    statements: splitStatements(migration.sql),
+    allowsDuplicateColumn: migration.readdsColumn === true,
+  };
 }
 
 export const migrations: Migration[] = [
@@ -500,9 +491,10 @@ export const migrations: Migration[] = [
   {
     // v22 was recorded in schema_migrations on some installs but the DDL silently
     // did not execute (WAL / HMR race). Re-issuing here so those installs get the
-    // column. The runner swallows "duplicate column name" for installs where v22 ran.
+    // column; installs where v22 ran find it there.
     version: 23,
     sql: `ALTER TABLE tracks ADD COLUMN play_count INTEGER NOT NULL DEFAULT 0;`,
+    readdsColumn: true,
   },
   {
     version: 24,

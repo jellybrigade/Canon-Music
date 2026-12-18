@@ -12,7 +12,7 @@ import { useBoolSetting } from "../../../hooks/useSetting";
 import { isTextEntryTarget } from "../../../lib/keyboard";
 import type { AlbumRow } from "../../../types/library";
 import { useOverlayAbove } from "../../../ui/keyboardOwners";
-import { useTourEvents } from "../../enrichment/hooks/useTourEvents";
+import { useTourDates } from "../../enrichment/hooks/useTourDates";
 import { type LyricsOverride, useLyrics } from "../hooks/useLyrics";
 import { useNowPlayingAlbums, useNowPlayingTopTracks, useSuggestedTracks } from "../hooks/useNowPlayingArtist";
 import { primaryArtistOf } from "../lib/nowPlayingQueries";
@@ -94,6 +94,8 @@ export function NowPlayingView({
     plain: lyricsPlain,
     synced: lyricsSynced,
     loading: lyricsLoading,
+    error: lyricsError,
+    retry: retryLyrics,
     refresh: lyricsRefresh,
     offsetMs: lyricsOffsetMs,
     setOffsetMs: setLyricsOffsetMs,
@@ -102,8 +104,7 @@ export function NowPlayingView({
   const accent = usePlayerStore((s) => s.accentColor);
   const waveformPeaks = usePlayerStore((s) => s.waveformPeaks);
   const [showWaveform] = useBoolSetting("player.show_waveform", true);
-  const [bandsintownEnabled, setBandsintownEnabled] = useBoolSetting("enrichment.bandsintown_enabled", false);
-  const { events: tourEvents, isLoading: tourLoading } = useTourEvents(primaryArtist, bandsintownEnabled);
+  const tourDates = useTourDates(primaryArtist);
 
   const overlayPeaks = displayedWaveformPeaks(showWaveform, waveformPeaks);
 
@@ -383,12 +384,7 @@ export function NowPlayingView({
                 otherAlbums={otherAlbums}
                 topTracks={topTracks}
                 suggestedTracks={suggestedTracks}
-                tour={{
-                  enabled: bandsintownEnabled,
-                  loading: tourLoading,
-                  events: tourEvents,
-                  onEnable: () => void setBandsintownEnabled(true),
-                }}
+                tour={tourDates}
                 onSelectAlbum={onSelectAlbum}
                 onSelectArtist={onSelectArtist}
                 onStartRadio={onStartRadio}
@@ -401,6 +397,8 @@ export function NowPlayingView({
                 lyricsLines={lyricsLines}
                 lyricsPlain={lyricsPlain}
                 lyricsLoading={lyricsLoading}
+                lyricsError={lyricsError}
+                onRetryLyrics={retryLyrics}
                 lyricsOffsetMs={lyricsOffsetMs}
                 lyricsSearchOpen={lyricsSearchOpen}
                 lyricsSearchArtist={lyricsSearchArtist}

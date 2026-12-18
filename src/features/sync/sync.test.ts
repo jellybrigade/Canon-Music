@@ -16,8 +16,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { NavidromeAlbum, NavidromeStarred, NavidromeTrack } from "../../clients/navidrome";
 import type { NavidromePlaylist } from "../../clients/navidromePlaylists";
 import { remappedTrackIdTables } from "../../db/trackIdTables";
+import { noteLoveWrite } from "../../store/loveWrites";
 import { onInvoke, resetTauriMocks } from "../../test/mocks/tauri";
-import { invokeCount } from "../../test/perf";
+import { invokeArgs, invokeCount } from "../../test/perf";
 import { createMigratedTestDb, type FakeDatabase } from "../../test/sqlite";
 
 vi.mock("@tauri-apps/api/core", async () => (await import("../../test/mocks/tauri")).coreModule);
@@ -49,9 +50,10 @@ import {
 import { fetchPlaylists, fetchPlaylistTracks } from "../../clients/navidromePlaylists";
 import { TransportStalledError } from "../../lib/transportHealth";
 import { album, CRED, OTHER, SRV, server, track } from "../../test/navidromeFixtures";
+import { subscribeLibrarySyncRequests } from "./librarySyncRequests";
 import type { SyncProgress } from "./sync";
 import { syncLibrary } from "./sync";
-import { purgeServerData, purgeStrandedServers } from "./syncPrune";
+import { purgeServer, purgeStrandedServers } from "./syncPrune";
 import { repairAlbumTrackIds, syncAlbumTracks, UNINDEXED_ALBUMS_SQL } from "./syncTracks";
 import { clearSyncWatermark } from "./syncWatermark";
 import { subscribeTrackIdRemaps } from "./trackIdRemapEvents";
@@ -93,10 +95,38 @@ async function ids(sql: string, params: unknown[] = []): Promise<string[]> {
   return rows.map((r) => r.id);
 }
 
+type LovedReplace = { serverId: string; albumIds: string[]; trackIds: string[]; keptIds: string[] };
+
+/** Stands in for the `replace_loved` Rust command (tested in library_write/loved.rs): writes only the difference. */
+function replaceLovedStandIn(args: unknown): boolean {
+  const { serverId, albumIds, trackIds, keptIds } = (args as { replace: LovedReplace }).replace;
+  let changed = false;
+  for (const [table, column, wanted] of [
+    ["loved_albums", "album_id", albumIds],
+    ["loved_tracks", "track_id", trackIds],
+  ] as const) {
+    const existing = (
+      db()
+        .raw.prepare(`SELECT ${column} AS id FROM ${table} WHERE ${column} >= ? AND ${column} < ?`)
+        .all(`${serverId}:`, `${serverId};`) as { id: string }[]
+    ).map((row) => row.id);
+    for (const id of existing.filter((id) => !wanted.includes(id) && !keptIds.includes(id))) {
+      db().raw.prepare(`DELETE FROM ${table} WHERE ${column} = ?`).run(id);
+      changed = true;
+    }
+    for (const id of new Set(wanted.filter((id) => !existing.includes(id) && !keptIds.includes(id)))) {
+      db().raw.prepare(`INSERT OR IGNORE INTO ${table} (${column}) VALUES (?)`).run(id);
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 beforeEach(async () => {
   resetTauriMocks();
   vi.clearAllMocks();
   holder.db = await createMigratedTestDb();
+  onInvoke("replace_loved", replaceLovedStandIn);
   mStarred.mockResolvedValue({} as NavidromeStarred);
   mPlaylists.mockResolvedValue([]);
   mPlaylistTracks.mockResolvedValue([]);
@@ -109,238 +139,84 @@ beforeEach(async () => {
 });
 
 // ---------------------------------------------------------------------------
-// purgeServerData - the delete path the whole server_id ownership rule leans on
+// purgeServer: the delete itself is one Rust transaction (library_write/server_purge.rs)
 // ---------------------------------------------------------------------------
 
-/** Seed one server's worth of rows across every table `purgeServerData` names. */
+/** Seed one server's rows in the tables `purgeStrandedServers` looks through. */
 function seedServerRows(d: FakeDatabase, serverId: string): void {
   const al = `${serverId}:al-1`;
   const tr = `${serverId}:tr-1`;
-  const pl = `${serverId}:pl-1`;
   d.raw.exec(`
     INSERT INTO albums (id, server_id, server_type, name, artist) VALUES ('${al}', '${serverId}', 'navidrome', 'A', 'Artist');
     INSERT INTO tracks (id, server_id, server_type, title, album_id) VALUES ('${tr}', '${serverId}', 'navidrome', 'T', '${al}');
     INSERT INTO artists (id, server_id, server_type, name) VALUES ('${serverId}-ar', '${serverId}', 'navidrome', 'Artist');
-    INSERT INTO playlists (id, server_id, name) VALUES ('${pl}', '${serverId}', 'P');
-    INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES ('${pl}', '${tr}', 0);
-    INSERT INTO playlist_resume (playlist_id, last_track_id, track_position) VALUES ('${pl}', '${tr}', 3);
-    INSERT INTO tracks_fts (id, title, artist, album, genre) VALUES ('${tr}', 'T', 'Artist', 'A', 'Rock');
-    INSERT INTO track_tags (track_id, kind, raw_value, source) VALUES ('${tr}', 'genre', 'Rock', 'server');
-    INSERT INTO loved_tracks (track_id) VALUES ('${tr}');
-    INSERT INTO loved_albums (album_id) VALUES ('${al}');
-    INSERT INTO tag_issues (track_id, issue_type) VALUES ('${tr}', 'missing_genre');
-    INSERT INTO lyrics (track_id, plain, source, fetched_at) VALUES ('${tr}', 'la', 'lrclib', '2026-01-01');
-    INSERT INTO waveform_cache (track_id, peaks_json, created_at) VALUES ('${tr}', '[]', 1);
-    INSERT INTO scrobble_queue (track_id, title, artist, timestamp) VALUES ('${tr}', 'T', 'Artist', 1);
-    INSERT INTO scrobble_history (track_id, timestamp) VALUES ('${tr}', 1);
-    INSERT INTO album_covers (album_id, data_url, cached_at) VALUES ('${al}', 'data:x', 1);
-    INSERT INTO album_release_lookups (album_id, server_id, source, looked_up_name, status, checked_at) VALUES ('${al}', '${serverId}', 'deezer', 'A', 'none', 1);
-    INSERT INTO album_discogs (album_id, server_id, looked_up_name, status, checked_at) VALUES ('${al}', '${serverId}', 'A', 'none', 1);
-    INSERT INTO album_identity (album_id) VALUES ('${al}');
-    INSERT INTO album_cover_overrides (server_id, album_id, source, full_url, chosen_at) VALUES ('${serverId}', '${al}', 'caa', 'https://x', 1);
-    INSERT INTO album_user_genres (album_id, canonical_id, name) VALUES ('${al}', 'rock', 'Rock');
-    INSERT INTO album_genre_exclusions (album_id, canonical_id) VALUES ('${al}', 'pop');
-    INSERT INTO album_genres (album_id, canonical_id, relation, name) VALUES ('${al}', 'rock', 'direct', 'Rock');
-    INSERT INTO album_unresolved_genres (album_id, raw_value, source) VALUES ('${al}', 'weird', 'server');
-    INSERT INTO settings (key, value) VALUES ('server.opensub_extensions.${serverId}', '["x"]');
-    INSERT INTO settings (key, value) VALUES ('server.for_you_locked.${serverId}', '{"loved":["${al}"]}');
+    INSERT INTO playlists (id, server_id, name) VALUES ('${serverId}:pl-1', '${serverId}', 'P');
     INSERT INTO pinned_albums (album_id, server_id, pinned_at) VALUES ('${al}', '${serverId}', 1);
-    INSERT INTO pinned_artists (server_id, artist_name, pinned_at) VALUES ('${serverId}', 'Artist', 1);
-    INSERT INTO recent_albums (album_id, server_id, opened_at) VALUES ('${al}', '${serverId}', 1);
-    INSERT INTO recent_artists (server_id, artist_name, opened_at) VALUES ('${serverId}', 'Artist', 1);
     INSERT INTO recent_tracks (track_id, server_id, opened_at) VALUES ('${tr}', '${serverId}', 1);
   `);
 }
 
-const OWNED_TABLES = [
-  "albums",
-  "tracks",
-  "artists",
-  "playlists",
-  "playlist_tracks",
-  "playlist_resume",
-  "tracks_fts",
-  "track_tags",
-  "loved_tracks",
-  "loved_albums",
-  "tag_issues",
-  "lyrics",
-  "waveform_cache",
-  "scrobble_queue",
-  "scrobble_history",
-  "album_covers",
-  "album_release_lookups",
-  "album_discogs",
-  "album_identity",
-  "album_cover_overrides",
-  "album_user_genres",
-  "album_genre_exclusions",
-  "album_genres",
-  "album_unresolved_genres",
-  "pinned_albums",
-  "pinned_artists",
-  "recent_albums",
-  "recent_artists",
-  "recent_tracks",
-];
+function purgedServers(): string[] {
+  return invokeArgs("purge_server").map((args) => (args as { serverId: string }).serverId);
+}
 
-describe("purgeServerData", () => {
-  it("removes every server_id-owned row for the target server", async () => {
-    seedServerRows(db(), SRV);
-    await purgeServerData(asDb(db()), SRV);
-    for (const table of OWNED_TABLES) {
-      expect({ table, rows: await count(table) }).toEqual({ table, rows: 0 });
-    }
-  });
-
-  it("leaves another server's rows completely intact", async () => {
-    seedServerRows(db(), SRV);
-    seedServerRows(db(), OTHER);
-    const before = await Promise.all(OWNED_TABLES.map((t) => count(t)));
-    await purgeServerData(asDb(db()), SRV);
-    const after = await Promise.all(OWNED_TABLES.map((t) => count(t)));
-    // Each table was seeded once per server, so exactly half must survive.
-    expect(after).toEqual(before.map((n) => n / 2));
-  });
-
-  it("keeps the tables that are not server-owned", async () => {
-    seedServerRows(db(), SRV);
-    db().raw.exec(`
-      INSERT INTO artist_identity (artist_name) VALUES ('Artist');
-      INSERT INTO artist_aliases (alias_name, canonical_name) VALUES ('artist', 'Artist');
-      INSERT INTO artist_covers (artist_name, data_url, cached_at) VALUES ('Artist', 'data:x', 1);
-      INSERT INTO radio_signal_cache (cache_key, value, fetched_at) VALUES ('k', 'v', 1);
-      INSERT INTO tag_mappings (raw_value, kind, canonical_id) VALUES ('rock', 'genre', 'rock');
-      INSERT INTO user_tree_nodes (id, name, type, canonical_key) VALUES ('n', 'N', 'genre', 'n');
-    `);
-    const tables = [
-      "artist_identity",
-      "artist_aliases",
-      "artist_covers",
-      "radio_signal_cache",
-      "tag_mappings",
-      "user_tree_nodes",
-    ];
-    const before = await Promise.all(tables.map(async (table) => ({ table, rows: await count(table) })));
-    expect(before.every((entry) => entry.rows > 0)).toBe(true);
-    await purgeServerData(asDb(db()), SRV);
-    const after = await Promise.all(tables.map(async (table) => ({ table, rows: await count(table) })));
-    expect(after).toEqual(before);
-  });
-
-  it("deletes only its own per-server settings keys", async () => {
-    seedServerRows(db(), SRV);
-    seedServerRows(db(), OTHER);
-    db().raw.exec("INSERT INTO settings (key, value) VALUES ('theme', 'dark')");
-    await purgeServerData(asDb(db()), SRV);
-    const keys = await db().select<{ key: string }[]>("SELECT key FROM settings ORDER BY key");
-    expect(keys.map((r) => r.key)).toEqual(["server.for_you_locked.srv-b", "server.opensub_extensions.srv-b", "theme"]);
-  });
-
-  it("leaves no track-keyed orphans behind", async () => {
-    seedServerRows(db(), SRV);
-    await purgeServerData(asDb(db()), SRV);
-    const trackKeyed: [string, string][] = [
-      ["tracks_fts", "id"],
-      ["track_tags", "track_id"],
-      ["loved_tracks", "track_id"],
-      ["playlist_tracks", "track_id"],
-      ["tag_issues", "track_id"],
-      ["lyrics", "track_id"],
-      ["waveform_cache", "track_id"],
-      ["scrobble_queue", "track_id"],
-      ["scrobble_history", "track_id"],
-    ];
-    for (const [table, column] of trackKeyed) {
-      expect({ table, rows: await count(table, `WHERE ${column} LIKE '${SRV}:%'`) }).toEqual({ table, rows: 0 });
-    }
-  });
-
-  it("removes play history of tracks the server had already dropped", async () => {
-    // Scrobbles outlive a track prune, so by removal time their track row can be long gone.
-    db().raw.exec(`
-      INSERT INTO scrobble_queue (track_id, title, artist, timestamp) VALUES ('${SRV}:gone', 'T', 'Artist', 1);
-      INSERT INTO scrobble_history (track_id, timestamp) VALUES ('${SRV}:gone', 1);
-      INSERT INTO scrobble_history (track_id, timestamp) VALUES ('${OTHER}:gone', 1);
-    `);
-    await purgeServerData(asDb(db()), SRV);
-    expect(await count("scrobble_queue")).toBe(0);
-    const history = await db().select<{ track_id: string }[]>("SELECT track_id FROM scrobble_history");
-    expect(history.map((row) => row.track_id)).toEqual([`${OTHER}:gone`]);
-  });
-
-  it("runs clean against a server with no rows at all", async () => {
-    await expect(purgeServerData(asDb(db()), "never-synced")).resolves.toBeUndefined();
-  });
-
-  it("removes album-keyed rows for an album-only library with zero tracks", async () => {
-    db().raw.exec(`
-      INSERT INTO albums (id, server_id, server_type, name) VALUES ('${SRV}:al-1', '${SRV}', 'navidrome', 'A');
-      INSERT INTO album_genres (album_id, canonical_id, relation, name) VALUES ('${SRV}:al-1', 'rock', 'direct', 'Rock');
-    `);
-    await purgeServerData(asDb(db()), SRV);
-    expect(await count("albums")).toBe(0);
-    expect(await count("album_genres")).toBe(0);
-  });
-
-  it("removes a purged server's playlist rows without touching another server's track", async () => {
-    seedServerRows(db(), OTHER);
-    db().raw.exec(`
-      INSERT INTO playlists (id, server_id, name) VALUES ('${SRV}:pl-x', '${SRV}', 'X');
-      INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES ('${SRV}:pl-x', '${OTHER}:tr-1', 0);
-    `);
-    await purgeServerData(asDb(db()), SRV);
-    expect(await count("playlists")).toBe(1);
-    expect(await count("playlist_tracks")).toBe(1); // only srv-b's own row remains
-    expect(await count("tracks", "WHERE id = ?", [`${OTHER}:tr-1`])).toBe(1);
+describe("purgeServer", () => {
+  it("removes the server and every per-server setting in one call", async () => {
+    await purgeServer(SRV);
+    expect(invokeArgs("purge_server")).toEqual([
+      {
+        serverId: SRV,
+        settingsKeys: [
+          `server.opensub_extensions.${SRV}`,
+          `server.for_you_locked.${SRV}`,
+          `server.track_pass_pending.${SRV}`,
+        ],
+      },
+    ]);
   });
 });
 
-// ---------------------------------------------------------------------------
-// syncLibrary
 describe("purgeStrandedServers", () => {
-  it("takes every row of a server the servers table no longer lists", async () => {
+  it("purges only the server the servers table no longer lists", async () => {
     seedServerRows(db(), SRV);
     db().raw.exec(
       `INSERT INTO servers (id, type, url, display_name, username) VALUES ('${OTHER}', 'navidrome', 'http://b', 'B', 'u')`,
     );
     seedServerRows(db(), OTHER);
-    const stranded = await purgeStrandedServers(asDb(db()));
-    expect(stranded).toEqual([SRV]);
-    for (const table of OWNED_TABLES) {
-      expect({ table, rows: await count(table) }).toEqual({ table, rows: 1 });
-    }
+    expect(await purgeStrandedServers(asDb(db()))).toEqual([SRV]);
+    expect(purgedServers()).toEqual([SRV]);
   });
 
   it("finds a server stranded in tracks alone, after its albums already went", async () => {
-    // The shape the bug shipped as: albums, artists and playlists gone, the track rows and
-    // everything keyed to them left behind with no servers row to reach them from.
     seedServerRows(db(), SRV);
-    db().raw.exec(`DELETE FROM albums; DELETE FROM artists; DELETE FROM playlists;`);
-    await purgeStrandedServers(asDb(db()));
-    expect(await count("tracks")).toBe(0);
-    expect(await count("loved_tracks")).toBe(0);
-    expect(await count("scrobble_queue")).toBe(0);
+    db().raw.exec(`DELETE FROM albums; DELETE FROM artists; DELETE FROM playlists; DELETE FROM pinned_albums;`);
+    db().raw.exec(`DELETE FROM recent_tracks;`);
+    expect(await purgeStrandedServers(asDb(db()))).toEqual([SRV]);
   });
 
-  it("keeps every row while the server is still registered", async () => {
-    db().raw.exec(
-      `INSERT INTO servers (id, type, url, display_name, username) VALUES ('${SRV}', 'navidrome', 'http://a', 'A', 'u')`,
-    );
-    seedServerRows(db(), SRV);
-    const before = await Promise.all(OWNED_TABLES.map((t) => count(t)));
-    expect(await purgeStrandedServers(asDb(db()))).toEqual([]);
-    expect(await Promise.all(OWNED_TABLES.map((t) => count(t)))).toEqual(before);
+  it("finds a server stranded only in its pins and recents", async () => {
+    db().raw.exec(`
+      INSERT INTO pinned_artists (server_id, artist_name, pinned_at) VALUES ('${SRV}', 'Artist', 1);
+      INSERT INTO recent_artists (server_id, artist_name, opened_at) VALUES ('${OTHER}', 'Artist', 1);
+    `);
+    expect((await purgeStrandedServers(asDb(db()))).sort()).toEqual([SRV, OTHER].sort());
   });
 
-  it("writes nothing and reads once when there is nothing stranded", async () => {
+  it("finds a server stranded only in its scrobble history", async () => {
+    db().raw.exec(`INSERT INTO scrobble_history (track_id, timestamp) VALUES ('${SRV}:tr-1', 1)`);
+    expect(await purgeStrandedServers(asDb(db()))).toEqual([SRV]);
+    expect(purgedServers()).toEqual([SRV]);
+  });
+
+  it("purges nothing and reads once while every server is still registered", async () => {
     db().raw.exec(
       `INSERT INTO servers (id, type, url, display_name, username) VALUES ('${SRV}', 'navidrome', 'http://a', 'A', 'u')`,
     );
     seedServerRows(db(), SRV);
     db().executeCount = 0;
     db().selectCount = 0;
-    await purgeStrandedServers(asDb(db()));
+    expect(await purgeStrandedServers(asDb(db()))).toEqual([]);
+    expect(invokeCount("purge_server")).toBe(0);
     expect(db().executeCount).toBe(0);
     expect(db().selectCount).toBe(1);
   });
@@ -349,20 +225,16 @@ describe("purgeStrandedServers", () => {
     await expect(purgeStrandedServers(asDb(db()))).resolves.toEqual([]);
   });
 
-  it("purges a library left behind when no server is registered at all", async () => {
-    seedServerRows(db(), SRV);
-    expect(await purgeStrandedServers(asDb(db()))).toEqual([SRV]);
-    expect(await count("tracks")).toBe(0);
-  });
-
   it("takes both of two stranded servers", async () => {
     seedServerRows(db(), SRV);
     seedServerRows(db(), OTHER);
     expect((await purgeStrandedServers(asDb(db()))).sort()).toEqual([SRV, OTHER].sort());
-    expect(await count("albums")).toBe(0);
+    expect(purgedServers().sort()).toEqual([SRV, OTHER].sort());
   });
 });
 
+// ---------------------------------------------------------------------------
+// syncLibrary
 // ---------------------------------------------------------------------------
 
 describe("syncLibrary initial sync", () => {
@@ -981,6 +853,97 @@ describe("syncLibrary track id remap", () => {
     ]);
   });
 
+  /** Stands in for `carry_track_rows`: keyed rows move, the old track row stays for the prune. */
+  function armCarry(): { calls: { oldId: string; newId: string }[][] } {
+    const calls: { oldId: string; newId: string }[][] = [];
+    onInvoke("carry_track_rows", (args) => {
+      const { remaps } = args as { remaps: { oldId: string; newId: string }[] };
+      calls.push(remaps);
+      for (const { oldId, newId } of remaps) {
+        for (const { table, column } of remappedTrackIdTables()) {
+          db().raw.prepare(`UPDATE OR IGNORE ${table} SET ${column} = ? WHERE ${column} = ?`).run(newId, oldId);
+        }
+      }
+      return remaps.length;
+    });
+    return { calls };
+  }
+
+  it("carries a track whose id and album both changed, when the old album is gone", async () => {
+    await seedOneTrack();
+    armRemap();
+    const { calls } = armCarry();
+    const heard: (readonly TrackIdRemap[])[] = [];
+    const unsubscribe = subscribeTrackIdRemaps((remaps) => heard.push(remaps));
+
+    serveLibrary([album("al-2", { songCount: 1 })], { "al-2": [track("t1-new", "al-2", { path: "/m/1.flac" })] });
+    const result = await syncLibrary(server(), CRED);
+    unsubscribe();
+
+    expect(calls).toEqual([[{ oldId: `${SRV}:t1`, newId: `${SRV}:t1-new` }]]);
+    expect(result.remappedTracks).toBe(1);
+    expect(await ids("SELECT id FROM tracks")).toEqual([`${SRV}:t1-new`]);
+    expect(await ids("SELECT track_id AS id FROM lyrics")).toEqual([`${SRV}:t1-new`]);
+    expect(heard).toEqual([[{ oldId: `${SRV}:t1`, newId: `${SRV}:t1-new` }]]);
+  });
+
+  it("carries a track that moved to another listed album under a new id", async () => {
+    serveLibrary([album("al-1", { songCount: 2 }), album("al-2", { songCount: 1 })], {
+      "al-1": [track("t1", "al-1", { path: "/m/1.flac" }), track("t2", "al-1", { path: "/m/2.flac" })],
+      "al-2": [track("t3", "al-2", { path: "/m/3.flac" })],
+    });
+    await syncLibrary(server(), CRED);
+    db().raw.exec(
+      `INSERT INTO lyrics (track_id, plain, source, fetched_at) VALUES ('${SRV}:t2', 'la', 'lrclib', '2026-01-01')`,
+    );
+    armRemap();
+    const { calls } = armCarry();
+
+    serveLibrary([album("al-1", { songCount: 1 }), album("al-2", { songCount: 2 })], {
+      "al-1": [track("t1", "al-1", { path: "/m/1.flac" })],
+      "al-2": [track("t3", "al-2", { path: "/m/3.flac" }), track("t2-new", "al-2", { path: "/m/2.flac" })],
+    });
+    await syncLibrary(server(), CRED);
+
+    expect(calls).toEqual([[{ oldId: `${SRV}:t2`, newId: `${SRV}:t2-new` }]]);
+    expect(await ids("SELECT id FROM tracks ORDER BY id")).toEqual([`${SRV}:t1`, `${SRV}:t2-new`, `${SRV}:t3`]);
+    expect(await ids("SELECT track_id AS id FROM lyrics")).toEqual([`${SRV}:t2-new`]);
+  });
+
+  it("keeps a track that moved to a later album under the same id", async () => {
+    serveLibrary([album("al-1", { songCount: 2 }), album("al-2", { songCount: 1 })], {
+      "al-1": [track("t1", "al-1", { path: "/m/1.flac" }), track("t2", "al-1", { path: "/m/2.flac" })],
+      "al-2": [track("t3", "al-2", { path: "/m/3.flac" })],
+    });
+    await syncLibrary(server(), CRED);
+    db().raw.exec(
+      `INSERT INTO lyrics (track_id, plain, source, fetched_at) VALUES ('${SRV}:t2', 'la', 'lrclib', '2026-01-01')`,
+    );
+
+    serveLibrary([album("al-1", { songCount: 1 }), album("al-2", { songCount: 2 })], {
+      "al-1": [track("t1", "al-1", { path: "/m/1.flac" })],
+      "al-2": [track("t3", "al-2", { path: "/m/3.flac" }), track("t2", "al-2", { path: "/m/2.flac" })],
+    });
+    const result = await syncLibrary(server(), CRED);
+
+    expect(await ids("SELECT id FROM tracks ORDER BY id")).toEqual([`${SRV}:t1`, `${SRV}:t2`, `${SRV}:t3`]);
+    expect(await ids(`SELECT album_id AS id FROM tracks WHERE id = '${SRV}:t2'`)).toEqual([`${SRV}:al-2`]);
+    expect(await ids("SELECT track_id AS id FROM lyrics")).toEqual([`${SRV}:t2`]);
+    expect(result.prunedTracks).toBe(0);
+  });
+
+  it("asks nothing across albums when no track changed both id and album", async () => {
+    await seedOneTrack();
+    const { calls } = armCarry();
+
+    serveLibrary([album("al-1", { songCount: 2, created: "2026-02-02T00:00:00Z" })], {
+      "al-1": [track("t1", "al-1", { path: "/m/1.flac" }), track("t9", "al-1", { path: "/m/9.flac" })],
+    });
+    await syncLibrary(server(), CRED);
+
+    expect(calls).toEqual([]);
+  });
+
   it("tells the player which tracks moved, so a queue holding the old ids still plays", async () => {
     await seedOneTrack();
     armRemap();
@@ -1588,6 +1551,51 @@ describe("syncLibrary skip evidence", () => {
       expect(mAlbumTracks).toHaveBeenCalledTimes(7);
     });
 
+    it("finishes an id-probe pass that stopped early without a scan status, whatever the next probe hits", async () => {
+      // A non-admin user: no scan status, so only the probe of three random ids can force a pass.
+      mScanStatus.mockRejectedValue(new Error("not an admin"));
+      mAllAlbums.mockResolvedValue(LIBRARY);
+      mAlbumTracks.mockImplementation(async (_u, _n, _c, albumId) => [track(`t-${albumId}`, albumId)]);
+      await syncLibrary(server(), CRED);
+      mSongExists.mockResolvedValue(false);
+      let call = 0;
+      mAlbumTracks.mockReset();
+      mAlbumTracks.mockImplementation(async (_u, _n, _c, albumId) => {
+        if (++call > 3) throw new Error("timed out");
+        return [track(`t-${albumId}`, albumId)];
+      });
+      expect((await syncLibrary(server(), CRED)).albumTracksIncomplete).toBe(true);
+      mSongExists.mockResolvedValue(true);
+      mAlbumTracks.mockReset();
+      mAlbumTracks.mockImplementation(async (_u, _n, _c, albumId) => [track(`t-${albumId}`, albumId)]);
+
+      await syncLibrary(server(), CRED);
+      expect(mAlbumTracks).toHaveBeenCalledTimes(10);
+
+      mAlbumTracks.mockClear();
+      await syncLibrary(server(), CRED);
+      expect(mAlbumTracks).not.toHaveBeenCalled();
+    });
+
+    it("forgets a finished track pass even when a later stage of the same sync fails", async () => {
+      mScanStatus.mockRejectedValue(new Error("not an admin"));
+      mAllAlbums.mockResolvedValue(LIBRARY);
+      mAlbumTracks.mockImplementation(async (_u, _n, _c, albumId) => [track(`t-${albumId}`, albumId)]);
+      await syncLibrary(server(), CRED);
+      mSongExists.mockResolvedValue(false);
+      onInvoke("replace_loved", () => {
+        throw new Error("database is locked");
+      });
+      await expect(syncLibrary(server(), CRED)).rejects.toThrow("database is locked");
+      mSongExists.mockResolvedValue(true);
+      onInvoke("replace_loved", replaceLovedStandIn);
+      mAlbumTracks.mockClear();
+
+      await syncLibrary(server(), CRED);
+
+      expect(mAlbumTracks).not.toHaveBeenCalled();
+    });
+
     it("does not let progress stand in for the id probe after a completed pass", async () => {
       await interruptedPass();
       await syncLibrary(server(), CRED);
@@ -1832,6 +1840,17 @@ describe("syncLibrary loved stage", () => {
     expect(await count("loved_tracks", "WHERE track_id = ?", [`${WILD}:t1`])).toBe(1);
   });
 
+  it("keeps a heart toggled while the starred list was being fetched", async () => {
+    db().raw.exec(`INSERT INTO loved_tracks (track_id) VALUES ('${SRV}:t1')`);
+    mStarred.mockImplementation(async () => {
+      noteLoveWrite(`${SRV}:t2`);
+      db().raw.exec(`INSERT INTO loved_tracks (track_id) VALUES ('${SRV}:t2')`);
+      return { song: [{ id: "t1" }] };
+    });
+    await syncLibrary(server(), CRED);
+    expect(await ids("SELECT track_id AS id FROM loved_tracks ORDER BY track_id")).toEqual([`${SRV}:t1`, `${SRV}:t2`]);
+  });
+
   it("keeps stored loved state and reports the stage when the starred fetch fails", async () => {
     serveLibrary([album("al-1")], { "al-1": [track("t1", "al-1")] });
     mStarred.mockResolvedValue({ song: [{ id: "t1" }] });
@@ -2033,14 +2052,66 @@ describe("syncAlbumTracks", () => {
     expect(mAlbumTracks.mock.calls[0]?.[3]).toBe("al:1");
   });
 
-  it("writes the fetched tracks without pruning what the album no longer has", async () => {
+  /** Library sync requests heard while `body` runs. */
+  async function syncRequestsDuring(body: () => Promise<void>): Promise<string[]> {
+    const heard: string[] = [];
+    const unsubscribe = subscribeLibrarySyncRequests((serverId) => heard.push(serverId));
+    try {
+      await body();
+    } finally {
+      unsubscribe();
+    }
+    return heard;
+  }
+
+  it("leaves a track the album no longer lists to a library sync, which can tell a move from a delete", async () => {
     serveLibrary([album("al-1", { songCount: 2 })], { "al-1": [track("t1", "al-1"), track("t2", "al-1")] });
     await syncLibrary(server(), CRED);
     mAlbumTracks.mockResolvedValue([track("t1", "al-1")]);
-    await syncAlbumTracks(server(), { type: "apikey", apiKey: "k" }, `${SRV}:al-1`);
-    // The manual per-album refresh only upserts, so a removed track survives until the next
-    // full syncLibrary run prunes it.
-    expect(await count("tracks")).toBe(2);
+
+    const requests = await syncRequestsDuring(() => syncAlbumTracks(server(), CRED, `${SRV}:al-1`));
+
+    expect(requests).toEqual([SRV]);
+    expect(await ids("SELECT id FROM tracks ORDER BY id")).toEqual([`${SRV}:t1`, `${SRV}:t2`]);
+  });
+
+  it("asks for no library sync when the album lists every stored track", async () => {
+    serveLibrary([album("al-1", { songCount: 2 })], { "al-1": [track("t1", "al-1"), track("t2", "al-1")] });
+    await syncLibrary(server(), CRED);
+    mAlbumTracks.mockResolvedValue([track("t1", "al-1"), track("t2", "al-1")]);
+
+    expect(await syncRequestsDuring(() => syncAlbumTracks(server(), CRED, `${SRV}:al-1`))).toEqual([]);
+  });
+
+  it("asks for no library sync when the server lists no tracks for the album", async () => {
+    serveLibrary([album("al-1", { songCount: 2 })], { "al-1": [track("t1", "al-1"), track("t2", "al-1")] });
+    await syncLibrary(server(), CRED);
+    mAlbumTracks.mockResolvedValue([]);
+
+    expect(await syncRequestsDuring(() => syncAlbumTracks(server(), CRED, `${SRV}:al-1`))).toEqual([]);
+  });
+
+  it("drops the track on the library sync that follows, carrying it if it moved album", async () => {
+    serveLibrary([album("al-1", { songCount: 2 }), album("al-2", { songCount: 1 })], {
+      "al-1": [track("t1", "al-1", { path: "/m/1.flac" }), track("t2", "al-1", { path: "/m/2.flac" })],
+      "al-2": [track("t3", "al-2", { path: "/m/3.flac" })],
+    });
+    await syncLibrary(server(), CRED);
+    onInvoke("carry_track_rows", (args) => (args as { remaps: unknown[] }).remaps.length);
+    mAlbumTracks.mockResolvedValue([track("t1", "al-1", { path: "/m/1.flac" })]);
+    await syncAlbumTracks(server(), CRED, `${SRV}:al-1`);
+
+    serveLibrary([album("al-1", { songCount: 1 }), album("al-2", { songCount: 2 })], {
+      "al-1": [track("t1", "al-1", { path: "/m/1.flac" })],
+      "al-2": [track("t3", "al-2", { path: "/m/3.flac" }), track("t2-new", "al-2", { path: "/m/2.flac" })],
+    });
+    const heard: (readonly TrackIdRemap[])[] = [];
+    const unsubscribe = subscribeTrackIdRemaps((remaps) => heard.push(remaps));
+    await syncLibrary(server(), CRED);
+    unsubscribe();
+
+    expect(heard).toContainEqual([{ oldId: `${SRV}:t2`, newId: `${SRV}:t2-new` }]);
+    expect(await ids("SELECT id FROM tracks ORDER BY id")).toEqual([`${SRV}:t1`, `${SRV}:t2-new`, `${SRV}:t3`]);
   });
 
   it("carries a track the server renamed instead of listing it twice", async () => {

@@ -20,16 +20,19 @@ import { scanForIssues } from "../tags/lib/tagIssues";
 import { rebuildTagVocabCache } from "../tags/lib/tagNormalize";
 import { syncLoved } from "./syncLoved";
 import { syncPlaylists } from "./syncPlaylists";
-import { carryPinnedArtistCase, pruneAlbums, pruneAlbumTracks } from "./syncPrune";
-import { healTracksFts, rebuildTracksFts, writeAlbumTracks } from "./syncTracks";
+import { carryPinnedArtistCase, deleteTracksByIds, pruneAlbums, staleAlbumTracks, tracksOfAlbums } from "./syncPrune";
+import { carryAcrossAlbums, healTracksFts, rebuildTracksFts, writeAlbumTracks } from "./syncTracks";
 import {
   clearSyncWatermark,
+  isTrackPassPending,
+  markTrackPassPending,
   mirroredTrackIdsStillResolve,
   type ServerWatermark,
   sameValue,
   scanIdentity,
   watermarkMoved,
 } from "./syncWatermark";
+import type { FetchedTrackIdentity, MirroredTrackRow } from "./trackRemap";
 
 // Navidrome passes the files' tag through; anything else would end up in a MusicBrainz URL path.
 
@@ -203,10 +206,14 @@ export async function syncLibrary(
   // read everything, and a failed id probe under an unchanged identity is evidence against
   // albums already stamped with that identity.
   const resumable = serverIdentityMoved && options?.forceTrackPass !== true && passIdentity !== null;
+  const wasTrackPassPending = !isQuick && (await isTrackPassPending(db, server.id));
   const forceTrackPass =
     options?.forceTrackPass === true ||
     serverIdentityMoved ||
+    wasTrackPassPending ||
     (!isQuick && !(await mirroredTrackIdsStillResolve(db, server, credential, altUrl)));
+  // Marked before the loop, so a stop or crash anywhere in it leaves the mark for the next sync.
+  if (forceTrackPass && !isQuick && !wasTrackPassPending) await markTrackPassPending(db, server.id, true);
   let failedAlbums = 0;
   let skippedAlbums = 0;
 
@@ -329,13 +336,10 @@ export async function syncLibrary(
   let prunedTracks = 0;
   let remappedTracks = 0;
   // A quick run holds only the newest albums, so "not listed" says nothing about the rest.
-  if (!isQuick && albums.length > 0 && staleAlbumIds.length > 0) {
-    await pruneAlbums(db, staleAlbumIds);
-    prunedAlbums = staleAlbumIds.length;
-    // artists is a GROUP BY over albums, so losing albums can drop an artist
-    // outright or change an album_count.
-    artistsDirty = true;
-  }
+  // Pruned after the track pass, which may pair their tracks with ones that arrived elsewhere.
+  const albumsToPrune = !isQuick && albums.length > 0 ? staleAlbumIds : [];
+  const staleTracks: MirroredTrackRow[] = [];
+  const arrivedTracks: FetchedTrackIdentity[] = [];
 
   // `done` counts attempts, not successes (failures are separately reported as `failedAlbums`).
   // Gated on outstanding work, not the album upsert, since an unchanged album can still need a track pass.
@@ -392,11 +396,14 @@ export async function syncLibrary(
       hasStoredTracks: existingTrackCount > 0,
     });
     remappedTracks += written.carried;
+    arrivedTracks.push(...written.arrived);
     if (existingTrackCount > 0) {
-      prunedTracks += await pruneAlbumTracks(
-        db,
-        albumDbId,
-        tracks.map((t) => `${server.id}:${t.id}`),
+      staleTracks.push(
+        ...(await staleAlbumTracks(
+          db,
+          albumDbId,
+          tracks.map((t) => `${server.id}:${t.id}`),
+        )),
       );
     }
     fetchedCount++;
@@ -405,6 +412,23 @@ export async function syncLibrary(
     if (fetchedCount === 1 || fetchedCount % BATCH_NOTIFY_INTERVAL === 0) {
       reportProgress(attemptedCount);
     }
+  }
+
+  // After the loop, a stop included: a track whose id and album both changed only pairs once
+  // every album read this run has been written.
+  const prunedAlbumTracks = albumsToPrune.length > 0 ? await tracksOfAlbums(db, albumsToPrune) : [];
+  remappedTracks += await carryAcrossAlbums([...staleTracks, ...prunedAlbumTracks], arrivedTracks);
+  // A track listed by a later album under the same id was moved there by its upsert, not deleted.
+  const arrivedIds = new Set(arrivedTracks.map((track) => track.id));
+  const goneTrackIds = staleTracks.map((row) => row.id).filter((id) => !arrivedIds.has(id));
+  await deleteTracksByIds(db, goneTrackIds);
+  prunedTracks = goneTrackIds.length;
+  if (albumsToPrune.length > 0) {
+    await pruneAlbums(db, albumsToPrune);
+    prunedAlbums = albumsToPrune.length;
+    // artists is a GROUP BY over albums, so losing albums can drop an artist
+    // outright or change an album_count.
+    artistsDirty = true;
   }
 
   // Written after the loop, early break included, since progress kept only by a pass that
@@ -451,18 +475,11 @@ export async function syncLibrary(
   await healTracksFts(db, server.id);
 
   stopIfAborted(signal);
-  const stage = { db, server, credential, altUrl, skippedStages };
-  const lovedChanged = isQuick ? false : await syncLoved(stage);
-  stopIfAborted(signal);
-  const { failedPlaylists, playlistsChanged } = isQuick
-    ? { failedPlaylists: 0, playlistsChanged: false }
-    : await syncPlaylists(stage);
-  stopIfAborted(signal);
-
-  // Only a pass that actually finished may move the watermark: storing it after a run that
-  // broke early or lost albums to failures would tell the next sync those albums were read
-  // when they were not, and the evidence that they need re-reading is gone.
-  if (scanStatus !== null && serverIdentityMoved && !albumTracksIncomplete && failedAlbums === 0) {
+  // Only a finished pass may move the watermark, or the next sync skips albums never read.
+  // Written before the loved and playlist stages, whose failure says nothing about the albums.
+  const isTrackPassComplete = !albumTracksIncomplete && failedAlbums === 0;
+  if (forceTrackPass && !isQuick && isTrackPassComplete) await markTrackPassPending(db, server.id, false);
+  if (scanStatus !== null && serverIdentityMoved && isTrackPassComplete) {
     await db.execute("UPDATE servers SET last_scan_at = ?, server_version = ?, song_count = ? WHERE id = ?", [
       scanStatus.lastScan,
       scanStatus.serverVersion,
@@ -470,6 +487,13 @@ export async function syncLibrary(
       server.id,
     ]);
   }
+  const stage = { db, server, credential, altUrl, skippedStages };
+  const lovedChanged = isQuick ? false : await syncLoved(stage);
+  stopIfAborted(signal);
+  const { failedPlaylists, playlistsChanged } = isQuick
+    ? { failedPlaylists: 0, playlistsChanged: false }
+    : await syncPlaylists(stage);
+  stopIfAborted(signal);
 
   const albumsChanged = albumUpsertParams.length > 0 || prunedAlbums > 0;
   const tracksChanged = fetchedCount > 0 || prunedAlbums > 0 || prunedTracks > 0;

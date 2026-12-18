@@ -4,6 +4,7 @@ import { starAlbum, starTrack, unstarAlbum, unstarTrack } from "../clients/navid
 import { getDb } from "../db";
 import { stripServerPrefix } from "../lib/ids";
 import { type LovedSets, useLovedSessionStore } from "../store/lovedSessionStore";
+import { noteLoveWrite } from "../store/loveWrites";
 import type { ServerWithCredential } from "./useServer";
 
 interface LovedDto {
@@ -89,6 +90,7 @@ const ALBUM_LOVE: LoveKind = {
 };
 
 async function writeLove(kind: LoveKind, id: string, loved: boolean): Promise<void> {
+  noteLoveWrite(id);
   const db = await getDb();
   if (loved) {
     await db.execute(`INSERT OR REPLACE INTO ${kind.table} (${kind.column}) VALUES (?)`, [id]);
@@ -116,6 +118,8 @@ function toggleLove(kind: LoveKind, id: string, serverWithCred: ServerWithCreden
         stripServerPrefix(id, server.id),
         server.alt_url ?? undefined,
       );
+      // A sync that fetched while this call was in flight may hold a starred list without it.
+      noteLoveWrite(id);
     } catch (err) {
       await writeLove(kind, id, wasLoved);
       bumpRefresh();

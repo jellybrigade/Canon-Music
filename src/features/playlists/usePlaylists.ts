@@ -11,6 +11,7 @@ import {
 } from "../../clients/navidromePlaylists";
 import { getDb } from "../../db";
 import type { ServerWithCredential } from "../../hooks/useServer";
+import { loadAlbumTracks } from "../../lib/albumTracks";
 import { executeBatched } from "../../lib/dbBatch";
 import { errorMessage } from "../../lib/errorMessage";
 import { stripServerPrefix } from "../../lib/ids";
@@ -42,7 +43,7 @@ export interface PlaylistRow {
   comment: string | null;
   track_count: number;
   cover_art_url: string | null;
-  custom_cover_data: string | null;
+  custom_cover_revision: string | null;
   is_smart: number;
   rules_json: string | null;
 }
@@ -126,10 +127,8 @@ export function usePlaylists() {
     const { server, credential } = swc;
     const nativeId = stripServerPrefix(playlist.id, server.id);
     await deleteNavidromePlaylist(server.url, server.username, credential, nativeId, server.alt_url ?? undefined);
-    const db = await getDb();
-    await db.execute("DELETE FROM playlist_tracks WHERE playlist_id = ?", [playlist.id]);
-    await db.execute("DELETE FROM playlist_resume WHERE playlist_id = ?", [playlist.id]);
-    await db.execute("DELETE FROM playlists WHERE id = ?", [playlist.id]);
+    await getDb();
+    await invoke("playlist_delete", { playlistId: playlist.id });
     usePlaylistSessionStore.getState().bumpPlaylists();
   }
 
@@ -174,11 +173,7 @@ export function usePlaylists() {
 
   async function addAlbumToPlaylist(playlist: PlaylistRow, albumId: string, swc: ServerWithCredential): Promise<void> {
     const { server, credential } = swc;
-    const db = await getDb();
-    const tracks = await db.select<{ id: string }[]>(
-      "SELECT id FROM tracks WHERE album_id = ? ORDER BY disc_number ASC, track_number ASC",
-      [albumId],
-    );
+    const tracks = await loadAlbumTracks(server, credential, albumId);
     if (tracks.length === 0) return;
     const nativePlaylistId = stripServerPrefix(playlist.id, server.id);
     const nativeTrackIds = tracks.map((t) => stripServerPrefix(t.id, server.id));
@@ -248,14 +243,7 @@ export function usePlaylists() {
       nativeTrackIds,
       server.alt_url ?? undefined,
     );
-    await db.execute("DELETE FROM playlist_tracks WHERE playlist_id = ?", [playlist.id]);
-    await insertPlaylistTracksBatch(
-      db,
-      playlist.id,
-      trackRows.map((t) => t.id),
-      0,
-    );
-    await db.execute("UPDATE playlists SET track_count = ? WHERE id = ?", [trackRows.length, playlist.id]);
+    await invoke("playlist_replace_tracks", { playlistId: playlist.id, trackIds: trackRows.map((t) => t.id) });
     usePlaylistSessionStore.getState().bumpPlaylists();
     usePlaylistSessionStore.getState().bumpPlaylistTracks();
   }

@@ -1,9 +1,5 @@
-// Tries a direct <img crossOrigin="anonymous"> load first; falls back to fetching bytes via
-// Tauri's Rust-backed fetch and drawing from a blob: URL only when that taints the canvas
-// (external hosts like Wikidata/Fanart/TheAudioDB rarely send CORS headers).
-
-import { boundedNativeFetch } from "../clients/boundedFetch";
 import { cappedSet } from "./boundedCache";
+import { decodeCover, shareInFlight } from "./coverDecode";
 
 const CANVAS_SIZE = 32;
 // Small values (a color string or null) but keyed per distinct album/artist artwork
@@ -83,15 +79,6 @@ function rgbToHsl(r: number, g: number, b: number): { h: number; s: number; l: n
   return { h, s, l };
 }
 
-function loadImage(src: string): Promise<HTMLImageElement | null> {
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = () => resolve(null);
-    img.src = src;
-  });
-}
-
 function scoreFromImage(img: HTMLImageElement): string | null {
   const canvas = document.createElement("canvas");
   canvas.width = CANVAS_SIZE;
@@ -131,66 +118,14 @@ function scoreFromImage(img: HTMLImageElement): string | null {
   return `rgb(${fr}, ${fg}, ${fb})`;
 }
 
-function loadImageAnonymous(src: string): Promise<HTMLImageElement | null> {
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.crossOrigin = "anonymous";
-    img.onload = () => resolve(img);
-    img.onerror = () => resolve(null);
-    img.src = src;
-  });
-}
-
-// `null` means the cover was never read, so there is nothing to remember about it.
-type Scored = { color: string | null };
-
-async function extractViaProxyFetch(imageUrl: string): Promise<Scored | null> {
-  let objectUrl: string | null = null;
-  try {
-    const res = await boundedNativeFetch(imageUrl);
-    if (!res.ok) return null;
-    const blob = await res.blob();
-    objectUrl = URL.createObjectURL(blob);
-
-    const img = await loadImage(objectUrl);
-    if (!img) return null;
-
-    return { color: scoreFromImage(img) };
-  } catch {
-    return null;
-  } finally {
-    if (objectUrl) URL.revokeObjectURL(objectUrl);
-  }
-}
-
 export async function extractAccent(imageUrl: string): Promise<string | null> {
   const cached = accentCache.get(imageUrl);
   if (cached !== undefined) return cached;
-  const inFlight = accentsInFlight.get(imageUrl);
-  if (inFlight) return inFlight;
-
-  const read = readAccent(imageUrl).finally(() => accentsInFlight.delete(imageUrl));
-  accentsInFlight.set(imageUrl, read);
-  return read;
-}
-
-async function readAccent(imageUrl: string): Promise<string | null> {
-  let scored: Scored | null;
-  const img = await loadImageAnonymous(imageUrl);
-  if (img) {
-    try {
-      scored = { color: scoreFromImage(img) };
-    } catch {
-      // Canvas tainted by a CORS-less host (e.g. Wikidata/Fanart/TheAudioDB
-      // portraits), fall back to fetching bytes through Tauri's Rust-backed
-      // fetch and reading from a same-origin blob: URL.
-      scored = await extractViaProxyFetch(imageUrl);
-    }
-  } else {
-    scored = await extractViaProxyFetch(imageUrl);
-  }
-
-  if (!scored) return null;
-  cappedSet(accentCache, imageUrl, scored.color, MAX_ACCENT_CACHE_ENTRIES);
-  return scored.color;
+  return shareInFlight(accentsInFlight, imageUrl, async () => {
+    // `null` means the cover was never read, so there is nothing to remember about it.
+    const scored = await decodeCover(imageUrl, scoreFromImage);
+    if (!scored) return null;
+    cappedSet(accentCache, imageUrl, scored.value, MAX_ACCENT_CACHE_ENTRIES);
+    return scored.value;
+  });
 }

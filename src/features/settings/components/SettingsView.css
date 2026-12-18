@@ -334,6 +334,10 @@
   flex-wrap: wrap;
 }
 
+.settings-update-actions {
+  margin-top: var(--space-md);
+}
+
 .settings-btn {
   padding: var(--space-2xs) var(--space-sm);
   font-size: var(--text-base);

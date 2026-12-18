@@ -1,29 +1,23 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ListMusic, Music, Plus } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { getCoverArtUrl } from "../../clients/navidromeUrls";
+import { useCardGridGeometry } from "../../hooks/useCardGridGeometry";
 import { useScrollMemory } from "../../hooks/useScrollMemory";
 import type { ServerWithCredential } from "../../hooks/useServer";
 import { fileToScaledDataUri } from "../../lib/imageDataUri";
+import { CardGridProbe } from "../../ui/CardGridProbe";
 import { ContextMenu } from "../../ui/ContextMenu";
 import { CardGridSkeleton } from "../../ui/Skeleton";
 import { SmartPlaylistModal } from "./SmartPlaylistModal";
 import { parseSmartFilters, type SmartFilters } from "./smartPlaylist";
+import { usePlaylistCover } from "./usePlaylistCover";
 import type { PlaylistRow } from "./usePlaylists";
 import "./PlaylistList.css";
 import { CoverImg } from "../../components/CoverImg";
 import { LoadError } from "../../components/LoadError";
 import { plural } from "../../lib/plural";
+import { useDismissibleNoticeStore } from "../../store/dismissibleNotice";
 import { reportPlaylistFailure } from "./reportPlaylistFailure";
-
-// Grid geometry (mirrors .playlist-card-grid in PlaylistList.css)
-const CARD_MIN = 160; // minmax(160px, 1fr)
-const GRID_GAP = 16; // --space-md (row + column gap)
-const GRID_PAD_X = 16; // --space-md (horizontal padding)
-const ART_MARGIN = 8; // --space-xs (art margin-bottom)
-// First-paint estimate only; rows are measured, since a long name wraps to a second line.
-// Info block: name (text-md 18px * 1.5) + gap (--space-2xs 4px) + meta (text-base 16px * 1.5)
-const INFO_HEIGHT = 27 + 4 + 24;
 
 interface Props {
   // Undefined while the first read is in flight, distinct from a server that genuinely
@@ -82,14 +76,12 @@ export function PlaylistList({
   // ── Virtualization (mirrors AlbumGrid's useVirtualizer pattern) ──
   const containerRef = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
-  const [containerWidth, setContainerWidth] = useState(0);
   const [scrollMargin, setScrollMargin] = useState(0);
 
   useLayoutEffect(() => {
     const el = containerRef.current;
     if (!el) return;
     const measure = () => {
-      setContainerWidth(el.clientWidth);
       if (gridRef.current) setScrollMargin(gridRef.current.offsetTop);
     };
     measure();
@@ -102,14 +94,18 @@ export function PlaylistList({
   // re-measure its offset (the virtualizer's scrollMargin) when that height changes.
   useLayoutEffect(() => {
     if (gridRef.current) setScrollMargin(gridRef.current.offsetTop);
-  }, [creating, playlists.length, containerWidth]);
+  }, [creating, playlists.length]);
 
-  const available = containerWidth > 0 ? containerWidth - GRID_PAD_X * 2 : 0;
-  const cols = Math.max(1, Math.floor((available + GRID_GAP) / (CARD_MIN + GRID_GAP)));
-  const cardWidth = available > 0 ? (available - GRID_GAP * (cols - 1)) / cols : CARD_MIN;
-  const rowHeight = Math.round(cardWidth) + ART_MARGIN + INFO_HEIGHT;
+  const { attachProbe, geometry } = useCardGridGeometry();
+  // No rows until the grid is laid out: guessing a size first would mount rows for the wrong one.
+  const cols = geometry?.columnCount ?? 0;
+  // Rows are measured, since a long name wraps to a second line; unmeasured rows are estimated
+  // as square art plus the caption of a row on screen.
+  const [captionHeight, setCaptionHeight] = useState(0);
+  const rowHeight = Math.round(geometry?.cardWidth ?? 0) + captionHeight;
 
   const rows = useMemo<PlaylistRow[][]>(() => {
+    if (cols === 0) return [];
     const result: PlaylistRow[][] = [];
     for (let i = 0; i < playlists.length; i += cols) result.push(playlists.slice(i, i + cols));
     return result;
@@ -124,10 +120,17 @@ export function PlaylistList({
     getScrollElement: () => containerRef.current,
     getItemKey: getRowKey,
     estimateSize: () => rowHeight,
-    gap: GRID_GAP,
+    gap: geometry?.rowGap ?? 0,
     overscan: 3,
     scrollMargin,
   });
+
+  const hasRows = rows.length > 0;
+  useLayoutEffect(() => {
+    const row = gridRef.current?.querySelector<HTMLElement>("[data-index]");
+    const art = row?.querySelector<HTMLElement>(".playlist-card-art");
+    if (row && art) setCaptionHeight(row.offsetHeight - art.offsetHeight);
+  }, [geometry, hasRows]);
 
   // The virtualizer keeps its sizes until the column count changes, so rows it hasn't measured
   // would keep the old estimate. Mounted rows report again here: they won't on their own
@@ -266,16 +269,7 @@ export function PlaylistList({
           </button>
         </form>
       )}
-      {isLoading && (
-        <CardGridSkeleton
-          count={12}
-          minWidth={CARD_MIN}
-          gap={GRID_GAP}
-          padding={GRID_PAD_X}
-          captioned
-          label="Loading playlists"
-        />
-      )}
+      {isLoading && <CardGridSkeleton count={12} className="playlist-card-grid" captioned label="Loading playlists" />}
       {loadError !== null && playlists.length === 0 && (
         <LoadError title="Couldn't read your playlists" error={loadError} onRetry={() => onRetry?.()} />
       )}
@@ -289,7 +283,12 @@ export function PlaylistList({
         </div>
       )}
       {playlists.length > 0 && (
-        <div ref={gridRef} style={{ height: `${virtualizer.getTotalSize()}px`, position: "relative" }}>
+        <div
+          ref={gridRef}
+          className="playlist-card-grid"
+          style={{ height: `${virtualizer.getTotalSize()}px`, position: "relative" }}
+        >
+          <CardGridProbe probeRef={attachProbe} />
           {virtualizer.getVirtualItems().map((virtualRow) => {
             const rowItems = rows[virtualRow.index];
             if (!rowItems) return null;
@@ -298,44 +297,30 @@ export function PlaylistList({
                 key={virtualRow.key}
                 ref={virtualizer.measureElement}
                 data-index={virtualRow.index}
+                className="card-grid-row"
                 style={{
-                  position: "absolute",
-                  top: 0,
-                  left: `${GRID_PAD_X}px`,
-                  right: `${GRID_PAD_X}px`,
                   transform: `translateY(${virtualRow.start - scrollMargin}px)`,
-                  display: "grid",
                   gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
-                  columnGap: `${GRID_GAP}px`,
                 }}
               >
                 {rowItems.map((pl) => {
-                  const artUrl =
-                    pl.custom_cover_data ??
-                    (pl.cover_art_url ? getCoverArtUrl(server.id, pl.cover_art_url, 300) : null);
-                  return (
-                    <button
-                      key={pl.id}
-                      className="playlist-card"
-                      onClick={() => onSelect(pl)}
-                      onContextMenu={(e) => handleContextMenu(e, pl)}
-                    >
-                      <div className="playlist-card-art">
-                        {artUrl ? (
-                          <CoverImg src={artUrl} alt={pl.name} draggable={false} />
-                        ) : (
-                          <div className="playlist-card-art-placeholder">
-                            {pl.is_smart ? <ListMusic size={32} /> : <Music size={32} />}
-                          </div>
-                        )}
-                      </div>
-                      <div className="playlist-card-info">
-                        {renamingId === pl.id ? (
+                  const art = <PlaylistCardArt playlist={pl} serverId={server.id} />;
+                  const meta = (
+                    <span className="playlist-card-meta">
+                      {pl.is_smart ? "Smart · " : ""}
+                      {pl.track_count} {plural(pl.track_count, "track")}
+                    </span>
+                  );
+                  // A text field can't sit inside a button, so a card being renamed is a plain box.
+                  if (renamingId === pl.id) {
+                    return (
+                      <div key={pl.id} className="playlist-card">
+                        {art}
+                        <div className="playlist-card-info">
                           <input
                             ref={renameInputRef}
                             className="playlist-create-input"
                             value={renameValue}
-                            onClick={(e) => e.stopPropagation()}
                             onChange={(e) => setRenameValue(e.target.value)}
                             onBlur={() => void commitRename(pl)}
                             onKeyDown={(e) => {
@@ -346,13 +331,22 @@ export function PlaylistList({
                               if (e.key === "Escape") cancelRename();
                             }}
                           />
-                        ) : (
-                          <span className="playlist-card-name">{pl.name}</span>
-                        )}
-                        <span className="playlist-card-meta">
-                          {pl.is_smart ? "Smart · " : ""}
-                          {pl.track_count} {plural(pl.track_count, "track")}
-                        </span>
+                          {meta}
+                        </div>
+                      </div>
+                    );
+                  }
+                  return (
+                    <button
+                      key={pl.id}
+                      className="playlist-card"
+                      onClick={() => onSelect(pl)}
+                      onContextMenu={(e) => handleContextMenu(e, pl)}
+                    >
+                      {art}
+                      <div className="playlist-card-info">
+                        <span className="playlist-card-name">{pl.name}</span>
+                        {meta}
                       </div>
                     </button>
                   );
@@ -389,8 +383,14 @@ export function PlaylistList({
           {onUpdateSmartRules && !!contextMenu.playlist.is_smart && (
             <button
               onClick={() => {
-                setEditSmartPlaylist(contextMenu.playlist);
                 setContextMenu(null);
+                if (!parseSmartFilters(contextMenu.playlist.rules_json)) {
+                  useDismissibleNoticeStore
+                    .getState()
+                    .report(`Couldn't edit the rules of ${contextMenu.playlist.name}: its saved rules can't be read`);
+                  return;
+                }
+                setEditSmartPlaylist(contextMenu.playlist);
               }}
             >
               Edit Smart Rules
@@ -417,6 +417,23 @@ export function PlaylistList({
           onSave={(filters) => onUpdateSmartRules(editSmartPlaylist, filters, serverWithCredential)}
           onClose={() => setEditSmartPlaylist(null)}
         />
+      )}
+    </div>
+  );
+}
+
+function PlaylistCardArt({ playlist, serverId }: { playlist: PlaylistRow; serverId: string }) {
+  const cover = usePlaylistCover(playlist, serverId, 300);
+  return (
+    <div className="playlist-card-art">
+      {cover.url ? (
+        <CoverImg src={cover.url} alt={playlist.name} draggable={false} />
+      ) : (
+        !cover.isPending && (
+          <div className="playlist-card-art-placeholder">
+            {playlist.is_smart ? <ListMusic size={32} /> : <Music size={32} />}
+          </div>
+        )
       )}
     </div>
   );

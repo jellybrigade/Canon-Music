@@ -1,7 +1,7 @@
 // plugin-http rather than fetch so the User-Agent MB requires can be set. 1100 ms between
 // requests; genres are RG plus the matched release only, not every pressing.
 
-import { awaitHostBudget, makeHostBudget } from "../lib/hostBudget";
+import { awaitHostBudget, holdOffHost, makeHostBudget } from "../lib/hostBudget";
 import { isMbid } from "../lib/mbid";
 import { isTransientMbFailure, MB_MAX_ATTEMPTS, mbRetryDelayMs, parseRetryAfterMs } from "../lib/mbRetry";
 import { boundedNativeFetch } from "./boundedFetch";
@@ -127,7 +127,7 @@ async function mbGet<T>(path: string, params: Record<string, string> = {}): Prom
       const delay = mbRetryDelayMs(attempt, retryAfterMs);
       const isCooldown = e instanceof MusicBrainzError && COOLDOWN_STATUSES.has(e.status);
       // Set even on the last attempt: the next album's lookup must wait too.
-      if (isCooldown) budget.cooldownUntil = Math.max(budget.cooldownUntil, Date.now() + delay);
+      if (isCooldown) holdOffHost(budget, delay);
       if (attempt >= MB_MAX_ATTEMPTS) throw e;
       if (!isCooldown) await new Promise((r) => setTimeout(r, delay));
     }

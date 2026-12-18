@@ -53,6 +53,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { allowSlowAppMounts } from "../test/appMount";
+import { stubCardGridLayout } from "../test/cardGrid";
 import { resetTauriMocks } from "../test/mocks/tauri";
 import { createMigratedTestDb, type FakeDatabase } from "../test/sqlite";
 
@@ -150,11 +151,12 @@ async function openIdentifyDialogFromSearch() {
 }
 
 beforeAll(() => {
-  // `SearchResults` windows each result section with `useVirtualizer` and measures its own
-  // column count from `el.clientWidth` through a raw `ResizeObserver`. jsdom implements
+  // `SearchResults` windows each result section with `useVirtualizer` and reads its column
+  // count off the laid-out grid CSS through a raw `ResizeObserver`. jsdom implements
   // neither, so without these the album card never renders and every case below would fail
   // in the harness rather than at its assertion. Same stubs, same reasons, as
   // `AlbumGrid.test.tsx`.
+  stubCardGridLayout(() => ({ containerWidth: 1200, cardMin: 260, columnGap: 4, rowGap: 4, inset: 0 }));
   class StubResizeObserver {
     observe() {}
     unobserve() {}

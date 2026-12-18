@@ -13,6 +13,7 @@ import {
 } from "../../enrichment/lib/backgroundIdentify";
 import { waitForForegroundIdentify } from "../../enrichment/lib/foregroundIdentify";
 import { invalidateAlbumIdentityReads } from "../../enrichment/lib/identityInvalidation";
+import { beginPullRun, type PullRun } from "../lib/pullRun";
 import { normalizeAlbum } from "../lib/tagNormalize";
 import { useTagsStore } from "../store/tags";
 
@@ -66,22 +67,17 @@ interface IdentifyPass {
   awaitTurn: (signal?: AbortSignal) => Promise<void>;
 }
 
-async function doEnrich(
-  identify: IdentifyPass | null,
-  albums: AlbumRow[],
-  artists: ArtistRow[],
-  signal?: AbortSignal,
-): Promise<void> {
-  const { setPullProgress } = useTagsStore.getState();
+async function doEnrich(identify: IdentifyPass | null, albums: AlbumRow[], artists: ArtistRow[]): Promise<void> {
   const total = (identify?.candidates.length ?? 0) + albums.length + artists.length;
   if (total === 0) return;
 
+  const run = beginPullRun();
   try {
-    await runEnrichPasses(identify, albums, artists, signal);
+    await runEnrichPasses(identify, albums, artists, run);
   } finally {
-    // Covers abort and throw as well as normal completion: a progress bar left mounted at
-    // "Fetching metadata... 431 / 2000" with no pass behind it never goes away on its own.
-    setPullProgress(null);
+    // Covers abort and throw as well as normal completion: progress left at "431 / 2000"
+    // with no pass behind it never goes away on its own.
+    run.end();
   }
 }
 
@@ -89,16 +85,19 @@ async function runEnrichPasses(
   identify: IdentifyPass | null,
   albums: AlbumRow[],
   artists: ArtistRow[],
-  signal?: AbortSignal,
+  run: PullRun,
 ): Promise<void> {
-  const { setPullProgress } = useTagsStore.getState();
+  const { signal } = run;
   let total = (identify?.candidates.length ?? 0) + albums.length + artists.length;
 
-  setPullProgress({ done: 0, total });
+  run.report(0, total);
   let done = 0;
-  // Every pass reports into one combined progress bar, so the counter is shared rather
-  // than taken from any pool's own per-pass count.
-  const tick = () => setPullProgress({ done: ++done, total });
+  // Every pass reports into one combined progress, so the counter is shared rather than taken
+  // from any pool's own per-pass count.
+  const tick = () => {
+    done += 1;
+    run.report(done, total);
+  };
 
   let normalizedIds = new Set<string>();
   if (identify) {
@@ -112,7 +111,7 @@ async function runEnrichPasses(
     });
     normalizedIds = identifiedIds;
     total -= unvisitedCount;
-    if (signal?.aborted) return;
+    if (signal.aborted) return;
   }
 
   // An album the identify phase just normalized is not normalized twice.
@@ -131,7 +130,7 @@ async function runEnrichPasses(
     },
     { concurrency: POOL_CONCURRENCY, signal },
   );
-  if (signal?.aborted) return;
+  if (signal.aborted) return;
 
   await runPool(
     artists,

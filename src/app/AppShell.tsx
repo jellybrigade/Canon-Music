@@ -8,6 +8,7 @@ import { pinTargetOf } from "../features/pins/pins";
 import { usePins, useSetPinned } from "../features/pins/usePins";
 import { PlayerBar } from "../features/playback/components/PlayerBar";
 import { ScrobbleTracker } from "../features/playback/hooks/useScrobble";
+import { usePlaylistResumeRecorder } from "../features/playlists/usePlaylistResumeRecorder";
 import { RadioStartDialogHost } from "../features/radio/components/RadioStartDialog";
 import { useRecents, useRecordRecent } from "../features/recents/useRecents";
 import { usePaletteActions } from "../hooks/usePaletteActions";
@@ -40,9 +41,7 @@ function CommandPaletteWithActions({
       }}
       onUnpin={(pin) => {
         if (!serverId) return;
-        setPinned(pinTargetOf(pin, serverId), false).catch((err: unknown) =>
-          console.error("pins: couldn't remove the pin", err),
-        );
+        void setPinned(pinTargetOf(pin, serverId), false);
       }}
     />
   );
@@ -84,9 +83,10 @@ export function AppShell(props: AppViewProps) {
     feedbackOpen,
     setFeedbackOpen,
     crashReport,
-    setCrashReport,
+    dismissCrashReport,
+    crashReportSent,
     pendingUpdate,
-    setPendingUpdate,
+    dismissPendingUpdate,
     remoteNotice,
     dismissRemoteNotice,
     runSync,
@@ -96,6 +96,7 @@ export function AppShell(props: AppViewProps) {
   const { data: pins } = usePins(server?.id);
   const { data: recents } = useRecents(server?.id);
   const recordRecent = useRecordRecent();
+  usePlaylistResumeRecorder();
 
   function renderContent() {
     return <AppRoutes {...props} />;
@@ -204,15 +205,16 @@ export function AppShell(props: AppViewProps) {
         runSync={runSync}
         syncStatus={syncStatus}
       />
-      {pendingUpdate && <UpdatePrompt update={pendingUpdate} onDismiss={() => setPendingUpdate(null)} />}
+      {pendingUpdate && <UpdatePrompt update={pendingUpdate} onDismiss={dismissPendingUpdate} />}
       {remoteNotice && <RemoteNoticeBanner notice={remoteNotice} onDismiss={() => void dismissRemoteNotice()} />}
       {feedbackOpen && (
         <FeedbackModal
           serverUrl={server?.url}
           onClose={() => {
             setFeedbackOpen(false);
-            setCrashReport(null);
+            dismissCrashReport();
           }}
+          onSent={crashReportSent}
           initialCategory={crashReport ? "bug" : undefined}
           initialText={crashReport ? crashReportText(crashReport) : undefined}
         />

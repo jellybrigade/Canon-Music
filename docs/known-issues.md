@@ -26,52 +26,53 @@ Classes a sweep test guards have no entry: see `src/lib/*Guard.test.ts`, `server
 - **Fire-and-forget commands owe an event on every exit.** A Rust `Err` without an emit strands a one-shot `listen()`; `await invoke()` on a `thread::spawn` command measures IPC, not work. grep: `await listen`
 - **Late listeners miss what was sent.** One app-wide waveform listener keeps every run's chunks; single-writer temp files need TS enforcement (`waveformInFlight`).
 - **Resuming after an await checks intent, not state.** `pauseRequestedDuringLoad`, `awaitHostBudget`, `DlnaTarget`'s position epoch and one-at-a-time Pause/Play; a fast path around `next()` skipped its guards.
-- **A command that returns early can't be acted on yet.** `audio_play` returns before the sink exists (`reconcile_pause`); a poller diffing readings misses out-and-back (`EmptyCallback` records `play_id`).
+- **A command that returns early can't be acted on yet.** `audio_play` returns before the sink exists (`reconcile_pause`, start position rides `startSeconds`); a poller diffing out-and-back misses it (`EmptyCallback`).
 - **Publish a thread's result under the lock that checks it is still current.** A skip or Stop while a sink was built left it playing; `publish_if_current`. grep: `sink_arc.lock\(\)`
-- **An optimistic local write needs the remote answer and an undo.** `toggleLove` awaits the call and restores the row; `latestWrite` withdraws older ratings and queue saves.
+- **An optimistic local write needs the remote answer and an undo.** `toggleLove` and `seek` restore on refusal; `latestWrite` withdraws older ratings and queue saves. Sync spares toggles (`noteLoveWrite`, twice).
 - **A file served before its record exists can be cached, swept or lost.** A cover choice is served only to a URL naming its revision; TS runs saves, clears and loads one at a time.
 - **Cancel work by batch, not id, and cap it.** `audio_keep_waveforms` keeps the playing and next two tracks; waveforms read the player's own bytes (`StreamTap`), never a transcode per track.
 - **Pre-scheduled work must carry its decision.** `gaplessEnqueued` holds `{track, position, wraps, wrapOrder}`; later setting or queue edits withdraw it (`withdrawGaplessHandOff*`, `handOffKey`).
-- **Deadlines bound bodies and streams, not only headers.** `boundedFetch` rearms across the body; `fail()` vs `finish()` only if `play_id` matches; a transcode's length is an estimate (`correct_total`).
+- **Deadlines bound bodies and streams; waits use the monotonic clock.** `boundedFetch` rearms across the body; `fail()`/`finish()` need the `play_id`; transcode length is estimated (`correct_total`); `holdOffHost`.
 - **Un-abortable promises and timers write to dead components.** Mounted guards, timers cleared on unmount, set in setup (StrictMode-safe: `renderHook` `reactStrictMode`). grep: `^\s+(void )?setTimeout\(|useRef\(true\)`
 - **An in-flight guard must outlive the effect.** Module `Set` keyed by server (`useScrobbleFlush`), one chain for log flushes; an awaited resource escapes cleanup (`useWakeLock`). grep: `^\s{4,}let \w+ = false;`
 - **Router callbacks in deps re-arm listeners.** `navigate` changes per location; hold it in a ref. grep: `\}, \[[^]]*(navigate|searchParams|location)`
 - **A module promise memo cleared only on success stays poisoned.** Clear in `catch` under a generation check (exception `dbPromise`); a read during invalidation must not cache. grep: `^let .*Promise<`
 - **A guard keyed on one error type isn't the broad condition.** `apiPost` retries only idempotent calls; every request and media URL tries the route that last answered; `useConnectionTest` pings both.
-- **A reset written in an effect is one commit late.** Store the key with the result, derive `result.key === key ? result : null` (`useTracks`, `useTourEvents`, `usePlaylistResumePoint`).
+- **A reset written in an effect is one commit late.** Store the key with the result, derive `result.key === key ? result : null` (`useTracks`, `useTourEvents`, `usePlaylistResumePoint`) or key the child (`TourCard`).
 - **One-shot reports of live state go wrong once it moves.** `useScrobble` now-playing gates on `isPlaying`; `useRadio` needs `hasPlayedRef`; a restored queue isn't news (`useQueueSync` waits for a play).
 
 ## Data / SQL / sync
-- **A decision stored from inputs still loading is final.** Lookups wait for tracks and `useSetting`'s loaded flag; `identifyAndSaveAlbum` retries transients. grep: `useSetting\(|useBoolSetting\(`
+- **A decision stored from inputs still loading is final.** Lookups wait for tracks and `useSetting`'s loaded flag, handlers `readSetting`; `identifyAndSaveAlbum` retries transients. grep: `useSetting\(|useBoolSetting\(`
 - **Scores from names alone tie releases sharing them.** Auto-confirm needs artist and title each at `AUTO_CONFIRM_NAME_FLOOR`; cover and bio matches need name equality; a free-text miss isn't "none".
 - **Claims stamped on start and cleared on success stick.** Every terminal path decides the flag; refs hold the id, not a boolean. grep: `useRef\(false\)`
-- **A request refused because work runs is lost.** `queueIfBusy` runs one follow-up; `forceTrackPass` is a parameter the forced run applies itself. grep: `runSync\(|clearSyncWatermark`
+- **A request refused because work runs is lost.** `queueIfBusy` runs one follow-up; the forced run applies `forceTrackPass`; a writer of tag inputs runs `renormalizeAlbum`. grep: `runSync\(|clearSyncWatermark`
 - **Queue invariants hold at every writer.** `normalizeShuffleOrder` before any index (restore too); restore uses state-only `restoreQueue`, `resume()` errors on null `streamUrl`. grep: `shuffleOrder\[.*\]!`
 - **A walk that stops at the first known item trusts the order.** `newest` isn't add order, so a quick sync stops only after a page of stored albums, and runs full when none is stored.
 - **A paging loop bounded only by the server is unbounded.** `fetchAllAlbums` caps offset; reads feeding a capped list carry the cap (`loadGenreSeedTracks` needs `limit`). grep: `while \(true\)`
 - **Clearing a cache on refetch blanks the screen.** Keep loaded entries, drop gone ids; cap bytes not entries; Rust scales portraits (`artist_image.rs`). grep: `\.clear\(\)`
-- **Filter in SQL; a retried rejected write assumes it never landed.** `useScrobbleFlush` re-reads the row; timestamp once per play.
+- **Filter in SQL; delete only what landed.** A retried rejected write assumes it never landed (`useScrobbleFlush` re-reads the row); a crash report is deleted on send, not read (`clear_crash_report`).
 - **Partial delete from an ordered table needs a renumber.** `playlist_tracks.position` gaps; `resolveResumeIndex` follows ids; `playlist_append_tracks` is one transaction. grep: `MAX\(position\)`
 - **Keychain reads: once, and retried.** Pass the credential as a param; a locked store at autostart is transient (retry ladder + Try again). grep: `keychain\.get|get_credential|retry: false`
-- **A skip fast-path freezes columns only it writes.** `songExists` probes three ids; `healTracksFts` reindexes missing tracks; watermark `server_version`/`last_scan_at`/`song_count` and resume via `tracks_read_scan`.
-- **A server-assigned id is a cache, not an identity.** `planTrackIdRemap` pairs by `file_path`, `remap_track_ids` carries keyed rows, all album upserts use `writeAlbumTracks`. grep: `insertTracksBatch\(|SET id = `
+- **A skip fast-path freezes columns only it writes.** `songExists` probes three ids, an unfinished forced pass stays marked (`trackPassPendingKey`); `healTracksFts` reindexes; resume via `tracks_read_scan`.
+- **A server-assigned id is a cache, not an identity.** `planTrackIdRemap` pairs by `file_path` in album, then across (`carryAcrossAlbums`); a stale id listed elsewhere moved. grep: `insertTracksBatch\(|SET id = `
 - **Per-statement conflict handling decides per statement.** `OR IGNORE` moved children onto a refused row; `OR REPLACE` resets unnamed columns; `writeFileGenres` deletes the diff. grep: `INSERT OR REPLACE`
 - **Errors keep their code.** Every envelope failure throws `SubsonicError`; `checkEnvelope` records 40/44 per server; flush drops 70, breaks on 40/41/50. grep: `throw new Error\(.*error\?\.message`
 - **Effects and queries must gate on what they use.** An effect bailing on an unfilled ref never runs (`useMeasuredElement`); local queries don't wait on the network credential; repairs mark the id first.
 - **Keys must name their owner.** Scroll memory keyed by sort alone shared offsets (`scrollMemoryKey`); only shared `QK.*` keys can be invalidated or prefetched. grep: `useScrollMemory\(|queryKey: \[`
 - **A source that failed hasn't said "none".** Fetchers reject on timeout, 5xx, locked key store, retired key; only every source answering records a miss; `"cleared"` marks cached none. grep: `\.catch\(\(\) => null\)`
+- **A permanent refusal retried as an outage loops forever.** Last.fm's Pro-only 403 (error 33) left 1600 albums due every launch; `getApiKey` treats a refused key as none.
 - **A write updating one copy leaves others stale.** List every copy of the column: RQ keys, session stores, `refreshAliasReads`, `loadSettings` after import. grep: `UPDATE (albums|artists|tracks) SET`
 - **Ties in `ORDER BY`/`GROUP BY` pick arbitrarily.** Every `LIMIT` needs a total order ending on id; `ROW_NUMBER()`/`MIN()` over bare columns; a tagged year dates the edition (`reissueSql`). grep(rs): `GROUP BY`
 - **A sum over rows keyed wider than the fact overcounts.** `track_tags` has a row per source; sum over distinct `(track_id, canonical_id, kind)`; damp by every genre carried. grep: `(SUM|COUNT)\((sw|tt)\.`
-- **Identifiers need normalized, owner-keyed compares.** `LOWER(TRIM())` both sides, `sqlNorm` = `sqlNormExpression`, per spelling group (`tagMatchKey`), `creditedArtistKeys`. grep: `REPLACE\(REPLACE\(TRIM`
-- **Every mirrored read is scoped by `server_id` from the row.** `purgeServerData` before the `servers` delete; caps apply after the server filter; Home and genre counts take the active server. grep: `AS MATERIALIZED`
+- **Identifiers need normalized, owner-keyed compares.** `LOWER(TRIM())` both sides, `sqlNorm` = `sqlNormExpression`, spellings (`tagMatchKey`, `getManualMappings`), `creditedArtistKeys`. grep: `REPLACE\(REPLACE\(TRIM`
+- **Every mirrored read is scoped by `server_id` from the row.** `purge_server` takes rows and `servers` row as one; caps follow the server filter; Home and genre counts use the active server. grep: `AS MATERIALIZED`
 - **Process-wide state answers for servers it never saw.** Key breakers, cover URLs, caches by server; ignore re-opens in a cooldown; a refusal isn't evidence (`TransportStalledError`). grep: `Failures\+\+`
 - **A secret outlives its row, and leaks into errors.** Roll back the keychain write; `logger.ts` and `boundedFetch` redact; covers are always `cover://`. grep: `[?&][a-zA-Z_]+=\$\{[^}]*(key|token)`
 - **A 2xx body isn't the type you asked for.** `classify_stream_response` checks the head (Subsonic errors ride 200); check redirects before following (`https_only_redirects`). grep(rs): `::load_from_memory|image::load`
 - **A stand-in for a missing measurement must be neutral.** No ReplayGain peak means no cap, so every source ends in a limiter (`gain.rs`) and carries its own gain from sample one. grep: `Math\.(min|max)\([^)]*\?\?`
 - **An empty read and a broken button look the same.** Play paths use `loadAlbumTracksForPlay` and report failure; refused saves say why in the bottom notice, never only the console. grep: `\.catch\(\(\) => \{?\s*set`
 - **A lookup miss skipped with `continue` deletes data.** Deleting a genre clears every `canonical_id` table; missing nodes go to unmapped (`resolveGenreTags`). grep: `DELETE FROM album_genres`
-- **Invalid-intermediate multi-writes are Rust transactions.** The TS pool has no connection affinity; only `migrations.ts` may `BEGIN`; create smart playlists with their tracks. grep: `"BEGIN"`
+- **Invalid-intermediate multi-writes are Rust transactions.** The TS pool has no connection affinity, migration blocks too (`apply_migration_block`); create smart playlists with their tracks. grep: `"BEGIN"`
 - **Row types fail whole reads or miss builders.** A non-`Option` field over a nullable column emptied a view (grep(rs): `^\s+\w+: (String|i64|f64),$`); `replayGainFromRow` is the one builder. grep: `artworkRef:`
 - **SQL NULL traps.** `x NOT IN (...)` is never true for NULL (guard `x IS NULL OR`); NULL sorts first (`x IS NULL, x ASC`); text `REPLACE` over JSON hits every string (`genre_carry.rs`).
 
@@ -83,13 +84,13 @@ Classes a sweep test guards have no entry: see `src/lib/*Guard.test.ts`, `server
 - **Router and saved-row state must resync.** A router value in `useState` never follows (`useCoverPickerDialogs(album.id)`); a copied saved-row field describes that row. grep: `useState\((searchParams|params)`
 - **`null` for pending, absent and failed paints one blank.** Name pending, hooks return `error`, views render it first (`LoadError`); a refetch with rows isn't loading; `keepPreviousData` where the old answer is fair.
 - **A prerequisite gate has three states.** Pending, failed, absent: use `CredentialGate`/`CredentialNotice`; an error path must not build values that can throw (`pingFailureMessage`). grep: `new URL\(`
-- **Partial opt-out of the `input, button` base rule keeps what it forgot.** Box-shadow, radius, `text-align: center` (open: scoped base rule or `.btn-bare`). grep(css): `background: none`
+- **Partial opt-out of the `input, button` base rule keeps what it forgot.** Box-shadow, radius, `text-align: center`; use `.btn-bare`, no `!important` resets. grep(css): `background: none`
 - **CSS geometry traps.** A hit-area halo grows away from neighbours; a pseudo-element overlay breaks on variable shapes; a `display: contents` cell that renders `null` shifts columns. grep(css): `inset: -|subgrid`
-- **Callers reaching past a shared entry point skip its setting.** Every radio start goes through `useStartRadio`. grep: `getState\(\).startRadio\(`
+- **Callers reaching past a shared entry point skip its rule.** Every radio start goes through `useStartRadio`; Home's "heard" is `TRACK_HEARD_SQL` (offline queue too). grep: `getState\(\).startRadio\(`
 - **A shuffle with a constant seed repeats.** Seed per mount (`useVaultPicks`), store the pick per seed (For You); `sampleFromHead` has no unshuffled seed. grep: `seededShuffle\(|sampleFromHead\(`
 - **State about one subject dies with it.** Store which option was chosen (`sleepTimerMinutes`), not that one was; popup sub-modes live in the popup (`TrackContextMenu`).
 - **Narrow columns and `vh` can't show what they hold.** Playback errors get a full-width row (`BottomNotices`); check fixed columns against 560 less the player bar; scroll, don't clip. grep(css): `flex: 0 0 [0-9]+px`
-- **Geometry in TS drifts from CSS.** Measure from the DOM, pass `paddingStart`/`paddingEnd`; remeasure virtualizers on a new estimate; an A-Z scrubber scans every album.
+- **Geometry in TS drifts from CSS.** Card grids read it off `CardGridProbe`; pass `paddingStart`/`paddingEnd`; remeasure on new estimates; A-Z scrubbers scan all albums. grep: `CARD_MIN|(GRID|COL|ROW)_GAP`
 - **A polled position jumps on seek.** `useSeekBar` drops easing on `isJump`; `useScrobble` sums only steps within wall time. grep: `s\.elapsed\)`
 
 ## Testing

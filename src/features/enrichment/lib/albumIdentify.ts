@@ -12,6 +12,7 @@ import {
   searchReleaseGroups,
 } from "../../../clients/musicbrainz";
 import { errorMessage } from "../../../lib/errorMessage";
+import { stripTrailingBrackets } from "../../../lib/matchText";
 import {
   type LocalAlbum,
   type MatchBreakdown,
@@ -20,7 +21,6 @@ import {
   type RankedCandidate,
   rankCandidates,
 } from "./fuzzyMatch";
-import { stripTrailingBrackets } from "./titleSimilarity";
 import type { LocalTrack } from "./trackComparison";
 
 export type AutoDecision = "auto_confirmed" | "not_found" | "ambiguous" | "needs_review" | "error";

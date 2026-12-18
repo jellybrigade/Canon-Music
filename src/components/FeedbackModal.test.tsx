@@ -97,6 +97,28 @@ describe("FeedbackModal", () => {
     expect(vi.mocked(boundedFetch).mock.calls[0]?.[2]).toEqual({ headersTimeoutMs: UPLOAD_TIMEOUT_MS });
   });
 
+  it("tells its owner a send succeeded, so a crash report is deleted only then", async () => {
+    const onSent = vi.fn();
+    render(<FeedbackModal onClose={vi.fn()} onSent={onSent} />);
+    fireEvent.change(document.querySelector(".feedback-textarea")!, { target: { value: "Love it" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
+  });
+
+  it("does not report a failed send as sent", async () => {
+    vi.mocked(boundedFetch).mockImplementationOnce(() => Promise.resolve(new Response(null, { status: 500 })));
+    const onSent = vi.fn();
+    render(<FeedbackModal onClose={vi.fn()} onSent={onSent} />);
+    fireEvent.change(document.querySelector(".feedback-textarea")!, { target: { value: "Love it" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => expect(screen.getByText("Send failed, try again")).toBeInTheDocument());
+    expect(onSent).not.toHaveBeenCalled();
+  });
+
   it("does not close a later report once this one was closed by hand", async () => {
     vi.useFakeTimers();
     try {

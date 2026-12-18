@@ -8,10 +8,11 @@
 
 .album-bio-wrap {
   position: relative;
+  --album-bio-line-height: 1.6;
 }
 
 .album-bio-wrap--clamped {
-  max-height: 1.4rem;
+  max-height: calc(var(--text-md) * var(--album-bio-line-height));
   overflow: hidden;
   -webkit-mask-image: linear-gradient(to bottom, black 60%, transparent 100%);
   mask-image: linear-gradient(to bottom, black 60%, transparent 100%);
@@ -20,7 +21,7 @@
 .album-bio {
   font-size: var(--text-md);
   color: var(--text-secondary);
-  line-height: 1.6;
+  line-height: var(--album-bio-line-height);
   margin: 0;
 }
 

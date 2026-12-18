@@ -1,6 +1,6 @@
 import { isSameCoverAlbum } from "../features/covers/lib/coverMatch";
 import type { ItunesAlbum } from "../features/releaseDates/lib/itunesAlbums";
-import { isSameArtist } from "../features/releaseDates/lib/releaseMatch";
+import { isSameArtist, strictKey } from "../features/releaseDates/lib/releaseMatch";
 import { cappedSet } from "../lib/boundedCache";
 import { fetchItunesArtistAlbums, searchItunesArtists } from "./itunesCatalog";
 
@@ -24,9 +24,10 @@ async function readCatalog(artist: string): Promise<Catalog> {
   };
 }
 
-// Only a complete read is kept; a failed or partial one is read again next time.
+// Only a complete read is kept; a failed or partial one is read again next time. Keyed like
+// `isSameArtist` compares, so spellings it can't tell apart share one read.
 function artistCatalog(artist: string): Promise<Catalog> {
-  const key = artist.toLowerCase();
+  const key = strictKey(artist);
   const cached = catalogs.get(key);
   if (cached !== undefined) return cached;
   const read = readCatalog(artist);

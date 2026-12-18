@@ -1,15 +1,16 @@
 import { AlertCircle, CheckCircle } from "lucide-react";
 import { useRef, useState } from "react";
 import { getFanartApiKey, setFanartApiKey } from "../../clients/fanart";
-import { getApiKey as loadLastfmApiKey, setApiKey as setLastfmApiKey } from "../../clients/lastfm";
+import { getStoredApiKey as loadLastfmApiKey, setApiKey as setLastfmApiKey } from "../../clients/lastfm";
 import { getDb } from "../../db";
 import { useApiKeyField } from "../../hooks/useApiKeyField";
 import { useBoolSetting, useSetting } from "../../hooks/useSetting";
-import { keychain } from "../../lib/keychain";
 import type { Server } from "../../types/server";
 import { CanonIcon } from "../../ui/CanonIcon";
 import { SettingRow } from "../settings/components/SettingRow";
-import { importSettingsFile } from "../settings/lib/settingsBackup";
+import { warnIfLastfmKeyNeedsPro } from "../settings/lib/lastfmProKey";
+import { importFailureMessage, importSettingsFile } from "../settings/lib/settingsBackup";
+import { saveNewServer } from "./saveNewServer";
 import { type AuthMethod, type ConnectionFields, useConnectionTest } from "./useConnectionTest";
 import "../settings/components/SettingsView.css";
 import "./Wizard.css";
@@ -44,21 +45,27 @@ export function Wizard({ onSuccess }: Props) {
   const [altUrl, setAltUrl] = useState("");
 
   // Step 3 fields (optional setup)
-  const lastfmKeyField = useApiKeyField({ load: loadLastfmApiKey, save: setLastfmApiKey });
+  const lastfmKeyField = useApiKeyField({
+    load: loadLastfmApiKey,
+    save: setLastfmApiKey,
+    onSaved: (key, forget) => void warnIfLastfmKeyNeedsPro(key, forget),
+  });
   const fanartKeyField = useApiKeyField({ load: getFanartApiKey, save: setFanartApiKey });
   const [autoCheck, setAutoCheck] = useBoolSetting("updates.auto_check", false);
   const [intervalMin, setIntervalMin] = useSetting("updates.auto_check_interval_min", "60");
   const [autoRefresh, setAutoRefresh] = useBoolSetting("tags.auto_refresh", true);
   const [stalenessDays, setStalenessDays] = useSetting("tags.staleness_days", "30");
-  const [importState, setImportState] = useState<"idle" | "done" | "error">("idle");
+  const [importState, setImportState] = useState<{ status: "idle" | "done" } | { status: "error"; message: string }>({
+    status: "idle",
+  });
   const importInputRef = useRef<HTMLInputElement>(null);
 
   async function handleImportSettings(file: File) {
     try {
       await importSettingsFile(file);
-      setImportState("done");
-    } catch {
-      setImportState("error");
+      setImportState({ status: "done" });
+    } catch (e) {
+      setImportState({ status: "error", message: importFailureMessage(e) });
     }
   }
 
@@ -102,26 +109,8 @@ export function Wizard({ onSuccess }: Props) {
     setSaving(true);
     setSaveError("");
     try {
-      const id = crypto.randomUUID();
-      await keychain.set(`canon.server.${id}`, "credential", JSON.stringify(testedCredential));
-      try {
-        const db = await getDb();
-        const trimmedAltUrl = altUrl.trim().replace(/\/+$/, "") || null;
-        await db.execute(
-          `INSERT INTO servers (id, type, url, alt_url, display_name, username) VALUES (?, 'navidrome', ?, ?, ?, ?)`,
-          [id, url.trim().replace(/\/+$/, ""), trimmedAltUrl, displayName.trim(), username.trim()],
-        );
-        const rows = await db.select<Server[]>("SELECT * FROM servers WHERE id = ?", [id]);
-        const server = rows[0];
-        if (!server) throw new Error("Failed to load saved server");
-        onSuccess(server);
-      } catch (err) {
-        // The id is freshly minted, so a failure here leaves a credential in the
-        // OS keychain that no row will ever reference again. Retrying mints
-        // another id, so without this every failed attempt strands another copy.
-        await keychain.delete(`canon.server.${id}`, "credential").catch(() => {});
-        throw err;
-      }
+      const db = await getDb();
+      onSuccess(await saveNewServer(db, { url, altUrl, displayName, username }, testedCredential));
     } catch (err) {
       setSaveError(errorMessage(err));
       setSaving(false);
@@ -381,8 +370,10 @@ export function Wizard({ onSuccess }: Props) {
                     e.target.value = "";
                   }}
                 />
-                {importState === "done" && <span className="settings-hint">Imported.</span>}
-                {importState === "error" && <span className="settings-hint">Import failed.</span>}
+                {importState.status === "done" && <span className="settings-hint">Imported.</span>}
+                {importState.status === "error" && (
+                  <span className="settings-hint settings-hint-error">{importState.message}</span>
+                )}
               </div>
             </section>
 

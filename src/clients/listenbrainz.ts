@@ -1,4 +1,4 @@
-import { awaitHostBudget, type HostBudget, makeHostBudget } from "../lib/hostBudget";
+import { awaitHostBudget, type HostBudget, holdOffHost, makeHostBudget } from "../lib/hostBudget";
 import { boundedNativeFetch } from "./boundedFetch";
 
 const LISTENBRAINZ_API = "https://api.listenbrainz.org/1";
@@ -42,7 +42,7 @@ function cooldownMs(res: Response): number {
 async function getList(budget: HostBudget, url: string, init: RequestInit = {}): Promise<JsonObject[]> {
   await awaitHostBudget(budget);
   const res = await boundedNativeFetch(url, init);
-  if (res.status === 429) budget.cooldownUntil = Date.now() + cooldownMs(res);
+  if (res.status === 429) holdOffHost(budget, cooldownMs(res));
   if (!res.ok) throw new Error(`ListenBrainz returned ${res.status}`);
   const body: unknown = await res.json();
   if (!Array.isArray(body)) throw new Error("ListenBrainz sent an unreadable answer");

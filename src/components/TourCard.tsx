@@ -1,15 +1,13 @@
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { Calendar, Info } from "lucide-react";
-import { memo, useEffect, useState } from "react";
-import type { BandsintownEvent } from "../clients/bandsintown";
+import { memo, useState } from "react";
+import type { TourDates } from "../features/enrichment/hooks/useTourDates";
+import { LoadError } from "./LoadError";
 import "./TourCard.css";
+import { openExternalUrl } from "../lib/openExternalUrl";
 
 interface Props {
   artistName: string;
-  enabled: boolean;
-  loading: boolean;
-  events: BandsintownEvent[];
-  onEnable: () => void;
+  tour: TourDates;
 }
 
 function isoToParts(iso: string): { month: string; day: string; weekday: string; time: string } | null {
@@ -30,16 +28,22 @@ function isoToParts(iso: string): { month: string; day: string; weekday: string;
 
 const TOUR_LIMIT = 5;
 
-export const TourCard = memo(function TourCard({ artistName, enabled, loading, events, onEnable }: Props) {
+// Keyed on the artist so each artist's list starts collapsed from its first paint.
+export const TourCard = memo(function TourCard({ artistName, tour }: Props) {
+  return <TourCardBody key={artistName} tour={tour} />;
+});
+
+function TourCardBody({ tour }: { tour: TourDates }) {
   const [showAll, setShowAll] = useState(false);
-  useEffect(() => {
-    setShowAll(false);
-  }, [artistName]);
+  const { enabled, events, error } = tour;
+  const loading = tour.isLoading;
 
   const visible = showAll ? events : events.slice(0, TOUR_LIMIT);
   const hidden = Math.max(0, events.length - visible.length);
+  const isFailed = error !== null && events.length === 0;
 
-  if (enabled && !loading && events.length === 0) return null;
+  if (!tour.isSettingLoaded) return null;
+  if (enabled && !loading && !isFailed && events.length === 0) return null;
 
   return (
     <div className="tour-card">
@@ -61,10 +65,12 @@ export const TourCard = memo(function TourCard({ artistName, enabled, loading, e
             </span>
           </div>
           <p className="tour-card-prompt-desc">Optional. Loads concerts for the current artist via Bandsintown.</p>
-          <button className="tour-card-enable-btn" onClick={onEnable}>
+          <button className="tour-card-enable-btn" onClick={tour.enable}>
             Enable
           </button>
         </div>
+      ) : isFailed ? (
+        <LoadError title="Couldn't load tour dates" error={error} onRetry={tour.retry} />
       ) : (
         <>
           {loading && events.length === 0 && <p className="tour-card-empty">Loading…</p>}
@@ -77,13 +83,13 @@ export const TourCard = memo(function TourCard({ artistName, enabled, loading, e
                   <li
                     key={`${ev.datetime}-${ev.venueName}-${idx}`}
                     className={`tour-card-item${ev.url ? " tour-card-item--link" : ""}`}
-                    onClick={() => ev.url && openUrl(ev.url).catch(() => {})}
+                    onClick={() => ev.url && void openExternalUrl(ev.url)}
                     role={ev.url ? "button" : undefined}
                     tabIndex={ev.url ? 0 : undefined}
                     onKeyDown={
                       ev.url
                         ? (e) => {
-                            if (e.key === "Enter") openUrl(ev.url).catch(() => {});
+                            if (e.key === "Enter") void openExternalUrl(ev.url);
                           }
                         : undefined
                     }
@@ -121,4 +127,4 @@ export const TourCard = memo(function TourCard({ artistName, enabled, loading, e
       )}
     </div>
   );
-});
+}

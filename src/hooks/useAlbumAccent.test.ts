@@ -105,6 +105,29 @@ describe("useAlbumAccent", () => {
     expect(useAlbumBrowseSessionStore.getState().getRows("year|", 0)).toBe(untouched);
   });
 
+  it("writes the color into Home's cached recommendation and pins without refetching them", async () => {
+    const recommended = { id: ALBUM_ID, server_id: SERVER_ID, name: "Loveless", accent_color: null };
+    const pinnedAlbums = [
+      { id: ALBUM_ID, server_id: SERVER_ID, name: "Loveless", accent_color: null },
+      { id: "srv-a:alb2", server_id: SERVER_ID, name: "Isn't Anything", accent_color: null },
+    ];
+    queryClient.setQueryData(QK.recommendedSpotlight("srv-a:seed"), recommended);
+    queryClient.setQueryData(QK.pins(SERVER_ID), { artists: [], albums: pinnedAlbums });
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+
+    renderHook(() => useAlbumAccent(ALBUM_ID, null, ART_URL, SERVER_ID), { wrapper });
+    await waitFor(() =>
+      expect(queryClient.getQueryData<typeof recommended>(QK.recommendedSpotlight("srv-a:seed"))?.accent_color).toBe(
+        COLOR,
+      ),
+    );
+
+    const pins = queryClient.getQueryData<{ albums: typeof pinnedAlbums }>(QK.pins(SERVER_ID));
+    expect(pins?.albums.map((album) => album.accent_color)).toEqual([COLOR, null]);
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: QK.albumById(ALBUM_ID, SERVER_ID) });
+  });
+
   it("decodes the cover once across a revisit that reads the stored color back", async () => {
     const first = renderHook(() => useAlbumAccent(ALBUM_ID, null, ART_URL, SERVER_ID), { wrapper });
     await waitFor(() => expect(storedAccent()).toBe(COLOR));

@@ -41,12 +41,12 @@
   box-shadow: none;
 }
 
-/* ── Card grid ── */
+/* ── Card grid ── (see ui/CardGrid.css) */
 .playlist-card-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
-  gap: var(--space-md);
-  padding: 0 var(--space-md);
+  --card-grid-min: 160px;
+  --card-grid-column-gap: var(--space-md);
+  --card-grid-row-gap: var(--space-md);
+  --card-grid-inset: var(--space-md);
 }
 
 .playlist-card {
@@ -308,4 +308,8 @@
 .playlist-inline-btn:hover:not(:disabled) {
   border-color: var(--accent);
   color: var(--text-primary);
+}
+
+div.playlist-card {
+  cursor: default;
 }

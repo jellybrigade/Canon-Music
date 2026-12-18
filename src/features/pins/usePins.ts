@@ -1,7 +1,9 @@
 import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
 import { getDb } from "../../db";
+import { errorMessage } from "../../lib/errorMessage";
 import { QK } from "../../lib/queryKeys";
+import { useDismissibleNoticeStore } from "../../store/dismissibleNotice";
 import { type Pins, type PinTarget, readPins, setPinned } from "./pins";
 
 export function usePins(serverId: string | undefined) {
@@ -13,12 +15,17 @@ export function usePins(serverId: string | undefined) {
   });
 }
 
+/** Never rejects: a refused save says why in the bottom notice, so every pin control can fire and forget. */
 export function useSetPinned() {
   const queryClient = useQueryClient();
   return useCallback(
     async (target: PinTarget, isPinned: boolean) => {
       try {
         await setPinned(await getDb(), target, isPinned);
+      } catch (err) {
+        const what = isPinned ? "Couldn't pin" : "Couldn't unpin";
+        console.error(`pins: ${what}`, err);
+        useDismissibleNoticeStore.getState().report(`${what}: ${errorMessage(err)}`);
       } finally {
         await queryClient.invalidateQueries({ queryKey: QK.pinsAll() });
       }

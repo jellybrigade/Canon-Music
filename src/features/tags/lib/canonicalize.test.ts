@@ -210,15 +210,6 @@ describe("findCanonicalSync", () => {
     expect(result).toEqual({ node: hipHop, matchType: "exact" });
   });
 
-  it("prefers a saved mapping over an exact key match", () => {
-    const hipHop = node({ id: "hh", name: "Hip Hop" });
-    const other = node({ id: "other", name: "Something Else" });
-    const tree = buildTree([hipHop, other]);
-    const mappings = new Map([["Hip Hop:genre", "other"]]);
-    const result = findCanonicalSync("Hip Hop", "genre", tree, mappings);
-    expect(result).toEqual({ node: other, matchType: "mapping" });
-  });
-
   it("falls back to cross-type match when no same-kind node exists", () => {
     const lofi = node({ id: "lofi", name: "Lo-Fi", type: "mood" });
     const tree = buildTree([lofi]);
@@ -330,18 +321,35 @@ describe("findCanonicalSync", () => {
     expect(findCanonicalSync(raw, "genre", tree).node).toBe(genre);
   });
 
+  it("walks a kind's nodes once, however many tags miss an exact match", () => {
+    const tree = buildTree([
+      node({ id: "sw", name: "Synthwave" }),
+      node({ id: "sg", name: "Shoegaze" }),
+      node({ id: "dp", name: "Dream Pop" }),
+    ]);
+    const genres = tree.nodesByKind.get("genre") ?? [];
+    let nodeReads = 0;
+    const countedGenres = new Proxy(genres, {
+      get(target, property, receiver) {
+        if (typeof property === "string" && /^\d+$/.test(property)) nodeReads++;
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    tree.nodesByKind.set("genre", countedGenres);
+
+    expect(findCanonicalSync("Synthwav", "genre", tree).node?.id).toBe("sw");
+    expect(findCanonicalSync("seen live", "genre", tree).node).toBeNull();
+    expect(findCanonicalSync("seen live", "genre", tree).node).toBeNull();
+    expect(findCanonicalSync("Shoegazer", "genre", tree).node?.id).toBe("sg");
+
+    expect(nodeReads).toBe(genres.length);
+  });
+
   it("breaks a spacing tie by id rather than by tree order", () => {
     const spaced = node({ id: "hyper-techno", name: "Hyper Techno" });
     const joined = node({ id: "hypertechno", name: "Hypertechno" });
     expect(findCanonicalSync("Hy Pertechno", "genre", buildTree([joined, spaced])).node).toBe(spaced);
     expect(findCanonicalSync("Hy Pertechno", "genre", buildTree([spaced, joined])).node).toBe(spaced);
-  });
-
-  it("resolves a mapping to null when the mapped id no longer exists in the tree", () => {
-    const tree = buildTree([node({ id: "hh", name: "Hip Hop" })]);
-    const mappings = new Map([["Old Tag:genre", "deleted-id"]]);
-    const result = findCanonicalSync("Old Tag", "genre", tree, mappings);
-    expect(result).toEqual({ node: null, matchType: "mapping" });
   });
 });
 
@@ -398,5 +406,44 @@ describe("getCanonTree (bundled data smoke)", () => {
     for (const n of tree.nodes) {
       expect(tree.byId.get(n.id)).toBe(n);
     }
+  });
+});
+
+describe("getCanonTree (user nodes)", () => {
+  async function treeWithUserRows(rows: unknown[]) {
+    vi.resetModules();
+    vi.doMock("../../../db", () => ({ getDb: async () => ({ select: async () => rows }) }));
+    const { getCanonTree: freshGetCanonTree } = await import("./canonicalize");
+    return freshGetCanonTree();
+  }
+
+  it("files each user node under its type's section", async () => {
+    const tree = await treeWithUserRows([
+      { id: "u-genre", name: "User Genre", type: "genre", canonical_key: "", parent_ids: "[]" },
+      { id: "u-desc", name: "User Descriptor", type: "descriptor", canonical_key: "", parent_ids: "[]" },
+      { id: "u-scene", name: "User Scene", type: "scenes-and-movements", canonical_key: "", parent_ids: "[]" },
+      { id: "u-other", name: "User Other", type: "mood", canonical_key: "", parent_ids: "[]" },
+    ]);
+    expect(["u-genre", "u-desc", "u-scene", "u-other"].map((id) => tree.byId.get(id)?.sections)).toEqual([
+      ["genres"],
+      ["descriptors"],
+      ["scenes-and-movements"],
+      [],
+    ]);
+  });
+
+  it("reads a user node with unreadable parents as a root instead of failing the whole tree", async () => {
+    const tree = await treeWithUserRows([
+      { id: "u-bad-json", name: "Bad Json", type: "genre", canonical_key: "", parent_ids: "{not json" },
+      { id: "u-not-list", name: "Not A List", type: "genre", canonical_key: "", parent_ids: '{"a":1}' },
+      { id: "u-mixed", name: "Mixed", type: "genre", canonical_key: "", parent_ids: '["rock", 7]' },
+      { id: "u-ok", name: "Fine", type: "genre", canonical_key: "", parent_ids: '["rock"]' },
+    ]);
+    expect(["u-bad-json", "u-not-list", "u-mixed", "u-ok"].map((id) => tree.byId.get(id)?.parents)).toEqual([
+      [],
+      [],
+      [],
+      ["rock"],
+    ]);
   });
 });

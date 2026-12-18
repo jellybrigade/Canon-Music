@@ -154,9 +154,10 @@ export interface AppViewProps {
   feedbackOpen: boolean;
   setFeedbackOpen: React.Dispatch<React.SetStateAction<boolean>>;
   crashReport: string | null;
-  setCrashReport: React.Dispatch<React.SetStateAction<string | null>>;
+  dismissCrashReport: () => void;
+  crashReportSent: () => void;
   pendingUpdate: Update | null;
-  setPendingUpdate: React.Dispatch<React.SetStateAction<Update | null>>;
+  dismissPendingUpdate: () => void;
   remoteNotice: RemoteNotice | null;
   dismissRemoteNotice: () => Promise<void>;
 

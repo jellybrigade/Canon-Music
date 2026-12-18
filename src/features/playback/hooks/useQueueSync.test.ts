@@ -96,6 +96,8 @@ function resetPlayerState() {
     currentTrack: null,
     queue: [],
     queueIndex: -1,
+    isShuffled: false,
+    shuffleOrder: [],
     isPlaying: false,
     elapsed: 0,
   });
@@ -252,6 +254,36 @@ describe("useQueueSync restore", () => {
     expect(usePlayerStore.getState().currentTrack?.id).toBe("srv-a:t2");
   });
 
+  it("resumes the restored track at the server's saved position", async () => {
+    setRestoreOnStartup("true");
+    seedTrack("t1");
+    seedTrack("t2");
+    vi.mocked(getPlayQueue).mockResolvedValue(
+      savedQueue({ trackIds: ["t1", "t2"], currentId: "t2", positionMs: 83_000 }),
+    );
+
+    renderSync(swc());
+    await tick();
+
+    expect(usePlayerStore.getState().currentTrack?.id).toBe("srv-a:t2");
+    expect(usePlayerStore.getState().elapsed).toBe(83);
+  });
+
+  it("starts at the top when the server's saved current track is not in the restored queue", async () => {
+    setRestoreOnStartup("true");
+    seedTrack("t1");
+    seedTrack("t2");
+    vi.mocked(getPlayQueue).mockResolvedValue(
+      savedQueue({ trackIds: ["t1", "t2"], currentId: "ghost", positionMs: 83_000 }),
+    );
+
+    renderSync(swc());
+    await tick();
+
+    expect(usePlayerStore.getState().queueIndex).toBe(0);
+    expect(usePlayerStore.getState().elapsed).toBe(0);
+  });
+
   // Guard at the top of the async chain reads store state once at mount; a local restore that
   // lands during the network + DB round trip must win the race rather than get overwritten.
   it("does not clobber a currentTrack set while the restore is in flight", async () => {
@@ -277,6 +309,54 @@ describe("useQueueSync restore", () => {
     });
 
     expect(usePlayerStore.getState().currentTrack?.id).toBe("srv-a:local");
+  });
+
+  it("drops a saved queue that arrives after switching to another server", async () => {
+    setRestoreOnStartup("true");
+    seedTrack("t1");
+    let resolveFirstServer!: (v: SavedPlayQueue | null) => void;
+    vi.mocked(getPlayQueue).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveFirstServer = resolve;
+        }),
+    );
+
+    const { rerender } = renderSync(swc());
+    await tick();
+    rerender({ v: swc({ ...SRV, id: "srv-b" }) });
+    await tick();
+
+    await act(async () => {
+      resolveFirstServer(savedQueue({ trackIds: ["t1"] }));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(usePlayerStore.getState().queue).toEqual([]);
+    expect(usePlayerStore.getState().currentTrack).toBeNull();
+  });
+
+  it("drops a saved queue that arrives after unmount", async () => {
+    setRestoreOnStartup("true");
+    seedTrack("t1");
+    let resolveQueue!: (v: SavedPlayQueue | null) => void;
+    vi.mocked(getPlayQueue).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveQueue = resolve;
+        }),
+    );
+
+    const { unmount } = renderSync(swc());
+    await tick();
+    unmount();
+
+    await act(async () => {
+      resolveQueue(savedQueue({ trackIds: ["t1"] }));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(usePlayerStore.getState().queue).toEqual([]);
   });
 
   it("does not restore twice across a rerender that keeps the same server id", async () => {
@@ -331,6 +411,38 @@ describe("useQueueSync debounced save", () => {
       12500,
       undefined,
     ]);
+  });
+
+  it("sends a shuffled queue to the server in play order", async () => {
+    const [t1, t2, t3] = [makeTrack("srv-a:t1"), makeTrack("srv-a:t2"), makeTrack("srv-a:t3")];
+    usePlayerStore.setState({
+      isPlaying: true,
+      currentTrack: t3,
+      queue: [t1, t2, t3],
+      isShuffled: true,
+      shuffleOrder: [2, 0, 1],
+      queueIndex: 0,
+    });
+
+    renderSync(swc());
+    await tick(10_000);
+
+    expect(vi.mocked(savePlayQueue).mock.calls[0]?.[3]).toEqual(["t3", "t1", "t2"]);
+  });
+
+  it("resends the queue in the new play order when shuffle is turned on", async () => {
+    const [t1, t2, t3] = [makeTrack("srv-a:t1"), makeTrack("srv-a:t2"), makeTrack("srv-a:t3")];
+    usePlayerStore.setState({ isPlaying: true, currentTrack: t1, queue: [t1, t2, t3], queueIndex: 0 });
+
+    renderSync(swc());
+    await tick(10_000);
+    act(() => {
+      usePlayerStore.setState({ isShuffled: true, shuffleOrder: [0, 2, 1] });
+    });
+    await tick(10_000);
+
+    expect(savePlayQueue).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(savePlayQueue).mock.calls[1]?.[3]).toEqual(["t1", "t3", "t2"]);
   });
 
   it("logs a save the server never took instead of leaving it unhandled", async () => {
@@ -464,6 +576,26 @@ describe("useQueueSync immediate save on visibility change / unload", () => {
     });
 
     expect(savePlayQueue).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends a shuffled queue in play order when the tab becomes hidden", async () => {
+    const [t1, t2, t3] = [makeTrack("srv-a:t1"), makeTrack("srv-a:t2"), makeTrack("srv-a:t3")];
+    usePlayerStore.setState({
+      isPlaying: true,
+      currentTrack: t2,
+      queue: [t1, t2, t3],
+      isShuffled: true,
+      shuffleOrder: [1, 2, 0],
+      queueIndex: 0,
+    });
+
+    renderSync(swc());
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+
+    expect(vi.mocked(savePlayQueue).mock.calls[0]?.[3]).toEqual(["t2", "t3", "t1"]);
   });
 
   it("does nothing when visibility changes to visible", async () => {

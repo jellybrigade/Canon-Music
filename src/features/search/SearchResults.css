@@ -6,6 +6,10 @@
   flex-direction: column;
   gap: var(--space-lg);
   position: relative; /* offsetParent for each virtualized section's scrollMargin */
+  /* Result grids (see ui/CardGrid.css); each list sets its own --card-grid-min. */
+  --card-grid-column-gap: var(--space-2xs);
+  --card-grid-row-gap: var(--space-2xs);
+  --card-grid-inset: 0px;
 }
 
 .search-empty {
@@ -44,21 +48,15 @@
 }
 
 .search-artist-list {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-  gap: var(--space-2xs);
+  --card-grid-min: 180px;
 }
 
 .search-album-list {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-  gap: var(--space-2xs);
+  --card-grid-min: 260px;
 }
 
 .search-track-list {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-  gap: var(--space-2xs);
+  --card-grid-min: 300px;
 }
 
 .search-album-row,
@@ -86,9 +84,15 @@
   border: none;
 }
 
+.search-album-row:active,
+.search-track-row:active,
+.search-artist-row:active {
+  background: var(--bg-hover-strong);
+}
+
 .search-album-thumb {
-  width: 46px;
-  height: 46px;
+  width: var(--art-thumb-md);
+  height: var(--art-thumb-md);
   border-radius: var(--radius-sm);
   background: var(--bg-card);
   flex-shrink: 0;
@@ -107,8 +111,8 @@
 }
 
 .search-track-thumb {
-  width: 32px;
-  height: 32px;
+  width: var(--art-thumb-xs);
+  height: var(--art-thumb-xs);
   border-radius: var(--radius-sm);
   background: var(--bg-card);
   flex-shrink: 0;
@@ -159,8 +163,8 @@
 }
 
 .search-artist-icon {
-  width: 36px;
-  height: 36px;
+  width: var(--art-thumb-sm);
+  height: var(--art-thumb-sm);
   border-radius: 50%;
   background: var(--bg-card);
   flex-shrink: 0;
@@ -183,7 +187,7 @@
   background: none;
   border: none;
   box-shadow: none;
-  padding: 0.25em 0.5em;
+  padding: var(--space-2xs) var(--space-xs);
   font-size: var(--text-base);
   color: var(--accent);
   cursor: pointer;
@@ -193,4 +197,8 @@
 .search-show-all:hover {
   border: none;
   color: var(--accent-hover);
+}
+
+.search-show-all:active {
+  opacity: var(--opacity-85);
 }

@@ -45,6 +45,18 @@ describe("parseSmartFilters", () => {
     expect(parsed.genreMode).toBe("include");
   });
 
+  it("replaces numeric fields that are not numbers, so the query never binds NaN", () => {
+    const parsed = parseSmartFilters(
+      JSON.stringify({ limit: "50", yearFrom: "1990", yearTo: {}, minPlayCount: null, sort: 3, titleContains: 5 }),
+    );
+    expect(parsed).toEqual(DEFAULT_SMART_FILTERS);
+  });
+
+  it("keeps numeric fields that are numbers", () => {
+    const parsed = parseSmartFilters(JSON.stringify({ limit: 20, yearFrom: 1990, yearTo: 1999, minPlayCount: 3 }));
+    expect(parsed).toEqual({ ...DEFAULT_SMART_FILTERS, limit: 20, yearFrom: 1990, yearTo: 1999, minPlayCount: 3 });
+  });
+
   it("replaces a non-string name", () => {
     expect(parseSmartFilters(JSON.stringify({ name: 7 }))!.name).toBe("");
   });

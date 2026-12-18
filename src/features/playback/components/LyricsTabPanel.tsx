@@ -1,6 +1,7 @@
 import { RefreshCw } from "lucide-react";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { LrcLine } from "../../../clients/lrclib";
+import { LoadError } from "../../../components/LoadError";
 import type { LyricsOverride } from "../hooks/useLyrics";
 import { usePlayerStore } from "../store/player";
 import "./LyricsTabPanel.css";
@@ -9,6 +10,8 @@ interface LyricsTabPanelProps {
   lyricsLines: LrcLine[] | null;
   lyricsPlain: string | null;
   lyricsLoading: boolean;
+  lyricsError: Error | null;
+  onRetryLyrics: () => void;
   lyricsOffsetMs: number;
   lyricsSearchOpen: boolean;
   lyricsSearchArtist: string;
@@ -40,6 +43,8 @@ export function LyricsTabPanel({
   lyricsLines,
   lyricsPlain,
   lyricsLoading,
+  lyricsError,
+  onRetryLyrics,
   lyricsOffsetMs,
   lyricsSearchOpen,
   lyricsSearchArtist,
@@ -205,6 +210,8 @@ export function LyricsTabPanel({
             ))
           ) : lyricsPlain ? (
             <pre className="lyrics-plain">{lyricsPlain}</pre>
+          ) : lyricsError ? (
+            <LoadError title="Couldn't reach lyrics services" error={lyricsError} onRetry={onRetryLyrics} />
           ) : (
             <p className="now-playing-empty">No lyrics found.</p>
           )}

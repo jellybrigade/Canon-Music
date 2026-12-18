@@ -1,26 +1,23 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getDb } from "../../../db";
 import { refreshAllSettings, storeSetting } from "../../../hooks/useSetting";
+import { errorMessage } from "../../../lib/errorMessage";
+import { isSessionStateKey } from "../../../lib/sessionStateKeys";
 import { usePlayerStore } from "../../playback/store/player";
 
-// Session state and per-server caches, not preferences: restoring them from an older file
-// would bring back a stale queue or radio, or rerun the genre tree carry.
-const STATE_KEYS = new Set([
-  "queue_state",
-  "radio_active",
-  "radio_seed",
-  "radio_mode",
-  "radio_label",
-  "genre_tree_version",
-]);
-const STATE_KEY_PREFIXES = ["server."];
 // Left behind by builds that kept the key here; a backup is a plain file, and keys live in the keychain.
 const LEGACY_SECRET_KEYS = new Set(["lastfm.api_key"]);
 
 function isPreference(key: string): boolean {
-  return (
-    !STATE_KEYS.has(key) && !LEGACY_SECRET_KEYS.has(key) && !STATE_KEY_PREFIXES.some((prefix) => key.startsWith(prefix))
-  );
+  // Session state restored from an older file would bring back a stale queue or radio, or rerun the genre tree carry.
+  return !isSessionStateKey(key) && !LEGACY_SECRET_KEYS.has(key);
+}
+
+const NOT_A_BACKUP = "This file is not a Canon settings backup.";
+
+/** One wording for every place that imports a backup. */
+export function importFailureMessage(error: unknown): string {
+  return `Import failed: ${errorMessage(error)}`;
 }
 
 export async function readSettingsBackup(): Promise<string> {
@@ -34,14 +31,24 @@ export async function readSettingsBackup(): Promise<string> {
 }
 
 export async function restoreSettingsBackup(text: string): Promise<void> {
-  const parsed: unknown = JSON.parse(text);
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    throw new Error("This file is not a Canon settings backup.");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error(NOT_A_BACKUP);
   }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error(NOT_A_BACKUP);
+  }
+  const preferences: [string, string][] = [];
   for (const [key, value] of Object.entries(parsed)) {
-    if (typeof value === "string" && isPreference(key)) {
-      await storeSetting(key, value);
+    if (typeof value !== "string") {
+      throw new Error(`The setting "${key}" is not text, so nothing was imported.`);
     }
+    if (isPreference(key)) preferences.push([key, value]);
+  }
+  for (const [key, value] of preferences) {
+    await storeSetting(key, value);
   }
 }
 

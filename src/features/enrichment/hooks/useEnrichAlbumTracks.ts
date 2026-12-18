@@ -1,5 +1,5 @@
 /**
- * On album open, fetches Last.fm track tags for stale tracks, then re-runs normalizeAlbum so
+ * On album open, fetches Last.fm track tags for stale tracks, then re-runs album normalization so
  * radio and album genres see them. Gated by `tags.enrich_tracks`; failures are silent.
  */
 
@@ -12,8 +12,9 @@ import { parseStalenessDays } from "../../../lib/numberSetting";
 import { QK } from "../../../lib/queryKeys";
 import { useTrackListSessionStore } from "../../../store/trackListSessionStore";
 import { isArtistNameTag } from "../../tags/lib/artistNameTag";
-import { findCanonicalSync, getCanonTree } from "../../tags/lib/canonicalize";
-import { normalizeAlbum } from "../../tags/lib/tagNormalize";
+import { findCanonicalSync, getCanonTree, tagMatchKey } from "../../tags/lib/canonicalize";
+import { getManualMappings } from "../../tags/lib/manualMappings";
+import { renormalizeAlbum } from "../../tags/lib/tagNormalize";
 
 // Module-level dedupe: one enrichment run per album at a time across all mounts.
 const inFlight = new Map<string, Promise<void>>();
@@ -40,13 +41,13 @@ async function enrichAlbumTracks(albumId: string, albumArtist: string, staleDays
   const staleTracks = tracks.filter((t) => t.tags_enriched_at === null || t.tags_enriched_at < staleThreshold);
   if (staleTracks.length === 0) return;
 
-  // Load canon tree + manual mappings once for the whole album run.
-  const tree = await getCanonTree();
-  type MappingRow = { raw_value: string; canonical_id: string; kind: string };
-  const manualRows = await db.select<MappingRow[]>(
-    "SELECT raw_value, canonical_id, kind FROM tag_mappings WHERE source = 'manual'",
-  );
-  const manualMap = new Map(manualRows.map((r) => [`${r.raw_value}:${r.kind}`, r.canonical_id]));
+  // Keyed like album normalization, so a decision on one spelling covers the tag however Last.fm spells it.
+  const [tree, manualGenres, manualMoods] = await Promise.all([
+    getCanonTree(),
+    getManualMappings("genre"),
+    getManualMappings("mood"),
+  ]);
+  const manualByKind = { genre: manualGenres, mood: manualMoods };
 
   let anySucceeded = false;
 
@@ -70,7 +71,7 @@ async function enrichAlbumTracks(albumId: string, albumArtist: string, staleDays
     ].filter(({ raw }) => !isArtistNameTag(raw, [track.artist, track.album_artist, albumArtist]));
 
     for (const { raw, kind } of allTags) {
-      const manualId = manualMap.get(`${raw}:${kind}`);
+      const manualId = manualByKind[kind].get(tagMatchKey(raw));
       // Skip tags the user explicitly ignored.
       if (manualId === "__ignored__") continue;
       let canonId: string | null = null;
@@ -97,7 +98,7 @@ async function enrichAlbumTracks(albumId: string, albumArtist: string, staleDays
   if (!anySucceeded) return;
 
   // Re-run album normalization so consensus promotion + album_genres reflect new track tags.
-  await normalizeAlbum(albumId);
+  await renormalizeAlbum(albumId);
 }
 
 export function useEnrichAlbumTracks(albumId: string, albumArtist: string) {

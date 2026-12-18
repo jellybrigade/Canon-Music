@@ -2,6 +2,7 @@ import { md5 } from "js-md5";
 import { noteEnvelope } from "../lib/credentialRejections";
 import { latestWrite } from "../lib/latestWrite";
 import type { ReleaseDateParts } from "../lib/releaseDate";
+import { openSubsonicExtensionsKey } from "../lib/sessionStateKeys";
 import { apiPost, callSubsonicVoid, checkEnvelope, SubsonicError } from "./navidromeTransport";
 import { buildAuthParams, type NavidromeCredential, normalizeUrl } from "./navidromeUrls";
 
@@ -522,7 +523,7 @@ export async function fetchAndStoreOpenSubsonicExtensions(
     const { getDb } = await import("../db");
     const db = await getDb();
     await db.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", [
-      `server.opensub_extensions.${serverId}`,
+      openSubsonicExtensionsKey(serverId),
       JSON.stringify(extensions),
     ]);
     return extensions;
@@ -539,7 +540,7 @@ export async function getStoredOpenSubsonicExtensions(serverId: string): Promise
     const { getDb } = await import("../db");
     const db = await getDb();
     const rows = await db.select<{ value: string }[]>("SELECT value FROM settings WHERE key = ?", [
-      `server.opensub_extensions.${serverId}`,
+      openSubsonicExtensionsKey(serverId),
     ]);
     if (!rows[0]) return null;
     return JSON.parse(rows[0].value) as string[];

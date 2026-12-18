@@ -19,15 +19,17 @@ import { PinMenuItem } from "../features/pins/components/PinMenuItem";
 import type { RadioMode } from "../features/playback/store/playerTypes";
 import { StartRadioSubmenu } from "../features/radio/components/StartRadioSubmenu";
 import { useArtistImageMap } from "../hooks/useArtistImageCache";
-import { useMeasuredElement } from "../hooks/useMeasuredElement";
+import { useCardGridGeometry } from "../hooks/useCardGridGeometry";
 import { useScrollMemory } from "../hooks/useScrollMemory";
 import type { ServerWithCredential } from "../hooks/useServer";
 import { useSetting } from "../hooks/useSetting";
 import { parseStalenessDays } from "../lib/numberSetting";
 import { plural } from "../lib/plural";
 import type { ArtistRow } from "../types/library";
+import { CardGridProbe } from "../ui/CardGridProbe";
 import { ContextMenu } from "../ui/ContextMenu";
 import { CardGridSkeleton } from "../ui/Skeleton";
+import "../components/AlbumGrid.css";
 
 /** Lazily triggers portrait enrichment once a grid tile scrolls into view, so artists
  * never opened individually still get one. A null component, not a card hook, so the
@@ -59,10 +61,6 @@ function LazyPortraitEnrich({
   return null;
 }
 
-const PADDING = 20;
-const COL_GAP = 16;
-const ROW_GAP = 24;
-const CARD_MIN = 190;
 const CARD_IMAGE_SIZE = 300;
 
 interface Props {
@@ -108,15 +106,15 @@ export function ArtistGrid({
   const staleDays = parseStalenessDays(staleDaysStr);
   const staleCutoff = Date.now() - staleDays * 24 * 60 * 60 * 1000;
 
-  // The scroller below is rendered only once there are artists, so it has to be measured on
-  // attach rather than from an effect - see useMeasuredElement.
-  const { ref: containerRef, attach: attachContainer, width: containerWidth } = useMeasuredElement<HTMLDivElement>();
-
-  const available = containerWidth > 0 ? containerWidth - PADDING * 2 : 0;
-  const cols = Math.max(1, Math.floor((available + COL_GAP) / (CARD_MIN + COL_GAP)));
-  const cardWidth = available > 0 ? (available - COL_GAP * (cols - 1)) / cols : CARD_MIN;
-  const rowHeight = Math.round(cardWidth) + ROW_GAP;
-  const rowCount = Math.ceil(artists.length / cols);
+  const containerRef = useRef<HTMLDivElement>(null);
+  // The grid is rendered only once there are artists; its probe reads the geometry on attach.
+  const { attachProbe, geometry } = useCardGridGeometry();
+  // No rows until the grid is laid out: guessing a size first would mount rows for the wrong one.
+  const cols = geometry?.columnCount ?? 0;
+  const cardHeight = Math.round(geometry?.cardWidth ?? 0);
+  const rowHeight = cardHeight + (geometry?.rowGap ?? 0);
+  const padding = geometry?.inset ?? 0;
+  const rowCount = cols > 0 ? Math.ceil(artists.length / cols) : 0;
 
   // Padding declared to the virtualizer, not added to each row's `top` by hand, so its
   // offsets stay in the same coordinate space as the rows painted (see known-issues).
@@ -125,8 +123,8 @@ export function ArtistGrid({
     getScrollElement: () => containerRef.current,
     estimateSize: () => rowHeight,
     overscan: 3,
-    paddingStart: PADDING,
-    paddingEnd: PADDING,
+    paddingStart: padding,
+    paddingEnd: padding,
   });
 
   useScrollMemory(containerRef, "artists", rowCount > 0);
@@ -157,9 +155,7 @@ export function ArtistGrid({
   }
 
   if (artists.length === 0 && isLoading) {
-    return (
-      <CardGridSkeleton count={18} minWidth={CARD_MIN} gap={COL_GAP} padding={PADDING} round label="Loading artists" />
-    );
+    return <CardGridSkeleton count={18} className="album-card-grid" round label="Loading artists" />;
   }
 
   if (artists.length === 0) {
@@ -175,23 +171,20 @@ export function ArtistGrid({
 
   return (
     <>
-      <div ref={attachContainer} className="album-grid-scroller">
+      <div ref={containerRef} className="album-grid-scroller album-card-grid">
         <div style={{ height: `${virtualizer.getTotalSize()}px`, position: "relative" }}>
+          <CardGridProbe probeRef={attachProbe} />
           {virtualizer.getVirtualItems().map((virtualRow) => {
             const rowStart = virtualRow.index * cols;
             const rowArtists = artists.slice(rowStart, rowStart + cols);
             return (
               <div
                 key={virtualRow.key}
+                className="card-grid-row"
                 style={{
-                  position: "absolute",
                   top: `${virtualRow.start}px`,
-                  left: `${PADDING}px`,
-                  right: `${PADDING}px`,
-                  height: `${Math.round(cardWidth)}px`,
-                  display: "grid",
+                  height: `${cardHeight}px`,
                   gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
-                  gap: `${COL_GAP}px`,
                 }}
               >
                 {rowArtists.map((artist) => (

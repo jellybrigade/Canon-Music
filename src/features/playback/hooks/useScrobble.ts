@@ -25,8 +25,9 @@ export function useScrobble(track: CurrentTrack | null, serverWithCred: ServerWi
   const playStartedAt = usePlayerStore((s) => s.playStartedAt);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const elapsed = usePlayerStore((s) => s.elapsed);
-  const [minSecondsRaw] = useSetting("scrobble.min_seconds", "240");
-  const [thresholdPctRaw] = useSetting("scrobble.threshold_percent", "50");
+  const [minSecondsRaw, , isMinSecondsLoaded] = useSetting("scrobble.min_seconds", "240");
+  const [thresholdPctRaw, , isThresholdLoaded] = useSetting("scrobble.threshold_percent", "50");
+  const areThresholdsLoaded = isMinSecondsLoaded && isThresholdLoaded;
   const minElapsedS = Math.max(0, parseNumberOr(minSecondsRaw, 0));
   const fraction = Math.max(0, Math.min(100, parseNumberOr(thresholdPctRaw, 50))) / 100;
 
@@ -67,7 +68,7 @@ export function useScrobble(track: CurrentTrack | null, serverWithCred: ServerWi
     listened.lastElapsed = elapsed;
     listened.lastPolledAt = now;
 
-    if (!track || scrobbedRef.current) return;
+    if (!track || scrobbedRef.current || !areThresholdsLoaded) return;
 
     const duration = track.duration ?? null;
     const thresholdMet =
@@ -109,7 +110,7 @@ export function useScrobble(track: CurrentTrack | null, serverWithCred: ServerWi
         }
         scrobbedRef.current = false;
       });
-  }, [track, elapsed, minElapsedS, fraction]);
+  }, [track, elapsed, minElapsedS, fraction, areThresholdsLoaded]);
 }
 
 // Isolated in its own leaf so the 5x/second elapsed tick doesn't re-render App's large tree.

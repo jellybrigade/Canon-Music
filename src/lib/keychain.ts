@@ -1,8 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 
 /**
- * Mirrors `SECRET_STORE_UNAVAILABLE` in `src-tauri/src/keychain.rs`; marks failures that
- * clear on their own (secret store not up yet, collection still locked) and is stripped before display.
+ * Mirrors `SECRET_STORE_UNAVAILABLE` in `src-tauri/src/keychain.rs` (`keychain.test.ts` compares them); marks
+ * failures that clear on their own (secret store not up yet, collection still locked) and is stripped before display.
  */
 export const SECRET_STORE_UNAVAILABLE = "secret-store-unavailable: ";
 

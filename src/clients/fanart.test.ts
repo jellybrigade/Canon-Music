@@ -27,6 +27,23 @@ describe("fetchFanartTvImageByMbid", () => {
     await expect(fetchFanartTvImageByMbid("mbid-1", "key")).resolves.toBe("https://img/thumb.jpg");
   });
 
+  it("skips entries whose url isn't an https string", async () => {
+    vi.mocked(tauriFetch).mockImplementation(async () =>
+      jsonResponse(200, {
+        artistthumb: [{ url: 42 }, { url: "javascript:alert(1)" }, {}, "junk"],
+        artistbackground: [{ url: "http://img/bg.jpg" }, { url: "https://img/bg.jpg" }],
+      }),
+    );
+
+    await expect(fetchFanartTvImageByMbid("mbid-1", "key")).resolves.toBe("https://img/bg.jpg");
+  });
+
+  it("returns null when no entry carries a usable url", async () => {
+    vi.mocked(tauriFetch).mockImplementation(async () => jsonResponse(200, { artistthumb: { url: "https://x" } }));
+
+    await expect(fetchFanartTvImageByMbid("mbid-1", "key")).resolves.toBeNull();
+  });
+
   it("returns null when fanart.tv has no entry for the artist", async () => {
     vi.mocked(tauriFetch).mockImplementation(async () => jsonResponse(404, {}));
 

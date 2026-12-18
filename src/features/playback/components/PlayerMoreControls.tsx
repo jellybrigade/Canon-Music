@@ -2,6 +2,7 @@ import { Cast, Headphones, MoreHorizontal, Timer } from "lucide-react";
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { useOverlayAbove } from "../../../ui/keyboardOwners";
 import { useClickOutside } from "../../../ui/useClickOutside";
+import { useSleepTimerCountdown } from "../hooks/useSleepTimerCountdown";
 import { popoverAbove } from "../lib/popoverAbove";
 import { usePlayerStore } from "../store/player";
 import { VolumeControl } from "./VolumeControl";
@@ -11,19 +12,11 @@ interface Props {
   onOpenTimer: (anchor: HTMLElement) => void;
   onOpenCast: (anchor: HTMLElement) => void;
   onNowPlaying: () => void;
-  timerLabel: string;
   isTimerActive: boolean;
   castDeviceName: string | null;
 }
 
-export function PlayerMoreControls({
-  onOpenTimer,
-  onOpenCast,
-  onNowPlaying,
-  timerLabel,
-  isTimerActive,
-  castDeviceName,
-}: Props) {
+export function PlayerMoreControls({ onOpenTimer, onOpenCast, onNowPlaying, isTimerActive, castDeviceName }: Props) {
   const isOverlayAbove = useOverlayAbove();
   const [menuPosition, setMenuPosition] = useState<{ right: number; bottom: number } | null>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -76,7 +69,6 @@ export function PlayerMoreControls({
         <PlayerMoreMenu
           menuRef={menuRef}
           position={menuPosition}
-          timerLabel={timerLabel}
           isTimerActive={isTimerActive}
           castDeviceName={castDeviceName}
           onOpenTimer={() => handOff(onOpenTimer)}
@@ -94,7 +86,6 @@ export function PlayerMoreControls({
 interface MenuProps {
   menuRef: RefObject<HTMLDivElement | null>;
   position: { right: number; bottom: number };
-  timerLabel: string;
   isTimerActive: boolean;
   castDeviceName: string | null;
   onOpenTimer: () => void;
@@ -105,7 +96,6 @@ interface MenuProps {
 function PlayerMoreMenu({
   menuRef,
   position,
-  timerLabel,
   isTimerActive,
   castDeviceName,
   onOpenTimer,
@@ -113,6 +103,7 @@ function PlayerMoreMenu({
   onNowPlaying,
 }: MenuProps) {
   const sleepTimerEndOfTrack = usePlayerStore((s) => s.sleepTimerEndOfTrack);
+  const timerLabel = useSleepTimerCountdown();
   // The countdown text trails the timer by an effect, so it can't be what says "Off".
   const timerState = sleepTimerEndOfTrack ? "End of track" : isTimerActive ? timerLabel || "On" : "Off";
 

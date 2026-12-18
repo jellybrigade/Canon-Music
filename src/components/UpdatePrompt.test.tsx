@@ -77,3 +77,22 @@ describe("UpdatePrompt", () => {
     expect(onDismiss).not.toHaveBeenCalled();
   });
 });
+
+describe("UpdatePrompt changelog", () => {
+  it("skips malformed releases and still lists the valid ones", async () => {
+    const releases = [
+      { tag_name: 49, body: "## Added\n- Wrong" },
+      { tag_name: "v0.49.0", body: null },
+      { tag_name: "v0.48.9", body: "## Fixed\n- Real fix" },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(new Response(JSON.stringify(releases), { status: 200 }))),
+    );
+
+    render(<UpdatePrompt update={update} onDismiss={vi.fn()} />);
+
+    expect(await screen.findByText("Real fix")).toBeInTheDocument();
+    expect(screen.queryByText("Wrong")).not.toBeInTheDocument();
+  });
+});

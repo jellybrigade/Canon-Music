@@ -96,11 +96,10 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       if (!renderer) {
         runtime.activeTarget = new LocalTarget();
         set({ castDevice: null });
-        // Restore local playback at the parked position.
+        // Restore local playback at the parked position. It rides the load: a seek after it finds no player yet.
         if (currentTrack && streamUrl) {
           try {
-            await runtime.activeTarget.load(streamUrl, currentTrack, replayGainFor(currentTrack, get()));
-            if (elapsed > 0) await runtime.activeTarget.seek(elapsed);
+            await runtime.activeTarget.load(streamUrl, currentTrack, replayGainFor(currentTrack, get()), elapsed);
             if (isPlaying) startElapsedTimer();
             // load() starts audio on every target. Writing isPlaying: false without telling
             // the target would leave a paused player audibly playing on the new one.
@@ -341,12 +340,13 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     },
 
     prev: async () => {
-      const { queue, queueIndex, elapsed, isShuffled, shuffleOrder, error, currentTrack } = get();
+      const { queue, queueIndex, elapsed, isShuffled, shuffleOrder, error, currentTrack, streamUrl } = get();
       if (queue.length === 0) return;
       const restart = elapsed > PREV_RESTART_THRESHOLD_S;
       // Restarting the track the engine already holds is a seek, not a load: playTrack would
-      // re-fetch and re-decode the whole file for something the sink can do instantly. A failed track has no sink, so that still reloads.
-      if (restart && currentTrack && !error) {
+      // re-fetch and re-decode the whole file for something the sink can do instantly. A failed or
+      // never-loaded (restored) track has no sink, so that still reloads.
+      if (restart && currentTrack && !error && streamUrl) {
         await get().seek(0);
         return;
       }
@@ -380,8 +380,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       }
       // A session restored from queue_state has never loaded into the engine; resuming anyway
       // left the store claiming to play with position stuck at 0, past the stall watchdog's recovery.
+      // It loads at elapsed, the position the session was saved at.
       if (!streamUrl) {
-        get().retryCurrent();
+        void playTrack(currentTrack, false, get().elapsed);
         return;
       }
       runtime.pauseRequestedDuringLoad = false;
@@ -433,9 +434,16 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     },
 
     seek: async (seconds: number) => {
-      runtime.seekGen++;
+      const seekGen = ++runtime.seekGen;
+      const previousElapsed = get().elapsed;
       set({ elapsed: seconds });
-      await runtime.activeTarget.seek(seconds);
+      try {
+        await runtime.activeTarget.seek(seconds);
+      } catch (e) {
+        console.error("Seek failed:", e);
+        // Playback never left the old position; the bar shouldn't claim otherwise until the next poll.
+        if (runtime.seekGen === seekGen) set({ elapsed: previousElapsed });
+      }
     },
 
     setStreamUrlFor: (fn) => {

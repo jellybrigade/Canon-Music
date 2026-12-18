@@ -81,11 +81,11 @@ describe("WaveformBackfillRow", () => {
     expect(screen.queryByText(/Couldn't start extracting/)).toBeNull();
   });
 
-  it("offers Stop while extracting", async () => {
+  it("offers Stop while extracting, leaving the count to the activity ring", async () => {
     seedTracks(["srv:a"]);
     renderRow();
     act(() => useWaveformBackfillStore.setState({ progress: { done: 1, total: 4 } }));
-    expect(screen.getByText("Extracting… 1 / 4")).toBeTruthy();
+    expect(screen.queryByText(/1 \/ 4/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Stop" }));
     expect(stopWaveformBackfill).toHaveBeenCalledTimes(1);
   });

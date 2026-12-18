@@ -48,9 +48,8 @@ export function WaveformBackfillRow({
     );
   };
 
-  const hint = progress
-    ? `Extracting… ${progress.done} / ${progress.total}`
-    : (startError ?? countText(isPending, isError, missingCount));
+  // While running, the activity ring holds the count; Stop alone says it's running.
+  const hint = progress ? null : (startError ?? countText(isPending, isError, missingCount));
 
   return (
     <SettingRow

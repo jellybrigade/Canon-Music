@@ -31,6 +31,13 @@ export function trackGenres(
 
 export type RawSourcesByCanonicalId = Map<string, Array<{ raw_value: string; source: string }>>;
 
+/** A genre chip's tooltip: every tag spelling behind it and its source. */
+export function rawSourcesTitle(rawSources: RawSourcesByCanonicalId, canonicalId: string | null): string | undefined {
+  const sources = canonicalId === null ? [] : (rawSources.get(canonicalId) ?? []);
+  if (sources.length === 0) return undefined;
+  return sources.map((r) => `"${r.raw_value}" (${r.source === "server" ? "file" : r.source})`).join(", ");
+}
+
 type TrackTagGenreRow = { track_id: string; raw_value: string; canonical_id: string | null; source: string };
 
 /** Each track's genre rows, file genres first in the file's order. */

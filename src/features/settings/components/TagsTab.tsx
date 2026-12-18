@@ -3,7 +3,7 @@ import { useCallback } from "react";
 import { getFanartApiKey, setFanartApiKey } from "../../../clients/fanart";
 import {
   getMinTagCount,
-  getApiKey as loadLastfmApiKey,
+  getStoredApiKey as loadLastfmApiKey,
   setApiKey as setLastfmApiKey,
   setMinTagCount,
 } from "../../../clients/lastfm";
@@ -16,8 +16,10 @@ import { ARTIST_AUTO_SELECT_SETTING, DEFAULT_ARTIST_AUTO_SELECT_SCORE } from "..
 import { identifyUnidentifiedAlbum } from "../../enrichment/lib/identifyAndSaveAlbum";
 import { UNIDENTIFIED_PREDICATE } from "../../enrichment/lib/identityStore";
 import { useRapToHipHop } from "../../tags/hooks/useTagMappings";
-import { normalizeAlbum } from "../../tags/lib/tagNormalize";
+import { beginPullRun } from "../../tags/lib/pullRun";
+import { renormalizeAlbum } from "../../tags/lib/tagNormalize";
 import { useTagsStore } from "../../tags/store/tags";
+import { warnIfLastfmKeyNeedsPro } from "../lib/lastfmProKey";
 import { SettingRow } from "./SettingRow";
 
 interface Props {
@@ -46,7 +48,8 @@ export function TagsTab({ searchQuery, serverId, hideTagBadge, setHideTagBadge }
   const lastfmKeyField = useApiKeyField({
     load: loadLastfmApiKey,
     save: setLastfmApiKey,
-    onSaved: async () => {
+    onSaved: async (key, forget) => {
+      void warnIfLastfmKeyNeedsPro(key, forget);
       await queryClient.invalidateQueries({ queryKey: QK.artistEnrichmentAll() });
       await queryClient.invalidateQueries({ queryKey: QK.artistPopularTracksAll() });
       await queryClient.invalidateQueries({ queryKey: QK.artistEssentialAlbumsAll() });
@@ -74,57 +77,64 @@ export function TagsTab({ searchQuery, serverId, hideTagBadge, setHideTagBadge }
     queryFn: getMinFolksonomyCount,
   });
 
-  const pullProgress = useTagsStore((s) => s.pullProgress);
-  const setPullProgress = useTagsStore((s) => s.setPullProgress);
+  const isPullRunning = useTagsStore((s) => s.isPullRunning);
   const { data: lastRefreshedAt, refetch: refetchLastRefreshed } = useLastRefreshed();
 
   const handleRefreshAll = useCallback(async () => {
-    const db = await getDb();
-    const unmatched = serverId
-      ? await db.select<{ id: string }[]>(
-          `SELECT a.id FROM albums a
-           LEFT JOIN album_identity ON album_identity.album_id = a.id
-           WHERE a.server_id = ? AND (album_identity.album_id IS NULL OR (${UNIDENTIFIED_PREDICATE}))
-           ORDER BY a.name, a.id`,
-          [serverId],
-        )
-      : [];
-    if (serverId && unmatched.length > 0) {
-      setPullProgress({ done: 0, total: unmatched.length });
-      let done = 0;
-      for (const { id } of unmatched) {
-        try {
-          await identifyUnidentifiedAlbum(db, { albumId: id, serverId });
-        } catch (e) {
-          console.warn(`MusicBrainz identify of album ${id} failed`, e);
+    const run = beginPullRun();
+    const { report } = run;
+    try {
+      const db = await getDb();
+      const unmatched = serverId
+        ? await db.select<{ id: string }[]>(
+            `SELECT a.id FROM albums a
+             LEFT JOIN album_identity ON album_identity.album_id = a.id
+             WHERE a.server_id = ? AND (album_identity.album_id IS NULL OR (${UNIDENTIFIED_PREDICATE}))
+             ORDER BY a.name, a.id`,
+            [serverId],
+          )
+        : [];
+      if (serverId && unmatched.length > 0) {
+        report(0, unmatched.length);
+        let done = 0;
+        for (const { id } of unmatched) {
+          if (run.signal.aborted) break;
+          try {
+            await identifyUnidentifiedAlbum(db, { albumId: id, serverId });
+          } catch (e) {
+            console.warn(`MusicBrainz identify of album ${id} failed`, e);
+          }
+          done += 1;
+          report(done, unmatched.length);
         }
-        done += 1;
-        setPullProgress({ done, total: unmatched.length });
+        await queryClient.invalidateQueries({ queryKey: QK.albumIdentityAll() });
+        await queryClient.invalidateQueries({ queryKey: QK.failedLookupAlbums() });
+        await queryClient.invalidateQueries({ queryKey: QK.failedLookupAlbumIds() });
       }
-      await queryClient.invalidateQueries({ queryKey: QK.albumIdentityAll() });
-      await queryClient.invalidateQueries({ queryKey: QK.failedLookupAlbums() });
-      await queryClient.invalidateQueries({ queryKey: QK.failedLookupAlbumIds() });
-    }
+      if (run.signal.aborted) return;
 
-    type FullRow = { id: string; name: string };
-    const albums = await db.select<FullRow[]>("SELECT id, name FROM albums ORDER BY name, id");
-    setPullProgress({ done: 0, total: albums.length });
-    let normalized = 0;
-    for (const album of albums) {
-      try {
-        await normalizeAlbum(album.id);
-      } catch (e) {
-        console.warn("Last.fm sync failed for:", album.name, e);
+      type FullRow = { id: string; name: string };
+      const albums = await db.select<FullRow[]>("SELECT id, name FROM albums ORDER BY name, id");
+      report(0, albums.length);
+      let normalized = 0;
+      for (const album of albums) {
+        if (run.signal.aborted) break;
+        try {
+          await renormalizeAlbum(album.id);
+        } catch (e) {
+          console.warn("Last.fm sync failed for:", album.name, e);
+        }
+        normalized += 1;
+        report(normalized, albums.length);
       }
-      normalized += 1;
-      setPullProgress({ done: normalized, total: albums.length });
-    }
 
-    await queryClient.invalidateQueries({ queryKey: QK.normalizedTagsAll() });
-    void queryClient.invalidateQueries({ queryKey: QK.genreTreeAll() });
-    void refetchLastRefreshed();
-    setPullProgress(null);
-  }, [serverId, refetchLastRefreshed, queryClient, setPullProgress]);
+      await queryClient.invalidateQueries({ queryKey: QK.normalizedTagsAll() });
+      void queryClient.invalidateQueries({ queryKey: QK.genreTreeAll() });
+      void refetchLastRefreshed();
+    } finally {
+      run.end();
+    }
+  }, [serverId, refetchLastRefreshed, queryClient]);
 
   const fl = searchQuery.toLowerCase().trim();
   const show = (...labels: string[]) => !fl || labels.some((l) => l.toLowerCase().includes(fl));
@@ -264,12 +274,12 @@ export function TagsTab({ searchQuery, serverId, hideTagBadge, setHideTagBadge }
               onClick={() => {
                 void handleRefreshAll();
               }}
-              disabled={pullProgress !== null}
+              disabled={isPullRunning}
               title="Identify unmatched albums on MusicBrainz, then re-pull all Last.fm tags"
             >
-              {pullProgress ? `Refreshing… ${pullProgress.done} / ${pullProgress.total}` : "Refresh all now"}
+              {isPullRunning ? "Refreshing…" : "Refresh all now"}
             </button>
-            {lastRefreshedAt && pullProgress === null && (
+            {lastRefreshedAt && !isPullRunning && (
               <span className="settings-hint">
                 Last refreshed {new Date(lastRefreshedAt * 1000).toLocaleDateString()}
               </span>

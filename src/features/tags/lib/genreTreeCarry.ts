@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type Database from "@tauri-apps/plugin-sql";
 import canonTreeData from "../../../assets/canon-tree.json";
 import { QK } from "../../../lib/queryKeys";
+import { SESSION_STATE_KEYS } from "../../../lib/sessionStateKeys";
 import {
   bustCanonTreeCache,
   type CanonTree,
@@ -61,7 +62,9 @@ export function refreshGenreIdReads(queryClient: QueryClient): void {
 
 /** Carries stored genre ids onto a new bundled tree, once per tree version. */
 export async function carryGenreTree(db: Database, queryClient: QueryClient): Promise<void> {
-  const rows = await db.select<{ value: string }[]>("SELECT value FROM settings WHERE key = 'genre_tree_version'");
+  const rows = await db.select<{ value: string }[]>("SELECT value FROM settings WHERE key = ?", [
+    SESSION_STATE_KEYS.genreTreeVersion,
+  ]);
   if (rows[0]?.value === canonTreeData.version) return;
   const renames = planGenreRenames(canonTreeData.renames, await getCanonTree());
   await invoke("carry_genre_renames", { renames, treeVersion: canonTreeData.version });

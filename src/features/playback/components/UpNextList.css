@@ -24,6 +24,10 @@
   outline-offset: -2px;
 }
 
+.now-playing-up-next-row:active {
+  background: var(--tint-3);
+}
+
 .now-playing-up-next-row--active {
   background: var(--tint-3);
 }
@@ -37,7 +41,7 @@
 }
 
 .now-playing-up-next-indicator {
-  width: 12px;
+  display: inline-flex;
   flex-shrink: 0;
   font-size: var(--text-xs);
   color: var(--accent);
@@ -45,8 +49,8 @@
 }
 
 .now-playing-up-next-thumb {
-  width: 44px;
-  height: 44px;
+  width: var(--art-thumb-md);
+  height: var(--art-thumb-md);
   border-radius: var(--radius-sm-md);
   object-fit: cover;
   flex-shrink: 0;
@@ -118,8 +122,12 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 10px;
   flex-shrink: 0;
+}
+
+/* The icon stays in place, hidden, so every row's columns line up. */
+.now-playing-up-next-slot--empty {
+  visibility: hidden;
 }
 
 .now-playing-up-next-loved {

@@ -1,9 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
 import canonTreeData from "../assets/canon-tree.json";
-import { createMigratedTestDb, createTestDb, type FakeDatabase, forkTestDb } from "../test/sqlite";
+import {
+  createMigratedTestDb,
+  createTestDb,
+  type FakeDatabase,
+  forkTestDb,
+  migrateTestDb,
+  testMigrationBlockApplier,
+} from "../test/sqlite";
 import {
   LATEST_SCHEMA_VERSION,
-  type MigrationDb,
+  migrationBlock,
   migrations,
   RYM_ID_RENAMES,
   runMigrations,
@@ -50,20 +57,9 @@ async function createVersionTable(db: FakeDatabase): Promise<void> {
   `);
 }
 
-/**
- * Applies one block and records it, mirroring the runner's own split and duplicate-column
- * swallow, so a partially-migrated db can be handed back to `runMigrations` to finish the job.
- */
+/** Applies one block and records it the way the app does, so a partially-migrated db can be resumed. */
 async function applyBlock(db: FakeDatabase, migration: (typeof migrations)[number]): Promise<void> {
-  for (const statement of splitStatements(migration.sql)) {
-    try {
-      await db.execute(statement);
-    } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
-      if (!message.includes("duplicate column name")) throw e;
-    }
-  }
-  await db.execute("INSERT INTO schema_migrations (version) VALUES (?)", [migration.version]);
+  await testMigrationBlockApplier(db)(migrationBlock(migration));
 }
 
 /** Applies every block up to and including `version`. */
@@ -73,6 +69,16 @@ async function migrateThrough(db: FakeDatabase, version: number): Promise<void> 
     if (migration.version > version) break;
     await applyBlock(db, migration);
   }
+}
+
+async function dbAtVersion(version: number): Promise<FakeDatabase> {
+  const db = createTestDb();
+  await migrateThrough(db, version);
+  return db;
+}
+
+function recordedVersion(db: FakeDatabase): number {
+  return (db.raw.prepare("SELECT MAX(version) AS v FROM schema_migrations").get() as { v: number | null }).v ?? 0;
 }
 
 describe("migration declarations", () => {
@@ -94,6 +100,11 @@ describe("migration declarations", () => {
     }
   });
 
+  it("lets only v23, which re-adds v22's column on purpose, find a column already there", () => {
+    // Anywhere else a duplicate column is a block adding it twice, and must fail it.
+    expect(migrations.filter((m) => migrationBlock(m).allowsDuplicateColumn).map((m) => m.version)).toEqual([23]);
+  });
+
   it("keeps a trigger's body, semicolons and all, as one statement", () => {
     expect(
       splitStatements(`
@@ -112,7 +123,7 @@ describe("migration declarations", () => {
 describe("runMigrations", () => {
   it("takes a fresh database to the latest declared version", async () => {
     const db = createTestDb();
-    await runMigrations(db);
+    await migrateTestDb(db);
 
     const recorded = (
       await db.select<{ version: number }[]>("SELECT version FROM schema_migrations ORDER BY version")
@@ -127,7 +138,7 @@ describe("runMigrations", () => {
     // see known-issues.md "Read-only rusqlite can't own WAL -shm" for what breaks downstream.
     const db = createTestDb();
     const execute = vi.spyOn(db, "execute");
-    await runMigrations(db);
+    await migrateTestDb(db);
     expect(execute.mock.calls[0]?.[0]).toBe("PRAGMA journal_mode=WAL");
   });
 
@@ -135,7 +146,7 @@ describe("runMigrations", () => {
     const db = await createMigratedTestDb();
     const before = schemaSnapshot(db);
 
-    await runMigrations(db);
+    await migrateTestDb(db);
 
     // Only the pragma and the CREATE TABLE IF NOT EXISTS re-run; no migration statement does.
     expect(db.executeCount).toBe(2);
@@ -147,14 +158,14 @@ describe("runMigrations", () => {
   it("migrates from an empty schema_migrations table", async () => {
     const db = createTestDb();
     await db.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY)");
-    await runMigrations(db);
+    await migrateTestDb(db);
     expect(userTables(db)).toContain("albums");
   });
 
   it("resumes from a partially migrated database without replaying earlier blocks", async () => {
     const partial = createTestDb();
     await migrateThrough(partial, 20);
-    await runMigrations(partial);
+    await migrateTestDb(partial);
 
     const baseline = await createMigratedTestDb();
     expect(schemaSnapshot(partial)).toEqual(schemaSnapshot(baseline));
@@ -170,7 +181,7 @@ describe("runMigrations", () => {
     for (const migration of migrations) {
       await applyBlock(ladder, migration);
       const resumed = forkTestDb(ladder);
-      await runMigrations(resumed);
+      await migrateTestDb(resumed);
       expect(schemaSnapshot(resumed), `resumed from v${migration.version}`).toEqual(baseline);
       await resumed.close();
     }
@@ -191,7 +202,7 @@ describe("runMigrations", () => {
        VALUES ('t1', 'genre', 'Hip-Hop', 'lastfm')`,
     );
     await db.execute("INSERT INTO tag_mappings (raw_value, kind, canonical_id) VALUES ('Hip-Hop', 'genre', 'hip-hop')");
-    await runMigrations(db);
+    await migrateTestDb(db);
 
     const vocab = await db.select<{ norm_value: string; album_count: number }[]>(
       "SELECT norm_value, album_count FROM tag_vocab_cache",
@@ -214,7 +225,7 @@ describe("runMigrations", () => {
       INSERT INTO tracks_fts (rowid, id, title, artist, album, genre) VALUES (901, 's1:t1', 'One', '', 'Album', '');
       INSERT INTO tracks_fts (rowid, id, title, artist, album, genre) VALUES (902, 's1:gone', 'Gone', '', 'Album', '');
     `);
-    await runMigrations(db);
+    await migrateTestDb(db);
 
     const rows = db.raw
       .prepare(
@@ -246,7 +257,7 @@ describe("runMigrations", () => {
         ('s1:t3', 'genre', ' Sting ', 'swing', 'lastfm-track'),
         ('s1:t2', 'genre', 'shoegaze', 'shoegaze', 'lastfm');
     `);
-    await runMigrations(db);
+    await migrateTestDb(db);
 
     expect(
       db.raw.prepare("SELECT track_id, raw_value, source FROM track_tags ORDER BY track_id, raw_value").all(),
@@ -268,7 +279,7 @@ describe("runMigrations", () => {
       `INSERT INTO artist_aliases (alias_name, canonical_name) VALUES
          ('Yeezy', 'Ye'), ('Ye', 'Kanye'), ('Kanye', 'Kanye West'), ('Bey', 'Beyonce')`,
     );
-    await runMigrations(db);
+    await migrateTestDb(db);
 
     const rows = await db.select<{ alias_name: string; canonical_name: string }[]>(
       "SELECT alias_name, canonical_name FROM artist_aliases ORDER BY alias_name",
@@ -289,7 +300,7 @@ describe("runMigrations", () => {
       `INSERT INTO artist_aliases (alias_name, canonical_name) VALUES
          ('B', 'A'), ('A', 'B'), ('Z', 'X'), ('X', 'Y'), ('Y', 'Z'), ('Fan', 'Y')`,
     );
-    await runMigrations(db);
+    await migrateTestDb(db);
 
     const rows = await db.select<{ alias_name: string; canonical_name: string }[]>(
       "SELECT alias_name, canonical_name FROM artist_aliases ORDER BY alias_name",
@@ -309,7 +320,7 @@ describe("runMigrations", () => {
     await db.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY)");
     await db.execute("INSERT INTO schema_migrations (version) VALUES (999)");
 
-    await expect(runMigrations(db)).rejects.toBeInstanceOf(SchemaTooNewError);
+    await expect(migrateTestDb(db)).rejects.toBeInstanceOf(SchemaTooNewError);
     expect(userTables(db)).toEqual(["schema_migrations"]);
   });
 
@@ -318,7 +329,7 @@ describe("runMigrations", () => {
     await db.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY)");
     await db.execute("INSERT INTO schema_migrations (version) VALUES (?)", [LATEST + 1]);
 
-    const err = await runMigrations(db).catch((e: unknown) => e);
+    const err = await migrateTestDb(db).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(SchemaTooNewError);
     const tooNew = err as SchemaTooNewError;
     expect(tooNew.found).toBe(LATEST + 1);
@@ -329,7 +340,7 @@ describe("runMigrations", () => {
   it("migrates normally when the recorded version equals the latest declared one", async () => {
     // The guard compares with >, not >=: an up-to-date database is not a too-new one.
     const db = await createMigratedTestDb();
-    await expect(runMigrations(db)).resolves.toBeUndefined();
+    await expect(migrateTestDb(db)).resolves.toBeUndefined();
   });
 
   it("fails loudly on a gapped schema_migrations rather than half-migrating", async () => {
@@ -340,7 +351,7 @@ describe("runMigrations", () => {
     await db.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY)");
     await db.execute("INSERT INTO schema_migrations (version) VALUES (40)");
 
-    await expect(runMigrations(db)).rejects.toThrow(/no such table/);
+    await expect(migrateTestDb(db)).rejects.toThrow(/no such table/);
     expect(userTables(db)).not.toContain("albums");
   });
 
@@ -351,43 +362,41 @@ describe("runMigrations", () => {
     expect(playCounts).toHaveLength(1);
   });
 
-  it("rethrows an Error that is not a duplicate column", async () => {
+  it("hands each pending block to the write transaction and opens none on the pool", async () => {
+    // The pool gives no connection affinity, so a BEGIN sent through it can land on one connection
+    // and the block's statements on another, outside the transaction.
     const db = createTestDb();
-    const broken: MigrationDb = {
-      execute: (query, bindValues) => {
-        if (query.startsWith("CREATE TABLE IF NOT EXISTS tracks"))
-          return Promise.reject(new Error("no such table: nope"));
-        return db.execute(query, bindValues);
-      },
-      select: (query, bindValues) => db.select(query, bindValues),
-    };
-    await expect(runMigrations(broken)).rejects.toThrow("no such table: nope");
+    await migrateThrough(db, 70);
+    const execute = vi.spyOn(db, "execute");
+    const apply = testMigrationBlockApplier(db);
+    const applied: number[] = [];
+    await runMigrations(db, async (block) => {
+      applied.push(block.version);
+      await apply(block);
+    });
+
+    expect(applied).toEqual(migrations.filter((m) => m.version > 70).map((m) => m.version));
+    const transactionControl = execute.mock.calls
+      .map(([sql]) => sql.trim())
+      .filter((sql) => /^(BEGIN|COMMIT|ROLLBACK)\b/i.test(sql));
+    expect(transactionControl).toEqual([]);
+    expect(recordedVersion(db)).toBe(LATEST);
   });
 
-  it("rethrows a plain-string rejection that is not a duplicate column", async () => {
-    // tauri-plugin-sql rejects with a string, not an Error; the harness only ever throws Errors,
-    // so this is the only coverage the String(e) branch gets.
+  it("stops at the first block that fails and reports its error as given", async () => {
+    // The Rust command rejects with a plain string, not an Error.
     const db = createTestDb();
-    const broken: MigrationDb = {
-      execute: (query, bindValues) => {
-        if (query.startsWith("CREATE TABLE IF NOT EXISTS tracks")) return Promise.reject("no such table: nope");
-        return db.execute(query, bindValues);
-      },
-      select: (query, bindValues) => db.select(query, bindValues),
-    };
-    await expect(runMigrations(broken)).rejects.toBe("no such table: nope");
-  });
+    const apply = testMigrationBlockApplier(db);
+    const tried: number[] = [];
+    const failing = runMigrations(db, async (block) => {
+      tried.push(block.version);
+      if (block.version === 3) throw "schema v3: disk I/O error";
+      await apply(block);
+    });
 
-  it("swallows a plain-string duplicate column rejection", async () => {
-    const db = createTestDb();
-    const broken: MigrationDb = {
-      execute: (query, bindValues) => {
-        if (query.includes("ADD COLUMN played_at")) return Promise.reject("duplicate column name: played_at");
-        return db.execute(query, bindValues);
-      },
-      select: (query, bindValues) => db.select(query, bindValues),
-    };
-    await expect(runMigrations(broken)).resolves.toBeUndefined();
+    await expect(failing).rejects.toBe("schema v3: disk I/O error");
+    expect(tried).toEqual([1, 2, 3]);
+    expect(recordedVersion(db)).toBe(2);
   });
 });
 
@@ -575,7 +584,7 @@ describe("RYM genre id renames", () => {
 
   it("carries every stored reference onto the renamed id", async () => {
     const db = await seededAt51();
-    await runMigrations(db);
+    await migrateTestDb(db);
 
     const one = async (sql: string) => (await db.select<Record<string, unknown>[]>(sql))[0];
     expect(await one("SELECT canonical_id FROM tag_mappings WHERE raw_value = 'Punk Rock'")).toEqual({
@@ -598,7 +607,7 @@ describe("RYM genre id renames", () => {
   // A text replace over whole JSON would hit a playlist named "punk" and double up parents.
   it("leaves JSON id lists to the startup carry", async () => {
     const db = await seededAt51();
-    await runMigrations(db);
+    await migrateTestDb(db);
     const one = async (sql: string) => (await db.select<Record<string, unknown>[]>(sql))[0];
     expect(await one("SELECT parent_ids FROM user_tree_nodes")).toEqual({
       parent_ids: '["punk","punk-post-punk-hardcore"]',
@@ -610,7 +619,7 @@ describe("RYM genre id renames", () => {
 
   it("re-normalizes albums that held a renamed id or an unresolved genre, and no others", async () => {
     const db = await seededAt51();
-    await runMigrations(db);
+    await migrateTestDb(db);
     expect(await db.select("SELECT id, computed_at FROM albums ORDER BY id")).toEqual([
       { id: "a1", computed_at: null },
       { id: "a3", computed_at: 100 },
@@ -624,7 +633,7 @@ describe("RYM genre id renames", () => {
     await db.execute(`
       INSERT INTO tag_mappings (raw_value, kind, canonical_id, source, norm_value)
       VALUES ('Newa Folk Music', 'genre', 'south-asian-folk-music', 'manual', 'newa folk music')`);
-    await runMigrations(db);
+    await migrateTestDb(db);
     expect(await db.select("SELECT raw_value, canonical_id, source FROM tag_mappings ORDER BY raw_value")).toEqual([
       { raw_value: "Newa Folk Music", canonical_id: "south-asian-folk-music", source: "manual" },
       { raw_value: "Punk", canonical_id: "punk-post-punk-hardcore", source: "manual" },
@@ -719,114 +728,7 @@ describe("schema constraints the code depends on", () => {
   });
 });
 
-describe("migration atomicity", () => {
-  /**
-   * Wraps the harness db so `execute` rejects the first time `failOn` matches, mirroring a
-   * process that dies partway through a block. Everything else passes straight through, so the
-   * real runner drives real SQL against real schema either side of the failure.
-   */
-  function failingAt(db: FakeDatabase, failOn: (sql: string) => boolean): MigrationDb {
-    let fired = false;
-    return {
-      async execute(query, bindValues) {
-        if (!fired && failOn(query.trim())) {
-          fired = true;
-          throw new Error("disk I/O error");
-        }
-        return db.execute(query, bindValues);
-      },
-      select: (query, bindValues) => db.select(query, bindValues),
-    };
-  }
-
-  async function dbAtVersion(version: number): Promise<FakeDatabase> {
-    const db = createTestDb();
-    await migrateThrough(db, version);
-    return db;
-  }
-
-  function recordedVersion(db: FakeDatabase): number {
-    return (db.raw.prepare("SELECT MAX(version) AS v FROM schema_migrations").get() as { v: number | null }).v ?? 0;
-  }
-
-  it("leaves the schema untouched when a block dies partway through", async () => {
-    // v25 rebuilds track_tags: create new, copy, drop old, rename. Dying between the DROP and the
-    // RENAME used to leave every tag in a table the app cannot see, unrecoverably.
-    const db = await dbAtVersion(24);
-    await db.execute(
-      "INSERT INTO track_tags (track_id, kind, raw_value, source) VALUES ('t1', 'genre', 'jazz', 'server')",
-    );
-    const before = schemaSnapshot(db);
-
-    await expect(
-      runMigrations(failingAt(db, (sql) => sql.startsWith("ALTER TABLE track_tags_new RENAME"))),
-    ).rejects.toThrow(/disk I\/O error/);
-
-    expect(schemaSnapshot(db)).toEqual(before);
-    expect(userTables(db)).toContain("track_tags");
-    expect(userTables(db)).not.toContain("track_tags_new");
-    expect(recordedVersion(db)).toBe(24);
-    const tags = await db.select<{ n: number }[]>("SELECT COUNT(*) AS n FROM track_tags");
-    expect(tags[0]?.n).toBe(1);
-  });
-
-  it("finishes on the next launch after a block died partway through", async () => {
-    const db = await dbAtVersion(24);
-    await db.execute(
-      "INSERT INTO track_tags (track_id, kind, raw_value, source) VALUES ('t1', 'genre', 'jazz', 'server')",
-    );
-    await expect(runMigrations(failingAt(db, (sql) => sql.startsWith("DROP TABLE track_tags")))).rejects.toThrow(
-      /disk I\/O error/,
-    );
-
-    await runMigrations(db);
-
-    const fresh = await createMigratedTestDb();
-    expect(schemaSnapshot(db)).toEqual(schemaSnapshot(fresh));
-    expect(recordedVersion(db)).toBe(LATEST);
-    const tags = await db.select<{ n: number }[]>("SELECT COUNT(*) AS n FROM track_tags");
-    expect(tags[0]?.n).toBe(1);
-  });
-
-  it("rolls the block back when recording its version fails", async () => {
-    // The version row has to commit with the statements it describes. If it is written outside
-    // the transaction, a failure there leaves a schema the runner will try to build again.
-    const db = await dbAtVersion(24);
-    const before = schemaSnapshot(db);
-
-    await expect(
-      runMigrations(failingAt(db, (sql) => sql.startsWith("INSERT INTO schema_migrations"))),
-    ).rejects.toThrow(/disk I\/O error/);
-
-    expect(schemaSnapshot(db)).toEqual(before);
-    expect(recordedVersion(db)).toBe(24);
-  });
-
-  it("leaves no transaction open after a failed block", async () => {
-    const db = await dbAtVersion(24);
-    await expect(runMigrations(failingAt(db, (sql) => sql.startsWith("DROP TABLE track_tags")))).rejects.toThrow(
-      /disk I\/O error/,
-    );
-
-    expect(db.raw.inTransaction).toBe(false);
-  });
-
-  it("reports the original failure, not a rollback error", async () => {
-    // A ROLLBACK that itself throws must not mask what actually went wrong.
-    const db = await dbAtVersion(24);
-    const wrapped = failingAt(db, (sql) => sql.startsWith("DROP TABLE track_tags"));
-    const guarded: MigrationDb = {
-      async execute(query, bindValues) {
-        if (query.trim() === "ROLLBACK") throw new Error("rollback exploded");
-        return wrapped.execute(query, bindValues);
-      },
-      select: (query, bindValues) => wrapped.select(query, bindValues),
-    };
-
-    await expect(runMigrations(guarded)).rejects.toThrow(/disk I\/O error/);
-    if (db.raw.inTransaction) db.raw.exec("ROLLBACK");
-  });
-
+describe("migration replays", () => {
   it("replays v27's vocab-cache seed without a unique-constraint failure", async () => {
     // Belt and braces for the transaction: even a block that somehow ran twice must survive it.
     // The seed only collides when the library is non-empty, which is why it was never noticed.

@@ -5,8 +5,10 @@ import { isNextDisabled } from "../features/playback/store/playerTypes";
 import { useStartRadio } from "../features/radio/hooks/useStartRadio";
 import { loadRandomLibraryTrack } from "../features/radio/lib/librarySeed";
 import type { useLibrarySync } from "../features/sync/useLibrarySync";
+import { errorMessage } from "../lib/errorMessage";
 import { plural } from "../lib/plural";
 import { currentTrackFromRow } from "../lib/track";
+import { useDismissibleNoticeStore } from "../store/dismissibleNotice";
 import type { ServerWithCredential } from "./useServer";
 
 const SLEEP_TIMER_PRESET_MINUTES = 30;
@@ -86,8 +88,19 @@ async function shuffleLibrary(
   { server }: ServerWithCredential,
   startRadio: ReturnType<typeof useStartRadio>,
 ): Promise<void> {
-  const row = await loadRandomLibraryTrack(server.id);
-  if (!row) return;
+  const { report } = useDismissibleNoticeStore.getState();
+  let row: Awaited<ReturnType<typeof loadRandomLibraryTrack>>;
+  try {
+    row = await loadRandomLibraryTrack(server.id);
+  } catch (err) {
+    console.error("shuffleLibrary: read failed", err);
+    report(`Couldn't shuffle the library: ${errorMessage(err)}`);
+    return;
+  }
+  if (!row) {
+    report("The library has no tracks to shuffle");
+    return;
+  }
   const track = currentTrackFromRow(row, server);
   await startRadio({ tracks: [track], mode: "random" });
 }

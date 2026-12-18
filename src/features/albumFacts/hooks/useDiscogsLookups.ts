@@ -4,7 +4,7 @@ import { getDb } from "../../../db";
 import { useSetting } from "../../../hooks/useSetting";
 import { QK } from "../../../lib/queryKeys";
 import { createSettlingRunner } from "../../../lib/settlingRunner";
-import { normalizeAlbum } from "../../tags/lib/tagNormalize";
+import { renormalizeAlbum } from "../../tags/lib/tagNormalize";
 import { runDiscogsLookups } from "../discogsLookups";
 
 // A pass over a whole library takes hours at Discogs' rate, so switching lookups off ends it early.
@@ -18,7 +18,7 @@ const runUntilSettled = createSettlingRunner(
       onFound: ({ albumId, serverId }) => {
         void queryClient.invalidateQueries({ queryKey: QK.lookedUpFacts(albumId, serverId) });
         // Its styles are a genre source.
-        normalizeAlbum(albumId)
+        renormalizeAlbum(albumId)
           .then(() => {
             void queryClient.invalidateQueries({ queryKey: QK.normalizedTags(albumId) });
             void queryClient.invalidateQueries({ queryKey: QK.albumUnmatchedGenres(albumId) });

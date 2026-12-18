@@ -5,9 +5,28 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd)"
 REPO_ROOT="$SCRIPT_DIR/.."
 cd "$REPO_ROOT"
 
-# --ci: verify only. CI must fail on unformatted code rather than rewrite it, and it builds main.
+# --ci: verify only (CI must fail on unformatted code rather than rewrite it) and check everything.
+# --full: check everything locally. Default: only what changed since the last release.
+# --only rust,lint,vitest picks check groups (CI runs one per job); --shard i/n splits vitest.
 IS_CI=0
-[ "${1:-}" = "--ci" ] && IS_CI=1
+IS_FULL=0
+CHECK_GROUPS="rust,lint,vitest"
+VITEST_SHARD=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --ci) IS_CI=1; IS_FULL=1 ;;
+    --full) IS_FULL=1 ;;
+    --only) CHECK_GROUPS="$2"; shift ;;
+    --shard) VITEST_SHARD="$2"; shift ;;
+    *) echo "Unknown argument: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+ORIGINAL_ARGS=()
+[ "$IS_CI" -eq 1 ] && ORIGINAL_ARGS+=(--ci)
+[ "$IS_CI" -eq 0 ] && [ "$IS_FULL" -eq 1 ] && ORIGINAL_ARGS+=(--full)
+ORIGINAL_ARGS+=(--only "$CHECK_GROUPS")
+[ -n "$VITEST_SHARD" ] && ORIGINAL_ARGS+=(--shard "$VITEST_SHARD")
 
 # On a desktop, every check at once starved the session and ran it out of memory. A user scope
 # caps the checks at half the CPU (a weight alone still let them fill every idle core and the
@@ -28,8 +47,10 @@ if [ -z "${CI:-}" ]; then
       -p IOWeight=10 \
       -p MemoryHigh="$(( TOTAL_MEMORY_KB / 2 ))K" \
       -p MemoryMax="$(( TOTAL_MEMORY_KB * 6 / 10 ))K" \
-      bash "$SCRIPT_DIR/$(basename -- "${BASH_SOURCE[0]}")" "$@"
+      bash "$SCRIPT_DIR/$(basename -- "${BASH_SOURCE[0]}")" "${ORIGINAL_ARGS[@]}"
   fi
+  # Unscoped (no user manager) the checks still yield to the desktop.
+  renice -n 15 -p $$ >/dev/null 2>&1 || true
 fi
 
 TMP_DIR=$(mktemp -d -t canon-checks-XXXXXXXX)
@@ -156,8 +177,10 @@ fix_phase() {
   echo "Fixing formatting and lint..."
   local started=$SECONDS
   pnpm biome check --write . >"$TMP_DIR/fix-biome.log" 2>&1 || true
-  (cd src-tauri && cargo fmt) >"$TMP_DIR/fix-rustfmt.log" 2>&1 || failed=1
-  (cd src-tauri && cargo clippy --fix --allow-dirty --allow-staged --all-targets) >"$TMP_DIR/fix-clippy.log" 2>&1 || true
+  if [ "$RUN_RUST" -eq 1 ]; then
+    (cd src-tauri && cargo fmt) >"$TMP_DIR/fix-rustfmt.log" 2>&1 || failed=1
+    (cd src-tauri && cargo clippy --fix --allow-dirty --allow-staged --all-targets) >"$TMP_DIR/fix-clippy.log" 2>&1 || true
+  fi
   echo "Fixers took $(( SECONDS - started ))s."
   after=$(dirty_fingerprint)
   changed=$(LC_ALL=C comm -13 <(echo "$before") <(echo "$after") | awk '{print $2}')
@@ -179,9 +202,24 @@ fix_phase() {
   return "$failed"
 }
 
+in_group() { [[ ",$CHECK_GROUPS," == *",$1,"* ]]; }
+
+# Locally, check only what changed since the last release (committed, staged, unstaged, untracked).
+TOUCHES_RUST=1; TOUCHES_FRONTEND=1; TOUCHES_SWEEP_INPUT=1
+if [ "$IS_FULL" -eq 0 ]; then
+  BASE=$(git merge-base HEAD origin/main 2>/dev/null || git merge-base HEAD main)
+  CHANGED=$({ git diff --name-only "$BASE"; git ls-files --others --exclude-standard; } | sort -u)
+  echo "Checking changes since $(git rev-parse --short "$BASE") ($(echo "$CHANGED" | grep -c .) files); --full checks everything."
+  echo "$CHANGED" | grep -qE '^(src-tauri/|rust-toolchain\.toml$)' || TOUCHES_RUST=0
+  echo "$CHANGED" | grep -qE '^(src/|package\.json$|pnpm-lock\.yaml$|tsconfig|vite|vitest\.config|biome\.jsonc$|index\.html$)' \
+    || TOUCHES_FRONTEND=0
+  # Sweep tests read these as files, so a change there is invisible to vitest's import graph.
+  echo "$CHANGED" | grep -qE '^(src-tauri/|docs/|AGENTS\.md$)' || TOUCHES_SWEEP_INPUT=0
+fi
+RUN_RUST=0; in_group rust && [ "$TOUCHES_RUST" -eq 1 ] && RUN_RUST=1
+
 if [ "$IS_CI" -eq 1 ]; then
-  TASKS=(rustfmt)
-  run_task rustfmt bash -c 'cd src-tauri && cargo fmt --check'
+  TASKS=()
 else
   fix_phase || exit 1
   TASKS=(branch staged)
@@ -189,19 +227,52 @@ else
   run_task staged staged_check
 fi
 
-echo "Running local checks..."
+echo "Running checks..."
 
-run_task dashes      dash_check
-run_task rustcomment rust_comment_check
-run_task typecheck   pnpm tsc --noEmit
-run_task vitest      pnpm test:run "${VITEST_ARGS[@]}"
-run_task biome       pnpm biome check .
-# Both build the whole crate graph under one target/ lock: in parallel they only double peak memory.
-run_task clippy      bash -c 'cd src-tauri && cargo clippy --all-targets -- -D warnings'
-wait_task clippy
-run_task cargo-test  bash -c 'cd src-tauri && cargo test'
+if in_group lint; then
+  TASKS+=(dashes rustcomment biome)
+  run_task dashes      dash_check
+  run_task rustcomment rust_comment_check
+  run_task biome       pnpm biome check .
+  if [ "$TOUCHES_FRONTEND" -eq 1 ]; then
+    TASKS+=(typecheck)
+    run_task typecheck pnpm tsc --noEmit
+  fi
+fi
 
-TASKS+=(dashes rustcomment biome typecheck vitest clippy cargo-test)
+# Heavy tasks run one at a time: vitest beside cargo maxed every core even with each capped at half.
+run_heavy() {
+  TASKS+=("$1")
+  run_task "$@"
+  wait_task "$1"
+}
+
+if in_group vitest; then
+  [ -n "$VITEST_SHARD" ] && VITEST_ARGS+=(--shard="$VITEST_SHARD")
+  if [ "$IS_FULL" -eq 1 ]; then
+    run_heavy vitest pnpm test:run "${VITEST_ARGS[@]}"
+  else
+    if [ "$TOUCHES_FRONTEND" -eq 1 ]; then
+      run_heavy vitest pnpm test:run --changed "$BASE" --passWithNoTests "${VITEST_ARGS[@]}"
+    fi
+    # Sweeps read files instead of importing them, so --changed never picks them: those reading src/ run on any
+    # frontend change, those reading src-tauri/ or the docs when those change.
+    SWEEP_PATTERNS=()
+    [ "$TOUCHES_FRONTEND" -eq 1 ] && SWEEP_PATTERNS+=(-e 'readFileSync|readdirSync')
+    [ "$TOUCHES_SWEEP_INPUT" -eq 1 ] && SWEEP_PATTERNS+=(-e 'src-tauri|docs/|AGENTS\.md')
+    if [ "${#SWEEP_PATTERNS[@]}" -gt 0 ]; then
+      mapfile -t SWEEP_TESTS < <(grep -rlE "${SWEEP_PATTERNS[@]}" src --include='*.test.ts' --include='*.test.tsx')
+      run_heavy vitest-sweeps pnpm test:run "${VITEST_ARGS[@]}" "${SWEEP_TESTS[@]}"
+    fi
+  fi
+fi
+
+if [ "$RUN_RUST" -eq 1 ]; then
+  [ "$IS_CI" -eq 1 ] && run_heavy rustfmt bash -c 'cd src-tauri && cargo fmt --check'
+  run_heavy clippy     bash -c 'cd src-tauri && cargo clippy --all-targets -- -D warnings'
+  run_heavy cargo-test bash -c 'cd src-tauri && cargo test'
+fi
+
 for t in "${TASKS[@]}"; do [ -f "$TMP_DIR/$t.status" ] || wait_task "$t"; done
 
 echo

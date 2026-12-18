@@ -3,7 +3,8 @@ import { type ChangeEvent, type KeyboardEvent, useEffect, useRef, useState } fro
 interface ApiKeyFieldOptions {
   load: () => Promise<string | null>;
   save: (key: string) => Promise<void>;
-  onSaved?: () => Promise<void> | void;
+  /** `forget` empties the field without saving, for when the saved key is removed elsewhere; unsaved typing stays. */
+  onSaved?: (key: string, forget: () => void) => Promise<void> | void;
 }
 
 const VISIBLE_KEY_ENDS = 4;
@@ -26,6 +27,15 @@ export function useApiKeyField({ load, save, onSaved }: ApiKeyFieldOptions) {
   const callbacksRef = useRef({ save, onSaved });
   callbacksRef.current = { save, onSaved };
 
+  // Text typed since the last save stays, and is saved like any edit.
+  function forget() {
+    const hasUnsavedEdit = valueRef.current !== savedRef.current;
+    savedRef.current = "";
+    if (hasUnsavedEdit) return;
+    valueRef.current = "";
+    setValue("");
+  }
+
   function commit() {
     const key = valueRef.current;
     if (key === savedRef.current) return;
@@ -34,7 +44,7 @@ export function useApiKeyField({ load, save, onSaved }: ApiKeyFieldOptions) {
     saveChainRef.current = saveChainRef.current.then(async () => {
       try {
         await callbacksRef.current.save(key);
-        await callbacksRef.current.onSaved?.();
+        await callbacksRef.current.onSaved?.(key, forget);
       } catch (err) {
         if (savedRef.current === key) savedRef.current = previous;
         console.error("Saving API key failed:", err);

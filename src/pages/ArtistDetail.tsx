@@ -1,4 +1,3 @@
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { ChevronDown, Disc, ExternalLink, GitMerge, Mic2, MoreHorizontal, Play, Radio, Shuffle } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
@@ -14,7 +13,7 @@ import {
 } from "../features/enrichment/hooks/useArtistAliases";
 import { useEnrichArtist } from "../features/enrichment/hooks/useEnrichArtist";
 import { useSimilarInLibrary } from "../features/enrichment/hooks/useSimilarInLibrary";
-import { useTourEvents } from "../features/enrichment/hooks/useTourEvents";
+import { useTourDates } from "../features/enrichment/hooks/useTourDates";
 import { artistFactsLine, storedArtistFacts } from "../features/enrichment/lib/artistFacts";
 import { usePlayerStore } from "../features/playback/store/player";
 import { useStartRadio } from "../features/radio/hooks/useStartRadio";
@@ -22,7 +21,6 @@ import { useArtistAlbums } from "../hooks/useArtistAlbums";
 import { resolveArtistImageUrl, useArtistImageMap } from "../hooks/useArtistImageCache";
 import { useLoved } from "../hooks/useLoved";
 import type { ServerWithCredential } from "../hooks/useServer";
-import { useBoolSetting } from "../hooks/useSetting";
 import { extractAccent } from "../lib/artColor";
 import { mostPlayedHere } from "../lib/artistRanking";
 import { plural } from "../lib/plural";
@@ -50,6 +48,7 @@ import { SimilarArtistCard } from "./artist/SimilarArtistCard";
 import { formatCount, TrackRow } from "./artist/TrackRow";
 import "./ArtistDetail.css";
 import { CoverImg } from "../components/CoverImg";
+import { openExternalUrl } from "../lib/openExternalUrl";
 
 const HERO_IMAGE_SIZE = 500;
 
@@ -96,8 +95,7 @@ export function ArtistDetail({ artist, serverWithCredential, onClose, onSelectAl
   const [activeReleaseGroup, setActiveReleaseGroup] = useState<ReleaseGroup | null>(null);
   const [similarTab, setSimilarTab] = useState<"in" | "out">("in");
 
-  const [bandsintownEnabled, setBandsintownEnabled] = useBoolSetting("enrichment.bandsintown_enabled", false);
-  const { events: tourEvents, isLoading: tourLoading } = useTourEvents(artist.name, bandsintownEnabled);
+  const tourDates = useTourDates(artist.name);
 
   const { data: canonicalOf, isPending: canonicalOfPending } = useArtistCanonicalOf(artist.name);
   // Decorative: unreadable aliases hide the badge and chip row.
@@ -543,22 +541,20 @@ export function ArtistDetail({ artist, serverWithCredential, onClose, onSelectAl
                 )}
                 <div className="artist-about-links">
                   {enrichment?.mb_artist_id && (
-                    <button onClick={() => void openUrl(`https://musicbrainz.org/artist/${enrichment.mb_artist_id}`)}>
+                    <button
+                      onClick={() => void openExternalUrl(`https://musicbrainz.org/artist/${enrichment.mb_artist_id}`)}
+                    >
                       MusicBrainz ↗
                     </button>
                   )}
-                  <button onClick={() => void openUrl(`https://www.last.fm/music/${encodeURIComponent(lastfmName)}`)}>
+                  <button
+                    onClick={() => void openExternalUrl(`https://www.last.fm/music/${encodeURIComponent(lastfmName)}`)}
+                  >
                     Last.fm ↗
                   </button>
                 </div>
               </div>
-              <TourCard
-                artistName={artist.name}
-                enabled={bandsintownEnabled}
-                loading={tourLoading}
-                events={tourEvents}
-                onEnable={() => void setBandsintownEnabled(true)}
-              />
+              <TourCard artistName={artist.name} tour={tourDates} />
             </div>
           </section>
         )}
@@ -605,7 +601,7 @@ export function ArtistDetail({ artist, serverWithCredential, onClose, onSelectAl
           {enrichment?.confirmed_at && enrichment.mb_artist_id && (
             <button
               onClick={() => {
-                void openUrl(`https://musicbrainz.org/artist/${enrichment.mb_artist_id}`);
+                void openExternalUrl(`https://musicbrainz.org/artist/${enrichment.mb_artist_id}`);
                 setOverflowMenuAnchor(null);
               }}
             >

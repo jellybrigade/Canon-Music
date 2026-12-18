@@ -1,13 +1,15 @@
+import { invoke } from "@tauri-apps/api/core";
 import type Database from "@tauri-apps/plugin-sql";
-import { deleteTrackRowsSql, prunedTrackIdTables, purgedTrackIdTables } from "../../db/trackIdTables";
+import { deleteTrackRowsSql, prunedTrackIdTables } from "../../db/trackIdTables";
 import { executeIdChunks, SQLITE_MAX_VARIABLES } from "../../lib/dbBatch";
 import { forYouLocksKey } from "../../lib/forYouGroups";
 import { artistInLibrarySql } from "../../lib/libraryArtists";
-import { escapeLike } from "../../lib/sql";
+import { openSubsonicExtensionsKey, trackPassPendingKey } from "../../lib/sessionStateKeys";
+import type { MirroredTrackRow } from "./trackRemap";
 
 // Which tables carry track-keyed rows, and why the user's own rows are spared, is
 // db/trackIdTables.ts. album_identity/album_user_genres/album_cover_overrides are spared for the same reason.
-async function deleteTracksByIds(db: Database, trackIds: readonly string[]): Promise<void> {
+export async function deleteTracksByIds(db: Database, trackIds: readonly string[]): Promise<void> {
   if (trackIds.length === 0) return;
   const statements = [
     ...prunedTrackIdTables().map((entry) => (ph: string) => deleteTrackRowsSql(entry, ph)),
@@ -78,44 +80,20 @@ export async function pruneAlbums(db: Database, albumIds: readonly string[]): Pr
   }
 }
 
-// Subselects on server_id, dependents first. Global/artist-name-keyed user tables
-// (artist_identity/covers/aliases, radio_signal_cache, tag_mappings, user_tree_nodes) are spared.
-// Track-keyed rows go by id prefix: scrobbles outlive a track prune, so their track row may be gone.
-export async function purgeServerData(db: Database, serverId: string): Promise<void> {
-  for (const { table, column } of purgedTrackIdTables()) {
-    await db.execute(`DELETE FROM ${table} WHERE ${column} LIKE ? ESCAPE '\\'`, [`${escapeLike(serverId)}:%`]);
-  }
-  const viaAlbums = (table: string, column: string) =>
-    `DELETE FROM ${table} WHERE ${column} IN (SELECT id FROM albums WHERE server_id = ?)`;
-  const statements = [
-    "DELETE FROM tracks WHERE server_id = ?",
-    viaAlbums("loved_albums", "album_id"),
-    viaAlbums("album_genres", "album_id"),
-    viaAlbums("album_unresolved_genres", "album_id"),
-    viaAlbums("album_genre_exclusions", "album_id"),
-    viaAlbums("album_user_genres", "album_id"),
-    viaAlbums("album_identity", "album_id"),
-    viaAlbums("album_covers", "album_id"),
-    "DELETE FROM album_release_lookups WHERE server_id = ?",
-    "DELETE FROM album_discogs WHERE server_id = ?",
-    "DELETE FROM album_cover_overrides WHERE server_id = ?",
-    "DELETE FROM albums WHERE server_id = ?",
-    "DELETE FROM playlist_resume WHERE playlist_id IN (SELECT id FROM playlists WHERE server_id = ?)",
-    "DELETE FROM playlist_tracks WHERE playlist_id IN (SELECT id FROM playlists WHERE server_id = ?)",
-    "DELETE FROM playlists WHERE server_id = ?",
-    "DELETE FROM artists WHERE server_id = ?",
-    "DELETE FROM pinned_albums WHERE server_id = ?",
-    "DELETE FROM pinned_artists WHERE server_id = ?",
-    "DELETE FROM recent_albums WHERE server_id = ?",
-    "DELETE FROM recent_artists WHERE server_id = ?",
-  ];
-  for (const sql of statements) {
-    await db.execute(sql, [serverId]);
-  }
-  await db.execute("DELETE FROM settings WHERE key IN (?, ?)", [
-    `server.opensub_extensions.${serverId}`,
-    forYouLocksKey(serverId),
-  ]);
+/** Every per-server settings key; the purge removes them with the server's rows. */
+export function serverSettingsKeys(serverId: string): string[] {
+  return [openSubsonicExtensionsKey(serverId), forYouLocksKey(serverId), trackPassPendingKey(serverId)];
+}
+
+// One Rust transaction (`purge_server`) takes every row the server owns and its `servers` row,
+// so a removal cut short leaves nothing half gone. Which tables go is listed there.
+export async function purgeServer(serverId: string): Promise<void> {
+  await invoke("purge_server", { serverId, settingsKeys: serverSettingsKeys(serverId) });
+}
+
+// Scrobbles carry no server_id; their track ids name the server before the first colon.
+function trackIdServerSql(table: string): string {
+  return `SELECT substr(track_id, 1, instr(track_id, ':') - 1) FROM ${table} WHERE instr(track_id, ':') > 1`;
 }
 
 // Every read is scoped by server_id, so rows left by an unfinished purge or a `servers` row
@@ -125,13 +103,20 @@ export async function purgeStrandedServers(db: Database): Promise<string[]> {
     `SELECT server_id FROM albums
      UNION SELECT server_id FROM tracks
      UNION SELECT server_id FROM artists
-     UNION SELECT server_id FROM playlists` + ` EXCEPT SELECT id FROM servers`,
+     UNION SELECT server_id FROM playlists
+     UNION SELECT server_id FROM pinned_albums
+     UNION SELECT server_id FROM pinned_artists
+     UNION SELECT server_id FROM recent_albums
+     UNION SELECT server_id FROM recent_artists
+     UNION SELECT server_id FROM recent_tracks
+     UNION ${trackIdServerSql("scrobble_queue")}
+     UNION ${trackIdServerSql("scrobble_history")}` + ` EXCEPT SELECT id FROM servers`,
     [],
   );
   const stranded = rows.map((r) => r.server_id).filter((id): id is string => id !== null);
   for (const serverId of stranded) {
     console.warn(`sync: purging rows left behind by removed server ${serverId}`);
-    await purgeServerData(db, serverId);
+    await purgeServer(serverId);
   }
   return stranded;
 }
@@ -143,22 +128,46 @@ export async function pruneAlbumTracks(
   albumDbId: string,
   keepTrackIds: readonly string[],
 ): Promise<number> {
-  // An album that returned no tracks is far more likely a server hiccup than a
-  // genuinely empty album, and `NOT IN ()` cannot be expressed anyway.
-  if (keepTrackIds.length === 0) return 0;
-  // A NOT IN cannot be chunked without each chunk deleting what the others keep.
-  // Real album track lists are orders of magnitude below the ceiling; if one
-  // somehow is not, skip the prune rather than corrupt the table.
-  if (keepTrackIds.length >= SQLITE_MAX_VARIABLES - 1) return 0;
-  const placeholders = keepTrackIds.map(() => "?").join(", ");
-  const stale = await db.select<{ id: string }[]>(
-    `SELECT id FROM tracks WHERE album_id = ? AND id NOT IN (${placeholders})`,
-    [albumDbId, ...keepTrackIds],
-  );
-  if (stale.length === 0) return 0;
+  const stale = await staleAlbumTracks(db, albumDbId, keepTrackIds);
   await deleteTracksByIds(
     db,
     stale.map((r) => r.id),
   );
   return stale.length;
+}
+
+/** The album's stored tracks the server no longer lists in it, for a caller that deletes them later. */
+export async function staleAlbumTracks(
+  db: Database,
+  albumDbId: string,
+  keepTrackIds: readonly string[],
+): Promise<MirroredTrackRow[]> {
+  // An album that returned no tracks is far more likely a server hiccup than a
+  // genuinely empty album, and `NOT IN ()` cannot be expressed anyway.
+  if (keepTrackIds.length === 0) return [];
+  // A NOT IN cannot be chunked without each chunk deleting what the others keep.
+  // Real album track lists are orders of magnitude below the ceiling; if one
+  // somehow is not, skip the prune rather than corrupt the table.
+  if (keepTrackIds.length >= SQLITE_MAX_VARIABLES - 1) return [];
+  const placeholders = keepTrackIds.map(() => "?").join(", ");
+  return db.select<MirroredTrackRow[]>(
+    `SELECT id, file_path FROM tracks WHERE album_id = ? AND id NOT IN (${placeholders}) ORDER BY id`,
+    [albumDbId, ...keepTrackIds],
+  );
+}
+
+/** Every stored track of these albums, read before `pruneAlbums` takes them. */
+export async function tracksOfAlbums(db: Database, albumIds: readonly string[]): Promise<MirroredTrackRow[]> {
+  const rows: MirroredTrackRow[] = [];
+  const chunkSize = SQLITE_MAX_VARIABLES - 1;
+  for (let start = 0; start < albumIds.length; start += chunkSize) {
+    const chunk = albumIds.slice(start, start + chunkSize);
+    rows.push(
+      ...(await db.select<MirroredTrackRow[]>(
+        `SELECT id, file_path FROM tracks WHERE album_id IN (${chunk.map(() => "?").join(", ")}) ORDER BY id`,
+        chunk,
+      )),
+    );
+  }
+  return rows;
 }

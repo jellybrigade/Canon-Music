@@ -1,4 +1,14 @@
+/* Album and artist card grids (see ui/CardGrid.css). */
+.album-card-grid {
+  --card-grid-min: 190px;
+  --card-grid-column-gap: var(--space-md);
+  --card-grid-row-gap: var(--space-lg);
+  --card-grid-inset: calc(var(--space-md) + var(--space-2xs));
+}
+
 .album-grid-wrapper {
+  /* The last row's gap plus the bottom inset, which a grid embedded in a page can pull back. */
+  --album-grid-trailing-space: calc(var(--card-grid-inset) + var(--card-grid-row-gap));
   position: relative;
   flex: 1;
   min-height: 0;

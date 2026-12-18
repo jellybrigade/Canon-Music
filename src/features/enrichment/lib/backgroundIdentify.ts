@@ -1,5 +1,5 @@
 import type { Database as Db } from "../../../db";
-import { normalizeAlbum } from "../../tags/lib/tagNormalize";
+import { renormalizeAlbum } from "../../tags/lib/tagNormalize";
 import { identifyUnidentifiedAlbum } from "./identifyAndSaveAlbum";
 import { UNIDENTIFIED_PREDICATE } from "./identityStore";
 
@@ -71,7 +71,7 @@ export async function runIdentifyPhase(
     }
     if (identifiedIds.has(album.id)) {
       try {
-        await normalizeAlbum(album.id);
+        await renormalizeAlbum(album.id);
       } catch (e) {
         console.warn("Background normalizer failed for:", album.name, e);
       }

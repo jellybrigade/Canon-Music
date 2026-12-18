@@ -9,6 +9,7 @@ import { getDb } from "../db";
 import { usePlayerStore } from "../features/playback/store/player";
 import type { CurrentTrack } from "../features/playback/store/playerTypes";
 import { RADIO_START_ACTION_SETTING } from "../features/radio/hooks/useStartRadio";
+import { useDismissibleNoticeStore } from "../store/dismissibleNotice";
 import { createMigratedTestDb, type FakeDatabase } from "../test/sqlite";
 import { usePaletteActions } from "./usePaletteActions";
 import type { ServerWithCredential } from "./useServer";
@@ -145,6 +146,29 @@ describe("usePaletteActions", () => {
       "replace",
       expect.objectContaining({ mode: "random", tracks: [expect.objectContaining({ id: "lib-1", album: "LP" })] }),
     );
+  });
+
+  it("says so when the library has no track to shuffle", async () => {
+    useDismissibleNoticeStore.setState({ notice: null });
+    const { result } = await mountLoaded();
+    run(result.current, "Shuffle library");
+    await waitFor(() =>
+      expect(useDismissibleNoticeStore.getState().notice?.message).toBe("The library has no tracks to shuffle"),
+    );
+    expect(startRadioFrom).not.toHaveBeenCalled();
+  });
+
+  it("says why when the library can't be read for a shuffle", async () => {
+    useDismissibleNoticeStore.setState({ notice: null });
+    const { result } = await mountLoaded();
+    vi.mocked(getDb).mockRejectedValueOnce(new Error("database is locked"));
+    run(result.current, "Shuffle library");
+    await waitFor(() =>
+      expect(useDismissibleNoticeStore.getState().notice?.message).toBe(
+        "Couldn't shuffle the library: database is locked",
+      ),
+    );
+    expect(startRadioFrom).not.toHaveBeenCalled();
   });
 
   it("sets a 30 minute sleep timer and runs a forced resync", async () => {

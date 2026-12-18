@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import { useSetting } from "../../../hooks/useSetting";
+import { readSetting, useSetting } from "../../../hooks/useSetting";
 import { usePlayerStore } from "../../playback/store/player";
 import type { RadioStartAction, RadioStartRequest } from "../../playback/store/playerTypes";
 import { useRadioStartStore } from "../store/radioStart";
@@ -15,9 +15,10 @@ export function resolveRadioStart(setting: string, queueLength: number): RadioSt
 }
 
 export function useStartRadio(): (request: RadioStartRequest) => Promise<void> {
-  const [setting] = useSetting(RADIO_START_ACTION_SETTING, "ask");
+  const [loadedSetting, , isSettingLoaded] = useSetting(RADIO_START_ACTION_SETTING, "ask");
   return useCallback(
     async (request: RadioStartRequest) => {
+      const setting = isSettingLoaded ? loadedSetting : await readSetting(RADIO_START_ACTION_SETTING, "ask");
       const action = resolveRadioStart(setting, usePlayerStore.getState().queue.length);
       if (action === "ask") {
         useRadioStartStore.getState().ask(request);
@@ -25,6 +26,6 @@ export function useStartRadio(): (request: RadioStartRequest) => Promise<void> {
       }
       await usePlayerStore.getState().startRadioFrom(action, request);
     },
-    [setting],
+    [loadedSetting, isSettingLoaded],
   );
 }

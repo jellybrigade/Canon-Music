@@ -1,5 +1,5 @@
 import { type ItunesAlbum, parseItunesCollection } from "../features/releaseDates/lib/itunesAlbums";
-import { awaitHostBudget, makeHostBudget } from "../lib/hostBudget";
+import { awaitHostBudget, holdOffHost, makeHostBudget } from "../lib/hostBudget";
 import { boundedFetch } from "./boundedFetch";
 
 const ITUNES_API = "https://itunes.apple.com";
@@ -19,7 +19,7 @@ export interface ItunesArtist {
 async function getResults(url: URL): Promise<unknown[]> {
   await awaitHostBudget(budget);
   const res = await boundedFetch(url.toString());
-  if (res.status === 403 || res.status === 429) budget.cooldownUntil = Date.now() + ITUNES_LIMIT_COOLDOWN_MS;
+  if (res.status === 403 || res.status === 429) holdOffHost(budget, ITUNES_LIMIT_COOLDOWN_MS);
   if (!res.ok) throw new Error(`iTunes returned ${res.status}`);
   const body: unknown = await res.json();
   if (typeof body !== "object" || body === null || !("results" in body) || !Array.isArray(body.results)) {

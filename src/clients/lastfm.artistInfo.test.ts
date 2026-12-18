@@ -36,11 +36,13 @@ afterEach(() => {
 
 describe("fetchArtistInfo", () => {
   it("reads the API key once for both the info and the similar-artists request", async () => {
+    // A key of its own: Last.fm is asked once per key per session whether it needs Pro.
+    vi.mocked(keychain.get).mockResolvedValue("key-read-once");
     const info = fetchArtistInfo("A");
     await vi.runAllTimersAsync();
 
     await expect(info).resolves.toMatchObject({ similar: ["B"] });
-    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenCalledTimes(3);
     expect(keychain.get).toHaveBeenCalledTimes(1);
   });
 });

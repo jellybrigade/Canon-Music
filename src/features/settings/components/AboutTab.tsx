@@ -1,9 +1,9 @@
 import { getVersion } from "@tauri-apps/api/app";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import type { Update } from "@tauri-apps/plugin-updater";
 import { useEffect, useState } from "react";
 import { useBoolSetting, useSetting } from "../../../hooks/useSetting";
 import { errorMessage } from "../../../lib/errorMessage";
+import { openExternalUrl } from "../../../lib/openExternalUrl";
 import { checkForUpdate, installAndRestart } from "../../../lib/updater";
 import { SettingRow } from "./SettingRow";
 
@@ -37,7 +37,10 @@ export function AboutTab({ searchQuery }: Props) {
       <div className="settings-community">
         <span className="settings-community-label">Join the community or support development</span>
         <div className="settings-community-links">
-          <button className="settings-community-btn" onClick={() => void openUrl("https://discord.gg/sYYaJp7xNg")}>
+          <button
+            className="settings-community-btn"
+            onClick={() => void openExternalUrl("https://discord.gg/sYYaJp7xNg")}
+          >
             <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
               <path
                 fill="currentColor"
@@ -46,7 +49,10 @@ export function AboutTab({ searchQuery }: Props) {
             </svg>
             Discord
           </button>
-          <button className="settings-community-btn" onClick={() => void openUrl("https://ko-fi.com/canonmusic")}>
+          <button
+            className="settings-community-btn"
+            onClick={() => void openExternalUrl("https://ko-fi.com/canonmusic")}
+          >
             <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
               <path
                 fill="currentColor"
@@ -85,7 +91,7 @@ export function AboutTab({ searchQuery }: Props) {
           <option value="1440">Every day</option>
         </select>
       </SettingRow>
-      <div className="settings-field settings-field--row" style={{ marginTop: "0.75rem" }}>
+      <div className="settings-field settings-field--row settings-update-actions">
         {updateCheckState !== "available" ? (
           <button
             className="settings-btn"

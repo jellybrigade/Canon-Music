@@ -142,6 +142,48 @@ describe("useLyrics", () => {
     expect(second.result.current.plain).toBe("loveless");
   });
 
+  it("reports a lookup no source could finish as failed, and finds the lyrics on retry", async () => {
+    vi.mocked(fetchLyrics).mockRejectedValue(new TypeError("Load failed"));
+    vi.mocked(fetchLyricsOvh).mockRejectedValue(new TypeError("Load failed"));
+    const view = await mountSettled();
+    expect(view.result.current.plain).toBeNull();
+    expect(view.result.current.error).toBeInstanceOf(TypeError);
+
+    vi.mocked(fetchLyrics).mockResolvedValue({ plain: "loveless", synced: null });
+    act(() => view.result.current.retry());
+    await waitFor(() => expect(view.result.current.plain).toBe("loveless"));
+    expect(view.result.current.error).toBeNull();
+  });
+
+  it("reports no failure when every source answered with nothing", async () => {
+    const view = await mountSettled();
+    expect(view.result.current.plain).toBeNull();
+    expect(view.result.current.error).toBeNull();
+  });
+
+  it("reports a manual search LRClib could not answer as failed", async () => {
+    vi.mocked(fetchLyrics).mockRejectedValue(new TypeError("Load failed"));
+    const view = renderHook(() => useLyrics(TRACK, { artist: "mbv", title: "Soon" }, null), { wrapper });
+    await waitFor(() => expect(view.result.current.loading).toBe(false));
+    expect(view.result.current.error).toBeInstanceOf(TypeError);
+  });
+
+  it("shows a manual search's saved lyrics after Reset, as a reopen would", async () => {
+    vi.mocked(fetchLyrics).mockResolvedValue({ plain: "first lookup", synced: null });
+    const view = renderHook(({ override }) => useLyrics(TRACK, override, null), {
+      wrapper,
+      initialProps: { override: null as { artist: string; title: string } | null },
+    });
+    await waitFor(() => expect(view.result.current.plain).toBe("first lookup"));
+
+    vi.mocked(fetchLyrics).mockResolvedValue({ plain: "searched", synced: null });
+    view.rerender({ override: { artist: "mbv", title: "Only Shallow" } });
+    await waitFor(() => expect(view.result.current.plain).toBe("searched"));
+
+    view.rerender({ override: null });
+    expect(view.result.current.plain).toBe("searched");
+  });
+
   it("looks the track up again after a refresh cleared the stored lyrics", async () => {
     vi.mocked(fetchLyrics).mockResolvedValue({ plain: "loveless", synced: null });
     const view = await mountSettled();

@@ -18,6 +18,7 @@ vi.mock("../hooks/useSetting", () => ({
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import type React from "react";
+import { Profiler } from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { getDb } from "../db";
 import type { Pins } from "../features/pins/pins";
@@ -25,6 +26,7 @@ import type { RecentItem } from "../features/recents/recents";
 import type { ServerWithCredential } from "../hooks/useServer";
 import { resetTauriMocks } from "../test/mocks/tauri";
 import { createMigratedTestDb, type FakeDatabase } from "../test/sqlite";
+import { useModalChrome } from "../ui/useModalChrome";
 import { CommandPalette } from "./CommandPalette";
 
 const SRV: ServerWithCredential = {
@@ -601,6 +603,17 @@ describe("CommandPalette debounce", () => {
  * pinned for `useSearchShortcuts` in `App.keyboard.test.tsx`.
  */
 describe("CommandPalette listener churn", () => {
+  it("leaves no timer armed once closed before its input takes focus", () => {
+    // Each render brings its own query cache, which keeps a collection timer; only the palette's must go.
+    renderPalette({ open: false }).unmount();
+    const cacheTimers = vi.getTimerCount();
+    const view = renderPalette({ open: false });
+    view.rerenderWith({ open: true });
+    view.rerenderWith({ open: false });
+    view.unmount();
+    expect(vi.getTimerCount()).toBe(cacheTimers * 2);
+  });
+
   const spies: { mockRestore: () => void }[] = [];
   afterEach(() => {
     for (const spy of spies.splice(0)) spy.mockRestore();
@@ -695,6 +708,48 @@ describe("CommandPalette keyboard navigation", () => {
     expect(focusedLabel()).toBe("Settings");
     press("ArrowUp");
     expect(focusedLabel()).toBe("Artists");
+  });
+
+  it("offers the first row of a new query from its first paint, never the row focused before", async () => {
+    const press = (key: string) => fireEvent.keyDown(window, { key });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    // Read at each commit, so a highlight corrected only by a later render still counts.
+    const focusedPerCommit: (string | null)[] = [];
+    render(
+      <QueryClientProvider client={client}>
+        <Profiler
+          id="palette"
+          onRender={() => {
+            if (resultPrimaries().length > 0) focusedPerCommit.push(focusedLabel());
+          }}
+        >
+          <CommandPalette
+            open
+            onClose={onClose}
+            onNavigate={onNavigate}
+            onSelectAlbum={onSelectAlbum}
+            onSelectArtist={onSelectArtist}
+            onPlayTrack={onPlayTrack}
+            onOpenTrack={onOpenTrack}
+            onPlayAlbum={onPlayAlbum}
+            onStartArtistRadio={onStartArtistRadio}
+            onSearchAll={onSearchAll}
+            onOpened={onOpened}
+            onUnpin={onUnpin}
+            serverWithCredential={SRV}
+          />
+        </Profiler>
+      </QueryClientProvider>,
+    );
+    press("ArrowRight");
+    press("ArrowRight");
+    expect(focusedLabel()).toBe("Artists");
+    setQuery("s");
+    await settleDebounce();
+    expect(resultPrimaries()[0]).not.toBe("Artists");
+    expect(resultPrimaries()).toContain("Artists");
+    expect(focusedPerCommit.length).toBeGreaterThan(0);
+    expect(focusedPerCommit.filter((label) => label === "Artists")).toEqual([]);
   });
 
   it("clamps ArrowDown at the last result and ArrowUp at the first", async () => {
@@ -802,6 +857,27 @@ describe("CommandPalette keyboard navigation", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(onNavigate).not.toHaveBeenCalled();
+  });
+
+  it("leaves every key to a dialog that opens above it", () => {
+    const onDialogClose = vi.fn();
+    function Dialog() {
+      const chrome = useModalChrome(onDialogClose);
+      return (
+        <div {...chrome}>
+          <button type="button">Install</button>
+        </div>
+      );
+    }
+    renderPalette();
+    const dialog = render(<Dialog />);
+    for (const key of ["ArrowRight", "Enter", "Escape"]) fireEvent.keyDown(window, { key });
+    expect(onDialogClose).toHaveBeenCalledTimes(1);
+    expect(onNavigate).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    dialog.unmount();
+    fireEvent.keyDown(window, { key: "Enter" });
+    expect(onNavigate.mock.calls).toEqual([["home"]]);
   });
 });
 

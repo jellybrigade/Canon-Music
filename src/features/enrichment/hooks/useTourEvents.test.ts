@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("../../../clients/bandsintown", () => ({ fetchBandsintownEvents: vi.fn() }));
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { type BandsintownEvent, fetchBandsintownEvents } from "../../../clients/bandsintown";
 import { useTourEvents } from "./useTourEvents";
@@ -66,6 +66,19 @@ describe("useTourEvents", () => {
     const { result } = renderHook(() => useTourEvents("Slowdive", false), { wrapper });
 
     expect(fetchBandsintownEvents).not.toHaveBeenCalled();
-    expect(result.current).toEqual({ events: [], isLoading: false });
+    expect(result.current).toMatchObject({ events: [], isLoading: false, error: null });
+  });
+
+  it("reports a failed read and reads again on retry", async () => {
+    vi.mocked(fetchBandsintownEvents).mockRejectedValueOnce(new Error("Bandsintown returned 503"));
+    vi.mocked(fetchBandsintownEvents).mockResolvedValueOnce([event("Roundhouse")]);
+    const { result } = renderHook(() => useTourEvents("Slowdive", true), { wrapper });
+    await waitFor(() => expect(result.current.error).toBeInstanceOf(Error));
+    expect(result.current.isLoading).toBe(false);
+
+    act(() => result.current.retry());
+
+    await waitFor(() => expect(result.current.events.map((e) => e.venueName)).toEqual(["Roundhouse"]));
+    expect(result.current.error).toBeNull();
   });
 });

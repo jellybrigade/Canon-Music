@@ -17,7 +17,7 @@ import type {
   RepeatMode,
   ReplayGainMode,
 } from "./playerTypes";
-import { clampQueueIndex, normalizeShuffleOrder } from "./queueOrder";
+import { clampQueueIndex, normalizeShuffleOrder, resumePosition } from "./queueOrder";
 import { replayGainFor } from "./replayGain";
 import { withdrawGaplessHandOff } from "./withdrawGaplessHandOff";
 
@@ -244,6 +244,7 @@ export function createSettingsActions(
                     : [],
                   isShuffled,
                   currentTrack: saved.currentTrack ? withCover(saved.currentTrack) : null,
+                  elapsed: saved.currentTrack ? resumePosition(saved.positionSeconds) : 0,
                 });
               }
             } catch {

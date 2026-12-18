@@ -86,15 +86,12 @@ function unscopedArtistReads(path: string, text: string): UnscopedRead[] {
 }
 
 /**
- * Name-keyed reads that may stay library-wide, with the reason. Both resolve a *global* identity
- * rather than something the user plays: neither row reaches a cover or stream URL, and an artist's
+ * Name-keyed reads that may stay library-wide, with the reason. It resolves a *global* identity
+ * rather than something the user plays: its row never reaches a cover or stream URL, and an artist's
  * MusicBrainz id is the same fact whichever server holds the albums that evidence it. Adding a file
  * here is a decision about that specific consequence, not a way to quiet the sweep.
  */
-const LIBRARY_WIDE_BY_DESIGN = new Set<string>([
-  "features/enrichment/lib/identityStore.ts",
-  "features/enrichment/hooks/useEnrichArtist.ts",
-]);
+const LIBRARY_WIDE_BY_DESIGN = new Set<string>(["features/enrichment/lib/identityStore.ts"]);
 
 describe("artist-name reads of the mirror are scoped to one server", () => {
   it("finds the known mirror reads, so the sweep is not silently matching nothing", () => {

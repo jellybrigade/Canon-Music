@@ -1,4 +1,5 @@
 import type { AlbumRow } from "../types/library";
+import { serverScopedSettingKey } from "./sessionStateKeys";
 import { seededShuffle } from "./shuffle";
 
 export interface ForYouGroup {
@@ -59,7 +60,7 @@ export type ForYouLocks = Record<string, string[]>;
 
 /** Per server: locked ids name that server's albums. */
 export function forYouLocksKey(serverId: string): string {
-  return `server.for_you_locked.${serverId}`;
+  return serverScopedSettingKey("for_you_locked", serverId);
 }
 
 export function parseForYouLocks(raw: string): ForYouLocks {

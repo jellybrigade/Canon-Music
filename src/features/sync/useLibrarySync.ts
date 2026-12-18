@@ -10,6 +10,7 @@ import { useArtistBrowseSessionStore } from "../../store/artistBrowseSessionStor
 import { useGenresSessionStore } from "../../store/genresSessionStore";
 import { useLovedSessionStore } from "../../store/lovedSessionStore";
 import { usePlaylistSessionStore } from "../../store/playlistSessionStore";
+import { subscribeLibrarySyncRequests } from "./librarySyncRequests";
 import type { SyncOptions, SyncProgress } from "./sync";
 import { syncLibrary } from "./sync";
 
@@ -203,6 +204,9 @@ export function useLibrarySync(target: ServerWithCredential | undefined) {
         if (libraryChanged) {
           useAlbumBrowseSessionStore.getState().bumpRefresh();
           void queryClient.invalidateQueries({ queryKey: QK.genreTreeAll() });
+          // Play counts from other clients and pruned albums arrive only through sync.
+          void queryClient.invalidateQueries({ queryKey: QK.albumsListeningStatsAll() });
+          void queryClient.invalidateQueries({ queryKey: QK.albumsPartiallyHeardAll() });
         }
         // A prune drops pins and recents along with their albums, tracks or last album of an artist.
         if (libraryChanged || changed.artists) {
@@ -306,6 +310,17 @@ export function useLibrarySync(target: ServerWithCredential | undefined) {
       clearFanoutTimers();
     };
   }, []);
+
+  // runSync reads only refs and stable setters, so the first render's copy stays current.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(
+    () =>
+      subscribeLibrarySyncRequests((serverId) => {
+        const latest = serverRef.current;
+        if (latest?.server.id === serverId) runSync(latest, { queueIfBusy: true });
+      }),
+    [],
+  );
 
   useEffect(() => {
     const intervalMin = parseInt(autoSyncIntervalMin, 10);

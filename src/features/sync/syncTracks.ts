@@ -6,10 +6,11 @@ import type { NavidromeCredential } from "../../clients/navidromeUrls";
 import { getDb } from "../../db";
 import { executeBatched, executeIdChunks } from "../../lib/dbBatch";
 import type { Server } from "../../types/server";
+import { requestLibrarySync } from "./librarySyncRequests";
 import { fileGenresOf, writeFileGenres } from "./syncFileGenres";
-import { pruneAlbumTracks } from "./syncPrune";
+import { pruneAlbumTracks, staleAlbumTracks } from "./syncPrune";
 import { publishTrackIdRemaps } from "./trackIdRemapEvents";
-import type { TrackIdRemap } from "./trackRemap";
+import type { FetchedTrackIdentity, MirroredTrackRow, TrackIdRemap } from "./trackRemap";
 import { planTrackIdRemap } from "./trackRemap";
 
 /** Deletes the search rows of the given albums' tracks, found by track row. */
@@ -65,16 +66,13 @@ async function planRenamedTracks(
   db: Database,
   serverId: string,
   albumDbId: string,
-  tracks: readonly NavidromeTrack[],
-): Promise<TrackIdRemap[]> {
-  const existing = await db.select<{ id: string; file_path: string | null }[]>(
+  fetched: readonly FetchedTrackIdentity[],
+): Promise<{ remaps: TrackIdRemap[]; storedIds: Set<string> }> {
+  const existing = await db.select<MirroredTrackRow[]>(
     "SELECT id, file_path FROM tracks WHERE album_id = ? AND server_id = ?",
     [albumDbId, serverId],
   );
-  return planTrackIdRemap(
-    existing,
-    tracks.map((track) => ({ id: `${serverId}:${track.id}`, path: track.path ?? null })),
-  );
+  return { remaps: planTrackIdRemap(existing, fetched), storedIds: new Set(existing.map((row) => row.id)) };
 }
 
 // Move the local-only rows onto the new ids, before the prune deletes everything still
@@ -97,16 +95,45 @@ interface AlbumTracksWrite {
   hasStoredTracks?: boolean;
 }
 
-/** Every write of a fetched album's tracks: a rename is planned before the upsert and announced after it. */
+/**
+ * Every write of a fetched album's tracks: a rename is planned before the upsert and announced after it.
+ * `arrived` are the fetched tracks the album did not hold before, for pairing across albums.
+ */
 export async function writeAlbumTracks(
   db: Database,
   { server, albumDbId, tracks, hasStoredTracks = true }: AlbumTracksWrite,
-): Promise<{ remaps: TrackIdRemap[]; carried: number }> {
-  const remaps = hasStoredTracks ? await planRenamedTracks(db, server.id, albumDbId, tracks) : [];
+): Promise<{ remaps: TrackIdRemap[]; carried: number; arrived: FetchedTrackIdentity[] }> {
+  const fetched = tracks.map((track) => ({ id: `${server.id}:${track.id}`, path: track.path ?? null }));
+  const { remaps, storedIds } = hasStoredTracks
+    ? await planRenamedTracks(db, server.id, albumDbId, fetched)
+    : { remaps: [], storedIds: new Set<string>() };
   const carried = await carryRenamedTracks(albumDbId, remaps);
   await insertTracksBatch(db, server.id, server.type, albumDbId, tracks);
   publishTrackIdRemaps(remaps);
-  return { remaps, carried };
+  const renamedTo = new Set(remaps.map((remap) => remap.newId));
+  const arrived = fetched.filter((track) => !storedIds.has(track.id) && !renamedTo.has(track.id));
+  return { remaps, carried, arrived };
+}
+
+/**
+ * Pairs tracks the server dropped from their album with tracks that arrived in another one this
+ * run, by file path: a track whose id and album both changed. Runs after the album loop, before
+ * the stale rows are deleted; their keyed rows move onto the new rows. Returns how many carried.
+ */
+export async function carryAcrossAlbums(
+  stale: readonly MirroredTrackRow[],
+  arrived: readonly FetchedTrackIdentity[],
+): Promise<number> {
+  const remaps = planTrackIdRemap(stale, arrived);
+  if (remaps.length === 0) return 0;
+  // Non-fatal like the per-album carry: the prune was going to take these rows anyway.
+  const carried = await invoke<number>("carry_track_rows", { remaps }).catch((err: unknown) => {
+    console.error("sync: failed to carry tracks that moved between albums:", err);
+    return null;
+  });
+  if (carried === null) return 0;
+  publishTrackIdRemaps(remaps);
+  return carried;
 }
 
 async function insertTracksBatch(
@@ -218,4 +245,11 @@ export async function syncAlbumTracks(
   // Without the carry, a renamed track upserts beside its old row and the album lists it twice.
   await writeAlbumTracks(db, { server, albumDbId: dbAlbumId, tracks });
   await rebuildTracksFts(db, [dbAlbumId]);
+  // A dropped track may have moved album; only a library sync sees where it went and carries it.
+  const stale = await staleAlbumTracks(
+    db,
+    dbAlbumId,
+    tracks.map((track) => `${server.id}:${track.id}`),
+  );
+  if (stale.length > 0) requestLibrarySync(server.id);
 }

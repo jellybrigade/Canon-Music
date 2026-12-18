@@ -14,6 +14,19 @@ import { buildAuthParams, type NavidromeCredential, normalizeUrl } from "./navid
 const MAX_ATTEMPTS = 3;
 const RETRY_BASE_DELAY_MS = 400;
 
+// A server asking for a longer pause than this gets its 429 back rather than a request held that long.
+const MAX_RETRY_AFTER_MS = 5000;
+
+/** The wait a `Retry-After` header asks for, in seconds or as an HTTP date; null when absent or unreadable. */
+function retryAfterMs(res: Response): number | null {
+  const header = res.headers.get("Retry-After");
+  if (header === null) return null;
+  const seconds = Number(header.trim());
+  if (header.trim() !== "" && Number.isFinite(seconds)) return Math.max(0, seconds * 1000);
+  const date = Date.parse(header);
+  return Number.isNaN(date) ? null : Math.max(0, date - Date.now());
+}
+
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -81,7 +94,8 @@ export async function apiPost(
   if (stalled) throw new TransportStalledError(`${endpoint} not attempted: ${stalled}`);
 
   let lastFailure = "unknown error";
-  let lastWasTimeout = false;
+  // Any route timing out is stall evidence: an alt route failing fast must not hide a primary that hangs.
+  let sawTimeout = false;
   // A write that cannot be safely repeated gets exactly one shot, full stop. Both routes
   // are the same Navidrome, and fetch cannot say whether a rejected request reached it,
   // so any rejection has to be treated as "may already have been applied".
@@ -89,6 +103,7 @@ export async function apiPost(
   const maxAttempts = retriable ? MAX_ATTEMPTS : 1;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    let requestedWaitMs = 0;
     for (const route of routes) {
       // A withdrawn request is neither a failure nor a timeout, so it feeds nothing.
       // Not `throwIfAborted`, which older WebKitGTK builds lack.
@@ -102,6 +117,9 @@ export async function apiPost(
         });
         recordTransportSuccess(server, route);
         if (retriable && isRetriableStatus(res.status) && attempt < maxAttempts) {
+          const asked = retryAfterMs(res);
+          if (asked !== null && asked > MAX_RETRY_AFTER_MS) return res;
+          requestedWaitMs = Math.max(requestedWaitMs, asked ?? 0);
           lastFailure = `HTTP ${res.status}`;
           continue;
         }
@@ -109,7 +127,7 @@ export async function apiPost(
       } catch (err) {
         if (signal?.aborted) throw new DOMException(`${endpoint} withdrawn`, "AbortError");
         lastFailure = describeError(err);
-        lastWasTimeout = isTimeout(err);
+        if (isTimeout(err)) sawTimeout = true;
         // fetch rejects identically whether the request never left the machine or was
         // applied and lost its response (the common Linux resolver stall surfaces as an
         // opaque TypeError, not an AbortError), so a non-idempotent write stops here.
@@ -117,13 +135,13 @@ export async function apiPost(
       }
     }
     if (attempt < maxAttempts) {
-      await delay(RETRY_BASE_DELAY_MS * 2 ** (attempt - 1));
+      await delay(Math.max(RETRY_BASE_DELAY_MS * 2 ** (attempt - 1), requestedWaitMs));
     }
   }
 
   // Name the endpoint and attempt count so "Load failed" is useful in a log; only a
   // full retry ladder (not a single-shot write) feeds the breaker's timeout evidence.
-  const cause = lastWasTimeout && retriable ? await noteTransportTimeout(server) : null;
+  const cause = sawTimeout && retriable ? await noteTransportTimeout(server) : null;
   throw new Error(
     `${endpoint} failed after ${maxAttempts} attempt${maxAttempts > 1 ? "s" : ""}: ${lastFailure}` +
       (cause ? `. ${cause}` : ""),

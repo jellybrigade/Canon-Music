@@ -17,6 +17,7 @@ import { useAlbumBrowseSessionStore } from "../../store/albumBrowseSessionStore"
 import { useGenresSessionStore } from "../../store/genresSessionStore";
 import { usePlaylistSessionStore } from "../../store/playlistSessionStore";
 import type { Server } from "../../types/server";
+import { requestLibrarySync } from "./librarySyncRequests";
 import type { SyncProgress } from "./sync";
 import { syncLibrary } from "./sync";
 import { useLibrarySync } from "./useLibrarySync";
@@ -757,6 +758,22 @@ describe("useLibrarySync auto-sync interval", () => {
     expect(genreTreeRefreshes()).toBe(1);
   });
 
+  it("reads Home's play counts again once for a run that changed albums or tracks", async () => {
+    queryClient = new QueryClient();
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    const refreshesOf = (key: readonly string[]) =>
+      invalidate.mock.calls.filter(([filters]) => filters?.queryKey?.[1] === key[1]).length;
+    const { result } = renderSync(SRV_A);
+    await tick();
+
+    await settle(0, { changed: { artists: true, loved: true } });
+    expect([refreshesOf(QK.albumsListeningStatsAll()), refreshesOf(QK.albumsPartiallyHeardAll())]).toEqual([0, 0]);
+
+    act(() => void result.current.runSync(SRV_A));
+    await settle(1, { changed: { albums: true } });
+    expect([refreshesOf(QK.albumsListeningStatsAll()), refreshesOf(QK.albumsPartiallyHeardAll())]).toEqual([1, 1]);
+  });
+
   it("drops the settle fan-out for a sync that outlives its hook", async () => {
     const { unmount } = renderSync(SRV_A);
     await tick();
@@ -1008,5 +1025,61 @@ describe("useLibrarySync stopping a run", () => {
 
     const liveRuns = runs.filter((run) => run.signal?.aborted !== true);
     expect(liveRuns).toHaveLength(1);
+  });
+});
+
+describe("useLibrarySync requests from elsewhere", () => {
+  it("runs a full sync for the selected server once the run in flight settles", async () => {
+    renderSync(SRV_A);
+    await tick();
+
+    act(() => {
+      requestLibrarySync("a");
+      requestLibrarySync("a");
+    });
+    await settle(0);
+
+    expect(syncLibrary).toHaveBeenCalledTimes(2);
+    expect(syncOptionsOf(1)).toEqual({});
+  });
+
+  it("starts the sync at once when none is running", async () => {
+    renderSync(SRV_A);
+    await tick();
+    await settle(0);
+
+    act(() => requestLibrarySync("a"));
+
+    expect(syncLibrary).toHaveBeenCalledTimes(2);
+  });
+
+  it("ignores a request for a server that is not selected", async () => {
+    renderSync(SRV_A);
+    await tick();
+    await settle(0);
+
+    act(() => requestLibrarySync("b"));
+
+    expect(syncLibrary).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops listening once unmounted, under StrictMode too", async () => {
+    const { unmount } = renderHook(() => useLibrarySync(SRV_A), {
+      reactStrictMode: true,
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(QueryClientProvider, { client: queryClient }, children),
+    });
+    await tick();
+    for (const run of runs) run.resolve();
+    await tick(FANOUT_MS);
+    const callsBefore = vi.mocked(syncLibrary).mock.calls.length;
+
+    act(() => requestLibrarySync("a"));
+    expect(vi.mocked(syncLibrary).mock.calls.length).toBe(callsBefore + 1);
+    await settle(runs.length - 1);
+
+    unmount();
+    act(() => requestLibrarySync("a"));
+    expect(vi.mocked(syncLibrary).mock.calls.length).toBe(callsBefore + 1);
   });
 });

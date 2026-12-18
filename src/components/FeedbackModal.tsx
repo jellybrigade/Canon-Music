@@ -67,11 +67,12 @@ const STEPS_PLACEHOLDER = "1. Open the app\n2. …\n3. …";
 interface Props {
   serverUrl?: string;
   onClose: () => void;
+  onSent?: () => void;
   initialCategory?: Category;
   initialText?: string;
 }
 
-export function FeedbackModal({ serverUrl, onClose, initialCategory, initialText }: Props) {
+export function FeedbackModal({ serverUrl, onClose, onSent, initialCategory, initialText }: Props) {
   const [category, setCategory] = useState<Category>(initialCategory ?? "general");
   const [text, setText] = useState(initialText ?? "");
   const [steps, setSteps] = useState("");
@@ -158,6 +159,7 @@ export function FeedbackModal({ serverUrl, onClose, initialCategory, initialText
       }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       setStatus("sent");
+      onSent?.();
     } catch (err) {
       logger.error(`Feedback send failed: ${formatLogValue(err)}`);
       setStatus("error");

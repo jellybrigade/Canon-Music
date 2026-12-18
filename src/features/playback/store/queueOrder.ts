@@ -5,6 +5,11 @@ export function clampQueueIndex(index: unknown, queueLength: number): number {
   return Math.min(index, Math.max(queueLength - 1, 0));
 }
 
+// A saved position comes from JSON or the server, so anything but a finite non-negative number means the top.
+export function resumePosition(seconds: unknown): number {
+  return typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0 ? seconds : 0;
+}
+
 export function adjustIndexAfterMove(currentIdx: number, from: number, to: number): number {
   if (from === currentIdx) return to;
   let adj = currentIdx;

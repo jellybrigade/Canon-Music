@@ -1,6 +1,5 @@
 import { ListEnd, Play, PlayCircle } from "lucide-react";
 import { type ReactNode, useState } from "react";
-import type { BandsintownEvent } from "../../../clients/bandsintown";
 import { getCoverArtUrl } from "../../../clients/navidromeUrls";
 import { TourCard } from "../../../components/TourCard";
 import { useAlbumDisplayName } from "../../../hooks/useAlbumDisplayName";
@@ -8,6 +7,7 @@ import type { ServerWithCredential } from "../../../hooks/useServer";
 import { formatDuration } from "../../../lib/trackCells";
 import type { AlbumRow } from "../../../types/library";
 import { ContextMenu } from "../../../ui/ContextMenu";
+import type { TourDates } from "../../enrichment/hooks/useTourDates";
 import { StartRadioSubmenu } from "../../radio/components/StartRadioSubmenu";
 import type { SuggestedTrack, TopTrack } from "../hooks/useNowPlayingArtist";
 import { usePlayerStore } from "../store/player";
@@ -18,13 +18,6 @@ import { replayGainFromRow } from "../../../lib/replayGainRow";
 
 type AboutTrack = TopTrack | SuggestedTrack;
 
-export interface TourState {
-  enabled: boolean;
-  loading: boolean;
-  events: BandsintownEvent[];
-  onEnable: () => void;
-}
-
 interface Props {
   serverWithCredential: ServerWithCredential;
   primaryArtist: string | null;
@@ -32,7 +25,7 @@ interface Props {
   otherAlbums: AlbumRow[];
   topTracks: TopTrack[] | undefined;
   suggestedTracks: SuggestedTrack[] | undefined;
-  tour: TourState;
+  tour: TourDates;
   onSelectAlbum: (album: AlbumRow) => void;
   onSelectArtist?: (artistName: string) => void;
   onStartRadio: (album: AlbumRow, mode: RadioMode) => void;
@@ -256,15 +249,7 @@ export function NowPlayingAbout({
         </p>
       )}
 
-      {primaryArtist && (
-        <TourCard
-          artistName={primaryArtist}
-          enabled={tour.enabled}
-          loading={tour.loading}
-          events={tour.events}
-          onEnable={tour.onEnable}
-        />
-      )}
+      {primaryArtist && <TourCard artistName={primaryArtist} tour={tour} />}
 
       {albumChipMenu && (
         <ContextMenu x={albumChipMenu.x} y={albumChipMenu.y} onClose={() => setAlbumChipMenu(null)}>

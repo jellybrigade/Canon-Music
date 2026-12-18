@@ -1,4 +1,3 @@
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { Disc, ExternalLink, Heart, HelpCircle, ImageIcon, ListEnd, ListPlus, Play, Shuffle } from "lucide-react";
 import { useState } from "react";
 import { ArtBackdrop } from "../../components/ArtBackdrop";
@@ -14,6 +13,7 @@ import { useBoolSetting } from "../../hooks/useSetting";
 import type { AlbumRow } from "../../types/library";
 import "./AlbumHero.css";
 import { CoverImg } from "../../components/CoverImg";
+import { openExternalUrl } from "../../lib/openExternalUrl";
 
 interface Props {
   album: AlbumRow;
@@ -250,7 +250,7 @@ export function AlbumHero({
             {albumIdentity?.confirmed_at && albumIdentity.mb_release_id && (
               <button
                 className="album-identify-btn"
-                onClick={() => void openUrl(`https://musicbrainz.org/release/${albumIdentity.mb_release_id}`)}
+                onClick={() => void openExternalUrl(`https://musicbrainz.org/release/${albumIdentity.mb_release_id}`)}
                 aria-label="Open on MusicBrainz"
                 title="Open on MusicBrainz"
               >

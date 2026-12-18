@@ -22,6 +22,7 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { starAlbum, starTrack, unstarTrack } from "../clients/navidrome";
 import { getDb } from "../db";
 import { useLovedSessionStore } from "../store/lovedSessionStore";
+import { lovedIdsWrittenSince, loveWriteMark } from "../store/loveWrites";
 import { onInvoke, resetTauriMocks } from "../test/mocks/tauri";
 import { CRED, SRV, server } from "../test/navidromeFixtures";
 import { invokeCount } from "../test/perf";
@@ -125,6 +126,37 @@ describe("useLoved toggles", () => {
 
     expect(await db.select("SELECT track_id FROM loved_tracks")).toEqual([{ track_id: trackId }]);
     expect(starTrack).toHaveBeenCalledTimes(1);
+  });
+
+  it("marks a toggled heart so a sync with an older starred list leaves it alone", async () => {
+    const mark = loveWriteMark();
+    const { result } = renderHook(() => useLoved());
+
+    await act(() => result.current.toggleTrackLove(trackId, serverWithCred));
+
+    expect(lovedIdsWrittenSince(mark)).toEqual([trackId]);
+  });
+
+  it("marks a heart again once the server has it, so a sync that began mid-call leaves it alone", async () => {
+    let releaseStar = () => {};
+    vi.mocked(starTrack).mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseStar = resolve;
+        }),
+    );
+    const { result } = renderHook(() => useLoved());
+    let toggle: Promise<void> = Promise.resolve();
+    act(() => {
+      toggle = result.current.toggleTrackLove(trackId, serverWithCred);
+    });
+    await waitFor(() => expect(starTrack).toHaveBeenCalledTimes(1));
+
+    const syncMark = loveWriteMark();
+    releaseStar();
+    await act(() => toggle);
+
+    expect(lovedIdsWrittenSince(syncMark)).toEqual([trackId]);
   });
 
   it("sends an unlove only after the love before it landed, so the server ends where the heart does", async () => {

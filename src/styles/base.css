@@ -334,6 +334,16 @@ input:disabled {
   cursor: not-allowed;
 }
 
+/* Full opt-out of the base button look, for text links and icon buttons. */
+.btn-bare {
+  background: none;
+  border: none;
+  border-radius: var(--radius-sm);
+  padding: 0;
+  box-shadow: none;
+  text-align: inherit;
+}
+
 button.primary {
   background-color: var(--accent);
   color: #fff;
@@ -502,11 +512,12 @@ html[data-app-blurred] * {
   flex-direction: row;
   height: 100vh;
   overflow: hidden;
-  --bottom-chrome-reserve: calc(
-    var(--player-bar-reserve, 0px) +
-    var(--bottom-notice-rows, 0) *
-    var(--notice-bar-height)
-  );
+  --bottom-chrome-reserve: calc(var(--player-bar-reserve, 0px) + var(--notice-stack-height));
+}
+
+/* Fixed chrome outside the layout (the corner activity ring) sits above the notices through this. */
+:root {
+  --notice-stack-height: calc(var(--bottom-notice-rows, 0) * var(--notice-bar-height));
 }
 
 /* The player bar and status badge are fixed and take no flow space. Reserved here once, as a

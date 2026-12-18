@@ -14,7 +14,6 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { getCoverArtUrl } from "../../clients/navidromeUrls";
-import { getDb } from "../../db";
 import { applyGenreMappings, useGenreMappings } from "../../hooks/useGenreDisplay";
 import { useLoved } from "../../hooks/useLoved";
 import type { ServerWithCredential } from "../../hooks/useServer";
@@ -36,6 +35,7 @@ import {
 } from "./playlistSort";
 import { SmartPlaylistModal } from "./SmartPlaylistModal";
 import { parseSmartFilters, type SmartFilters } from "./smartPlaylist";
+import { usePlaylistCover } from "./usePlaylistCover";
 import { usePlaylistResumePoint } from "./usePlaylistResumePoint";
 import type { PlaylistRow } from "./usePlaylists";
 import { usePlaylistTracks } from "./usePlaylistTracks";
@@ -88,6 +88,7 @@ export function PlaylistDetail({
   onSelectArtist,
 }: Props) {
   const { server } = serverWithCredential;
+  const cover = usePlaylistCover(playlist, server.id, 300);
   const { data: playlistTracks, isLoading, removeTrack } = usePlaylistTracks(playlist.id);
   const [chosenSort, setChosenSort] = useState<PlaylistSort | null>(null);
   const sort = activePlaylistSort(chosenSort, playlist.id);
@@ -254,6 +255,7 @@ export function PlaylistDetail({
       album: track.album_name,
       albumId: track.album_id,
       replayGain: replayGainFromRow(track),
+      playlistEntry: { playlistId: playlist.id, position: track.position },
     };
   }
 
@@ -262,20 +264,6 @@ export function PlaylistDetail({
     const startIndex = playableTracks.findIndex((t) => t.id === track.id && t.position === track.position);
     const idx = startIndex >= 0 ? startIndex : 0;
     playQueue(playableTracks.map(buildTrackObj), idx);
-    getDb()
-      .then(async (db) => {
-        await db.execute(
-          `INSERT INTO playlist_resume (playlist_id, last_track_id, track_position, updated_at)
-         VALUES (?, ?, ?, datetime('now'))
-         ON CONFLICT(playlist_id) DO UPDATE SET last_track_id=excluded.last_track_id, track_position=excluded.track_position, updated_at=excluded.updated_at`,
-          [playlist.id, track.id, track.position],
-        );
-      })
-      .catch((e) => {
-        // Resume position is a convenience, not part of playback: a failed write must not surface
-        // as an error over a track that is already playing fine.
-        console.error("Failed to record playlist resume position:", e);
-      });
   }
 
   function directionOf(field: PlaylistSortField): SortDirection | null {
@@ -333,10 +321,6 @@ export function PlaylistDetail({
       .catch((err) => reportPlaylistFailure("Couldn't set the playlist cover", err));
   }
 
-  const displayCoverUrl =
-    playlist.custom_cover_data ??
-    (playlist.cover_art_url ? getCoverArtUrl(server.id, playlist.cover_art_url, 300) : null);
-
   return (
     <div className="album-detail">
       <div className="album-detail-header">
@@ -345,12 +329,14 @@ export function PlaylistDetail({
         </button>
         <div className="album-detail-hero">
           <div className="album-detail-art playlist-art-wrapper">
-            {displayCoverUrl ? (
-              <CoverImg src={displayCoverUrl} alt={playlist.name} className="album-detail-art-img" draggable={false} />
+            {cover.url ? (
+              <CoverImg src={cover.url} alt={playlist.name} className="album-detail-art-img" draggable={false} />
             ) : (
-              <div className="album-detail-art album-art--placeholder playlist-art-placeholder">
-                <Music size={40} />
-              </div>
+              !cover.isPending && (
+                <div className="album-detail-art album-art--placeholder playlist-art-placeholder">
+                  <Music size={40} />
+                </div>
+              )
             )}
             {onSetCustomCover && (
               <div className="playlist-cover-overlay">
@@ -361,7 +347,7 @@ export function PlaylistDetail({
                 >
                   <Camera size={14} />
                 </button>
-                {playlist.custom_cover_data && (
+                {playlist.custom_cover_revision !== null && (
                   <button
                     className="playlist-cover-remove-btn"
                     onClick={() => void onSetCustomCover(playlist.id, null)}

@@ -26,6 +26,9 @@ export const QK = {
 
   search: (serverId: string, query: string) => ["search", serverId, query] as const,
 
+  /** A playlist's custom cover image; the revision changes whenever the image does. */
+  playlistCover: (playlistId: string, revision: string | null) => ["playlist-cover", playlistId, revision] as const,
+
   pins: (serverId: string | undefined) => ["pins", serverId] as const,
   pinsAll: () => ["pins"] as const,
   recents: (serverId: string | undefined) => ["recents", serverId] as const,
@@ -52,6 +55,7 @@ export const QK = {
   lookedUpFactsAll: () => ["looked-up-facts"] as const,
   spotlightGenres: (albumId: string) => ["spotlight-genres", albumId] as const,
   recommendedSpotlight: (albumId: string | null) => ["recommended-spotlight", albumId] as const,
+  recommendedSpotlightAll: () => ["recommended-spotlight"] as const,
 
   artistTopTracks: (artistName: string, serverId: string) => ["artist-top-tracks", artistName, serverId] as const,
   // Deliberately not artistTopTracks: this is a single-row probe, and writing a
@@ -70,7 +74,6 @@ export const QK = {
   normalizedTagsAll: () => ["normalized-tags"] as const,
   albumUnmatchedGenres: (albumId: string) => ["album-unmatched-genres", albumId] as const,
   albumGenreRawSources: (albumId: string) => ["album-genre-raw-sources", albumId] as const,
-  albumGenreExclusions: (albumId: string) => ["album-genre-exclusions", albumId] as const,
   albumsLastComputedAt: () => ["albums", "last-computed-at"] as const,
   albumIdentityAll: () => ["album-identity"] as const,
 

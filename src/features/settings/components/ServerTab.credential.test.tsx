@@ -3,7 +3,7 @@ vi.mock("@tauri-apps/api/core", async () => (await import("../../../test/mocks/t
 vi.mock("@tauri-apps/api/event", async () => (await import("../../../test/mocks/tauri")).eventModule);
 vi.mock("../../../db", () => ({ getDb: vi.fn() }));
 vi.mock("../../sync/syncWatermark", () => ({ clearSyncWatermark: vi.fn() }));
-vi.mock("../../sync/syncPrune", () => ({ purgeServerData: vi.fn() }));
+vi.mock("../../sync/syncPrune", () => ({ purgeServer: vi.fn() }));
 vi.mock("../../../clients/navidrome", () => ({
   authenticate: vi.fn(),
   authenticateWithApiKey: vi.fn(),
@@ -126,5 +126,53 @@ describe("ServerTab refused credential", () => {
 
     await waitFor(() => expect(screen.getByRole("button", { name: "Edit" })).toBeTruthy());
     expect(lastAnsweringRoute(SERVER.url)).toBeUndefined();
+  });
+});
+
+describe("ServerTab failed edit", () => {
+  it("puts the saved credential back when the server row cannot be updated", async () => {
+    const user = userEvent.setup();
+    const written: string[] = [];
+    onInvoke("set_credential", (args) => {
+      written.push((args as { secret: string }).secret);
+      return undefined;
+    });
+    const execute = vi.fn(() => Promise.reject(new Error("database is locked")));
+    vi.mocked(getDb).mockResolvedValue({ execute, select: vi.fn() } as never);
+    vi.mocked(authenticate).mockResolvedValue({ type: "md5", token: "new", salt: "s" } as never);
+    renderTab();
+
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    await user.type(screen.getByPlaceholderText("Enter password to re-test"), "new-password");
+    await user.click(screen.getByRole("button", { name: "Test connection" }));
+    await waitFor(() => expect(screen.getByText("Connection successful.")).toBeTruthy());
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await screen.findByText(/database is locked/);
+    expect(written.map((secret) => JSON.parse(secret))).toEqual([
+      { type: "md5", token: "new", salt: "s" },
+      WITH_CRED.credential,
+    ]);
+  });
+
+  it("leaves the saved credential alone when the library cannot be opened", async () => {
+    const user = userEvent.setup();
+    const written: string[] = [];
+    onInvoke("set_credential", (args) => {
+      written.push((args as { secret: string }).secret);
+      return undefined;
+    });
+    vi.mocked(getDb).mockRejectedValue(new Error("unable to open database file"));
+    vi.mocked(authenticate).mockResolvedValue({ type: "md5", token: "new", salt: "s" } as never);
+    renderTab();
+
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    await user.type(screen.getByPlaceholderText("Enter password to re-test"), "new-password");
+    await user.click(screen.getByRole("button", { name: "Test connection" }));
+    await waitFor(() => expect(screen.getByText("Connection successful.")).toBeTruthy());
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await screen.findByText(/unable to open database file/);
+    expect(written).toEqual([]);
   });
 });

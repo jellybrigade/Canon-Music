@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import type Database from "@tauri-apps/plugin-sql";
 import { fetchAlbumTags, fetchArtistGenreTags } from "../../../clients/lastfm";
 import type { MbGenre } from "../../../clients/musicbrainz";
@@ -16,7 +17,7 @@ import {
   tagMatchKey,
 } from "./canonicalize";
 import { tagWeightSql } from "./fileGenreWeight";
-import { getManualGenreMappings } from "./manualMappings";
+import { getManualMappings } from "./manualMappings";
 import { bucketize } from "./tagBuckets";
 
 export type TagSource =
@@ -213,6 +214,13 @@ export async function normalizeAlbum(albumId: string): Promise<NormalizedTags> {
   return promise;
 }
 
+/** For callers that just wrote an input: a run already in flight may have read before the write, so wait it out and run again. */
+export async function renormalizeAlbum(albumId: string): Promise<NormalizedTags> {
+  // The fresh run reports its own failure; the earlier one belongs to whoever started it.
+  await inFlightPromises.get(albumId)?.catch(() => undefined);
+  return normalizeAlbum(albumId);
+}
+
 type NormalizeInputRow = {
   name: string;
   artist: string | null;
@@ -262,7 +270,7 @@ async function _doNormalizeAlbum(albumId: string): Promise<NormalizedTags> {
 
   // Manual mappings override auto tree-matching. Cached across albums, dropped by
   // whatever mutation writes tag_mappings (see src/features/tags/lib/manualMappings.ts).
-  const manualMap = await getManualGenreMappings();
+  const manualMap = await getManualMappings("genre");
 
   const lfmArtist = input.lastfm_artist_name ?? input.artist ?? "";
   const lfmAlbum = input.lastfm_album_name ?? input.name;
@@ -480,35 +488,18 @@ async function _doNormalizeAlbum(albumId: string): Promise<NormalizedTags> {
     }
   }
 
-  // Atomically replace album_genres and album_unresolved_genres for this album
-  await db.execute("DELETE FROM album_genres WHERE album_id = ?", [albumId]);
-  const genreInsertRows = genreRows
-    .filter((r) => !excludedIds.has(r.canonical_id))
-    .map((row) => [albumId, row.canonical_id, row.relation, row.name]);
-  await executeBatched(
-    db,
-    genreInsertRows,
-    "(?, ?, ?, ?)",
-    4,
-    (placeholders) => `INSERT INTO album_genres (album_id, canonical_id, relation, name) VALUES ${placeholders}`,
-  );
-
-  await db.execute("DELETE FROM album_unresolved_genres WHERE album_id = ?", [albumId]);
-  const unresolvedInsertRows = unmapped.map((tag) => [albumId, tag.name, tag.source]);
-  await executeBatched(
-    db,
-    unresolvedInsertRows,
-    "(?, ?, 'genre', ?)",
-    3,
-    (placeholders) =>
-      `INSERT OR IGNORE INTO album_unresolved_genres (album_id, raw_value, kind, source) VALUES ${placeholders}`,
-  );
-
-  await db.execute("UPDATE albums SET normalized_tags_json = ?, computed_at = ? WHERE id = ?", [
-    JSON.stringify(normalizedTags),
-    computedAt,
-    albumId,
-  ]);
+  // One Rust transaction: a reader between the pool's DELETE and INSERT saw the album with no genres.
+  await invoke<void>("replace_album_genres", {
+    write: {
+      albumId,
+      genres: genreRows
+        .filter((row) => !excludedIds.has(row.canonical_id))
+        .map((row) => ({ canonicalId: row.canonical_id, relation: row.relation, name: row.name })),
+      unresolved: unmapped.map((tag) => ({ rawValue: tag.name, source: tag.source })),
+      normalizedTagsJson: JSON.stringify(normalizedTags),
+      computedAt,
+    },
+  });
 
   return normalizedTags;
 }

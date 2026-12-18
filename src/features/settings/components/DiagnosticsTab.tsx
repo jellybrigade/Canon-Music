@@ -7,7 +7,7 @@ import { errorMessage } from "../../../lib/errorMessage";
 import { plural } from "../../../lib/plural";
 import { QK } from "../../../lib/queryKeys";
 import { getScrobbleQueueCount } from "../../playback/hooks/useScrobbleFlush";
-import { exportSettingsFile, restoreSettingsBackup } from "../lib/settingsBackup";
+import { exportSettingsFile, importFailureMessage, restoreSettingsBackup } from "../lib/settingsBackup";
 
 type SyncStatus = "idle" | "syncing" | "done" | "partial" | "error";
 
@@ -70,6 +70,7 @@ export function DiagnosticsTab({
 }: Props) {
   const queryClient = useQueryClient();
   const importInputRef = useRef<HTMLInputElement>(null);
+  const [importError, setImportError] = useState<string | null>(null);
   const [exportResult, setExportResult] = useState<{ savedTo: string } | { error: string } | null>(null);
   const { data: scrobbleCount, refetch: refetchScrobbleCount } = useScrobbleQueueCount(serverId);
   const { data: missingCoverCount, refetch: refetchMissingCoverCount } = useMissingCoverCount(serverId);
@@ -110,12 +111,13 @@ export function DiagnosticsTab({
   }
 
   async function handleImportSettings(file: File) {
+    setImportError(null);
     try {
       await restoreSettingsBackup(await file.text());
       await queryClient.invalidateQueries({ queryKey: QK.settingsAll() });
       window.location.reload();
     } catch (e) {
-      alert(`Import failed: ${errorMessage(e)}`);
+      setImportError(importFailureMessage(e));
     }
   }
 
@@ -258,6 +260,7 @@ export function DiagnosticsTab({
             {exportResult && "error" in exportResult && (
               <span className="settings-hint settings-hint-error">Export failed: {exportResult.error}</span>
             )}
+            {importError && <span className="settings-hint settings-hint-error">{importError}</span>}
           </div>
         </section>
       )}

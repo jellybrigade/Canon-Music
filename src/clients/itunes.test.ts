@@ -82,6 +82,20 @@ describe("fetchItunesCoverArt", () => {
     expect(fetchItunesArtistAlbums).toHaveBeenCalledTimes(2);
   });
 
+  it("shares one catalog read between spellings differing only in case and spacing", async () => {
+    answerPiss("PISS 5");
+    await fetchItunesCoverArt("PISS 5", "you made me / skin on linen");
+    await fetchItunesCoverArt("  piss   5 ", "time loop at hot slit");
+    expect(searchItunesArtists).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps separate catalogs for artists told apart by punctuation", async () => {
+    answerPiss("PISS 7");
+    await fetchItunesCoverArt("PISS 7", "you made me / skin on linen");
+    await fetchItunesCoverArt("P.I.S.S. 7", "you made me / skin on linen");
+    expect(searchItunesArtists).toHaveBeenCalledTimes(2);
+  });
+
   it("rejects when iTunes did not answer, and asks again next time", async () => {
     vi.mocked(searchItunesArtists).mockRejectedValueOnce(new Error("iTunes returned 403"));
     await expect(fetchItunesCoverArt("Artist C", "Album")).rejects.toThrow("403");

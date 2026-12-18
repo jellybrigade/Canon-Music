@@ -2,7 +2,7 @@ import type Database from "@tauri-apps/plugin-sql";
 import { describe, expect, it } from "vitest";
 import type { NormalizedTags } from "../../features/tags/lib/tagNormalize";
 import { createMigratedTestDb } from "../../test/sqlite";
-import { buildDisplayGenres, groupGenresBySource, readTrackTagGenreRows } from "./albumGenres";
+import { buildDisplayGenres, groupGenresBySource, rawSourcesTitle, readTrackTagGenreRows } from "./albumGenres";
 
 describe("groupGenresBySource", () => {
   it("gives Discogs styles their own group beside MusicBrainz", () => {
@@ -77,5 +77,26 @@ describe("readTrackTagGenreRows", () => {
       "server:Rock",
       "lastfm-track:Alternative Rock",
     ]);
+  });
+});
+
+describe("rawSourcesTitle", () => {
+  const rawSources = new Map([
+    [
+      "shoegaze",
+      [
+        { raw_value: "Shoegaze", source: "server" },
+        { raw_value: "shoegaze", source: "lastfm" },
+      ],
+    ],
+  ]);
+
+  it("names each tag spelling behind a genre and where it came from, file tags as file", () => {
+    expect(rawSourcesTitle(rawSources, "shoegaze")).toBe('"Shoegaze" (file), "shoegaze" (lastfm)');
+  });
+
+  it("has no title for a genre with no stored tags, or no id", () => {
+    expect(rawSourcesTitle(rawSources, "dream-pop")).toBeUndefined();
+    expect(rawSourcesTitle(rawSources, null)).toBeUndefined();
   });
 });

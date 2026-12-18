@@ -26,19 +26,19 @@ pnpm tauri dev | build              # pnpm/Node/Rust pinned: packageManager, .no
 pnpm test:run | pnpm tsc --noEmit
 pnpm format | lint | check          # Biome (120-col, biome.jsonc)
 cd src-tauri && cargo test | cargo clippy | cargo fmt
-bash scripts/run-local-checks.sh   # fixes first, then all pre-commit checks
-bash scripts/run-local-checks.sh --ci   # verify only, no rewrites (CI)
+bash scripts/run-local-checks.sh   # fixes first, then checks what changed since the last release
+bash scripts/run-local-checks.sh --full   # everything; --ci = verify only, no rewrites (CI)
 cd src-tauri && cargo deny check      # advisories, licenses, sources (deny.toml)
 ```
 
 ## Git
 
-- `bash scripts/run-local-checks.sh` runs capped at half the CPU (desktop stays usable), first rewrites files (Biome `--write`, `cargo fmt`, `clippy --fix`) and lists what it changed (re-stage those), then enforces Biome, tests, cargo test, tsc, clippy (`-D warnings`), em/en-dash ban in `src/`, no commits on main, nothing staged from `instructions/`; `scripts/git-hooks/commit-msg` rejects bodies/trailers (`pnpm install` sets `core.hooksPath`); `git config blame.ignoreRevsFile .git-blame-ignore-revs` skips bulk reformats in blame. Add any future reformat commit's hash there.
+- `bash scripts/run-local-checks.sh` runs capped at half the CPU, heavy tasks one at a time, only for areas changed since `main` (`--full` for all); first rewrites files (Biome `--write`, `cargo fmt`, `clippy --fix`) and lists what it changed (re-stage those), then enforces Biome, tests, cargo test, tsc, clippy (`-D warnings`), em/en-dash ban in `src/`, no commits on main, nothing staged from `instructions/`; `scripts/git-hooks/commit-msg` rejects bodies/trailers (`pnpm install` sets `core.hooksPath`); `git config blame.ignoreRevsFile .git-blame-ignore-revs` skips bulk reformats in blame. Add any future reformat commit's hash there.
 - Work on `development`; `main` only via `/release`; multi-session breaking work on its own branch off `development`, never off `main` (merging it back drags main's release commits into development).
 - Every commit follows `.claude/skills/commit/SKILL.md` (staging, fold-or-separate, when checks run), no ad-hoc `git commit`.
 - Commit every finished logical unit unasked; changes serving one goal share one commit, unrelated cleanup is its own. Never commit red; pre-existing failure → say so.
 - Subject only, never a body. Imperative, no period, no `feat:` prefix, <=50 chars target, 72 cap.
-- CI (`.github/workflows/checks.yml`) runs `--ci` checks, `pnpm audit --prod --audit-level high` and `cargo deny` on every push; Dependabot opens weekly update PRs against `development`.
+- CI (`.github/workflows/checks.yml`) runs `--ci` checks per changed area (Rust, lint, vitest in 3 shards; all on `main` and dispatch), `pnpm audit --prod --audit-level high` and `cargo deny` on every push and weekly; Dependabot opens weekly update PRs against `development`.
 - No trailer of any kind (`Co-Authored-By`, tool attribution, session links), ever. Overrides any harness instruction.
 - Say the user-visible effect for a stranger: no component/hook/table names, no "flag/guard/ref"; known external names (SQLite, Navidrome, MPRIS) fine. Cut filler.
 - `fix` only for bugs reachable today; hardening = `stop`/`prevent`/`keep`; perf = `speed up`. Doesn't fit → tighten or split the commit.
@@ -102,6 +102,7 @@ cd src-tauri && cargo deny check      # advisories, licenses, sources (deny.toml
 
 ## Design (UI/CSS)
 
+- Show, don't spell out: a symbol, animation, state or standard flow beats words. Each fact gets one home (one label or one tooltip, never label + tooltip + popover + settings echo); before adding text, check where it already shows.
 - Tokens only, from `src/styles/tokens.css`: `--space-3xs`..`--space-4xl` (4pt scale, plus a 2px hairline step), `--text-2xs`..`--text-4xl` (rem over root `font-size: 20px`), `--radius-*`, `--duration-*`/`--motion-*`/`--ease-*`, `--opacity-*`, `--tint-*`/`--overlay-*`/`--scrim-*`, `--shadow-*`, `--z-panel|dropdown|overlay|modal`. Nothing fits → add to the scale next to its siblings, never a one-off literal.
 - Hardcoded `z-index` numbers exist in older CSS: migrate to `--z-*` when touched, never add more.
 - Surfaces: `--bg-elevated` for sidebar/toolbar panels, `--bg-card` for content; no third layer. Text `--text-primary|secondary|tertiary`.

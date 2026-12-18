@@ -1,21 +1,24 @@
 import { getDb } from "../../../db";
 import { onQuit } from "../../../lib/quitFlush";
+import { SESSION_STATE_KEYS } from "../../../lib/sessionStateKeys";
 import { runtime } from "./playerRuntime";
 import type { PlayerGet, QueueSnapshot } from "./playerTypes";
+
+type Database = Awaited<ReturnType<typeof getDb>>;
+
+function writeSetting(db: Database, key: string, value: string) {
+  return db.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", [key, value]);
+}
 
 export function createPlayerPersistence(get: PlayerGet) {
   async function persistRadioState() {
     try {
       const { radioActive, radioSeed, radioMode, radioLabel, radioSimilarityScale } = get();
       const db = await getDb();
-      await db.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('radio_active', ?)", [
-        radioActive ? "1" : "0",
-      ]);
-      await db.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('radio_seed', ?)", [
-        radioSeed ? JSON.stringify(radioSeed) : "",
-      ]);
-      await db.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('radio_mode', ?)", [radioMode]);
-      await db.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('radio_label', ?)", [radioLabel ?? ""]);
+      await writeSetting(db, SESSION_STATE_KEYS.radioActive, radioActive ? "1" : "0");
+      await writeSetting(db, SESSION_STATE_KEYS.radioSeed, radioSeed ? JSON.stringify(radioSeed) : "");
+      await writeSetting(db, SESSION_STATE_KEYS.radioMode, radioMode);
+      await writeSetting(db, SESSION_STATE_KEYS.radioLabel, radioLabel ?? "");
       await db.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('radio.similarity_scale', ?)", [
         String(radioSimilarityScale),
       ]);
@@ -26,12 +29,17 @@ export function createPlayerPersistence(get: PlayerGet) {
 
   async function persistQueueStateNow() {
     try {
-      const { queue, queueIndex, shuffleOrder, isShuffled, currentTrack } = get();
-      const snapshot: QueueSnapshot = { queue, queueIndex, shuffleOrder, isShuffled, currentTrack };
+      const { queue, queueIndex, shuffleOrder, isShuffled, currentTrack, elapsed } = get();
+      const snapshot: QueueSnapshot = {
+        queue,
+        queueIndex,
+        shuffleOrder,
+        isShuffled,
+        currentTrack,
+        positionSeconds: elapsed,
+      };
       const db = await getDb();
-      await db.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('queue_state', ?)", [
-        JSON.stringify(snapshot),
-      ]);
+      await writeSetting(db, SESSION_STATE_KEYS.queueState, JSON.stringify(snapshot));
     } catch (e) {
       console.error("Failed to persist queue state:", e);
     }
@@ -68,11 +76,12 @@ export function createPlayerPersistence(get: PlayerGet) {
     }, 500);
   }
 
-  // A skip, shuffle or volume change right before close is still waiting on its debounce.
+  // A skip, shuffle or volume change right before close is still waiting on its debounce, and
+  // the position in the current track moved without any queue edit to save it.
   onQuit(async () => {
     const writes: Promise<void>[] = [];
-    if (runtime.queuePersistTimer) {
-      clearTimeout(runtime.queuePersistTimer);
+    if (runtime.queuePersistTimer || get().currentTrack) {
+      if (runtime.queuePersistTimer) clearTimeout(runtime.queuePersistTimer);
       runtime.queuePersistTimer = null;
       writes.push(persistQueueStateNow());
     }

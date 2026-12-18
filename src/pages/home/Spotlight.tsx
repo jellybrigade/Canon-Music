@@ -32,6 +32,10 @@ export function stripFeaturedArtists(artist: string): string {
   return artist.replace(FEAT_RE, "").trim();
 }
 
+function artistKey(artist: string | null | undefined): string {
+  return artist?.trim().toLowerCase() ?? "";
+}
+
 // Returns candidate picks in priority order (not deduped), caller dedupes by album id.
 export function buildSpotlightCandidates(
   currentArtist: string | null,
@@ -47,15 +51,18 @@ export function buildSpotlightCandidates(
   const picks: SpotlightPick[] = [];
 
   if (currentArtist) {
+    // A track only featuring an artist is not one of theirs: match on the primary artist alone.
     const displayArtist = stripFeaturedArtists(currentArtist);
+    const primaryKey = artistKey(displayArtist);
+    const isByPrimary = (artist: string | null | undefined) => artistKey(artist) === primaryKey;
     const fromStats =
-      onRepeat.find((a) => a.artist === currentArtist && a.id !== currentAlbumId) ??
-      rediscover.find((a) => a.artist === currentArtist && a.id !== currentAlbumId);
+      onRepeat.find((a) => isByPrimary(a.artist) && a.id !== currentAlbumId) ??
+      rediscover.find((a) => isByPrimary(a.artist) && a.id !== currentAlbumId);
     const fromFrequent = frequentRaw?.find((a) => {
       const id = `${serverId}:${a.id}`;
-      return a.artist === currentArtist && id !== currentAlbumId && !!a.coverArt;
+      return isByPrimary(a.artist) && id !== currentAlbumId && !!a.coverArt;
     });
-    const fromAlbums = allAlbums?.find((a) => a.artist === currentArtist && a.id !== currentAlbumId && a.artwork_url);
+    const fromAlbums = allAlbums?.find((a) => isByPrimary(a.artist) && a.id !== currentAlbumId && a.artwork_url);
     const fromArtist = fromStats ?? (fromFrequent ? naviToAlbumRow(fromFrequent, serverId) : undefined) ?? fromAlbums;
     if (fromArtist) picks.push({ kicker: `More from ${displayArtist}`, album: fromArtist });
   }

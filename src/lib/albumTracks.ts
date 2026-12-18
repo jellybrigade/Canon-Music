@@ -30,7 +30,7 @@ async function readMirrored(albumDbId: string, serverId: string): Promise<AlbumT
   return await db.select<AlbumTrackRow[]>(
     `SELECT t.id, t.title, t.artist, t.duration, ${REPLAY_GAIN_COLUMNS}
      FROM tracks t WHERE t.album_id = ? AND t.server_id = ?
-     ORDER BY t.disc_number, t.track_number`,
+     ORDER BY t.disc_number, t.track_number, t.id`,
     [albumDbId, serverId],
   );
 }

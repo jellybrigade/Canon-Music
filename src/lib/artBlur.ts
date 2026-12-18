@@ -2,8 +2,8 @@
 // repaint (expensive on WebKitGTK); blur once here at a tiny canvas size and let CSS scale it up.
 
 import * as StackBlur from "stackblur-canvas";
-import { boundedNativeFetch } from "../clients/boundedFetch";
 import { cappedSet } from "./boundedCache";
+import { decodeCover, shareInFlight } from "./coverDecode";
 
 // Small enough that StackBlur runs in well under a millisecond, large enough
 // that the result doesn't look pixelated once CSS scales it up to fill the view.
@@ -13,6 +13,7 @@ const BLUR_RADIUS = 24;
 
 const MAX_CACHE_ENTRIES = 200;
 const blurCache = new Map<string, string>();
+const blursInFlight = new Map<string, Promise<string | null>>();
 
 // Ceiling on HSL lightness, not a flat brightness multiplier: a multiplier darkens shadows and
 // highlights by the same ratio, so a bright red just gets dimmer instead of turning dark red.
@@ -44,25 +45,6 @@ function clampLightness(canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D
   ctx.putImageData(imageData, 0, 0);
 }
 
-function loadImage(src: string): Promise<HTMLImageElement | null> {
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = () => resolve(null);
-    img.src = src;
-  });
-}
-
-function loadImageAnonymous(src: string): Promise<HTMLImageElement | null> {
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.crossOrigin = "anonymous";
-    img.onload = () => resolve(img);
-    img.onerror = () => resolve(null);
-    img.src = src;
-  });
-}
-
 function renderBlurredDataUrl(img: HTMLImageElement): string | null {
   const canvas = document.createElement("canvas");
   canvas.width = CANVAS_WIDTH;
@@ -79,43 +61,12 @@ function renderBlurredDataUrl(img: HTMLImageElement): string | null {
   return canvas.toDataURL("image/jpeg", 0.7);
 }
 
-async function renderViaProxyFetch(imageUrl: string): Promise<string | null> {
-  let objectUrl: string | null = null;
-  try {
-    const res = await boundedNativeFetch(imageUrl);
-    if (!res.ok) return null;
-    const blob = await res.blob();
-    objectUrl = URL.createObjectURL(blob);
-
-    const img = await loadImage(objectUrl);
-    if (!img) return null;
-
-    return renderBlurredDataUrl(img);
-  } catch {
-    return null;
-  } finally {
-    if (objectUrl) URL.revokeObjectURL(objectUrl);
-  }
-}
-
 export async function getBlurredBackdrop(imageUrl: string): Promise<string | null> {
   const cached = blurCache.get(imageUrl);
   if (cached !== undefined) return cached;
-
-  let result: string | null = null;
-  const img = await loadImageAnonymous(imageUrl);
-  if (img) {
-    try {
-      result = renderBlurredDataUrl(img);
-    } catch {
-      // Canvas tainted by a CORS-less host, fall back to fetching bytes
-      // through Tauri's Rust-backed fetch and reading from a blob: URL.
-      result = await renderViaProxyFetch(imageUrl);
-    }
-  } else {
-    result = await renderViaProxyFetch(imageUrl);
-  }
-
-  if (result) cappedSet(blurCache, imageUrl, result, MAX_CACHE_ENTRIES);
-  return result;
+  return shareInFlight(blursInFlight, imageUrl, async () => {
+    const result = (await decodeCover(imageUrl, renderBlurredDataUrl))?.value ?? null;
+    if (result) cappedSet(blurCache, imageUrl, result, MAX_CACHE_ENTRIES);
+    return result;
+  });
 }

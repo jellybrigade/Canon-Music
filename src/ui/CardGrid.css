@@ -1,0 +1,19 @@
+/* Virtualized card grids. Each grid sets --card-grid-min, --card-grid-column-gap,
+   --card-grid-row-gap and --card-grid-inset on an ancestor; the probe resolves them with
+   auto-fill and useCardGridGeometry reads the result, so these values have no TS copy. */
+.card-grid-row {
+  position: absolute;
+  top: 0;
+  left: var(--card-grid-inset);
+  right: var(--card-grid-inset);
+  display: grid;
+  column-gap: var(--card-grid-column-gap);
+}
+
+.card-grid-probe {
+  grid-template-columns: repeat(auto-fill, minmax(var(--card-grid-min), 1fr));
+  row-gap: var(--card-grid-row-gap);
+  height: 0;
+  visibility: hidden;
+  pointer-events: none;
+}

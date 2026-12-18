@@ -14,6 +14,8 @@ vi.mock("../hooks/useLyrics", () => ({
     plain: null,
     synced: null,
     loading: false,
+    error: null,
+    retry: vi.fn(),
     refresh: vi.fn(),
     offsetMs: 0,
     setOffsetMs: vi.fn(),

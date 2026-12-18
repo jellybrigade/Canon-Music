@@ -16,6 +16,8 @@ export interface CurrentTrack {
     albumGain?: number | null;
     albumPeak?: number | null;
   } | null;
+  /** Where in a playlist this queue entry came from; hearing it moves that playlist's resume point. */
+  playlistEntry?: { playlistId: string; position: number } | null;
 }
 
 /** Carried on the error itself, not beside it, so a writer naming a message can't leave a stale cause behind. */
@@ -107,6 +109,8 @@ export interface QueueSnapshot {
   shuffleOrder: number[];
   isShuffled: boolean;
   currentTrack: CurrentTrack | null;
+  // Where in currentTrack to resume; absent in snapshots saved before it was kept.
+  positionSeconds?: number;
 }
 
 // outputRate differs from sampleRate when the device couldn't open at the track's rate.
@@ -180,7 +184,7 @@ export interface PlayerState {
 
   play: (track: CurrentTrack) => Promise<void>;
   playQueue: (tracks: CurrentTrack[], startIndex?: number) => Promise<void>;
-  restoreQueue: (tracks: CurrentTrack[], position: number) => void;
+  restoreQueue: (tracks: CurrentTrack[], position: number, positionSeconds?: number) => void;
   next: (fromNaturalEnd?: boolean) => Promise<void>;
   prev: () => Promise<void>;
   pause: () => void;

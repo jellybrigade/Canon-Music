@@ -1,5 +1,5 @@
-// `get_playlists` reads `custom_cover_data` on every refresh tick, so an unscaled photo
-// bloats every load; downscale to the largest size the UI renders before it hits the DB.
+// A custom cover is stored and served whole as a data URI, so an unscaled photo bloats every
+// read; downscale to the largest size the UI renders before it hits the DB.
 const COVER_MAX_EDGE = 300;
 const COVER_QUALITY = 0.85;
 

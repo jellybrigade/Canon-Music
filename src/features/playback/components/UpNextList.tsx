@@ -78,7 +78,11 @@ export function UpNextList({ serverWithCredential, lovedTrackIds, onSelectAlbum,
               setUpNextMenu({ x: e.clientX, y: e.clientY, position });
             }}
           >
-            <span className="now-playing-up-next-indicator">{position === queueIndex ? <Play size={12} /> : null}</span>
+            <span
+              className={`now-playing-up-next-indicator${position === queueIndex ? "" : " now-playing-up-next-slot--empty"}`}
+            >
+              <Play size={12} />
+            </span>
             {track.artworkRef ? (
               <CoverImg
                 className="now-playing-up-next-thumb"
@@ -112,10 +116,10 @@ export function UpNextList({ serverWithCredential, lovedTrackIds, onSelectAlbum,
               {track.duration != null && (
                 <span className="now-playing-up-next-duration">{formatDuration(track.duration)}</span>
               )}
-              <span className="now-playing-up-next-loved-slot">
-                {lovedTrackIds.has(track.id) && (
-                  <Heart size={10} className="now-playing-up-next-loved" fill="currentColor" strokeWidth={0} />
-                )}
+              <span
+                className={`now-playing-up-next-loved-slot${lovedTrackIds.has(track.id) ? "" : " now-playing-up-next-slot--empty"}`}
+              >
+                <Heart size={10} className="now-playing-up-next-loved" fill="currentColor" strokeWidth={0} />
               </span>
             </div>
           </button>

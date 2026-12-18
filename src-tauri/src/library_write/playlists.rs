@@ -94,6 +94,73 @@ fn remove_playlist_track(
     tx.commit().map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+pub fn playlist_delete(
+    app: tauri::AppHandle,
+    state: tauri::State<LibraryWriteStore>,
+    playlist_id: String,
+) -> Result<(), String> {
+    state.with_conn(&app, |conn| delete_playlist(conn, &playlist_id))
+}
+
+/// A playlist goes with its tracks and resume point, or not at all.
+fn delete_playlist(conn: &mut Connection, playlist_id: &str) -> Result<(), String> {
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    for sql in [
+        "DELETE FROM playlist_tracks WHERE playlist_id = ?",
+        "DELETE FROM playlist_resume WHERE playlist_id = ?",
+        "DELETE FROM playlists WHERE id = ?",
+    ] {
+        tx.execute(sql, [playlist_id]).map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn playlist_replace_tracks(
+    app: tauri::AppHandle,
+    state: tauri::State<LibraryWriteStore>,
+    playlist_id: String,
+    track_ids: Vec<String>,
+) -> Result<(), String> {
+    state.with_conn(&app, |conn| {
+        replace_playlist_tracks(conn, &playlist_id, &track_ids)
+    })
+}
+
+/// Swaps the whole list and its count in one transaction, so a failure never leaves half a list.
+fn replace_playlist_tracks(
+    conn: &mut Connection,
+    playlist_id: &str,
+    track_ids: &[String],
+) -> Result<(), String> {
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    tx.execute(
+        "DELETE FROM playlist_tracks WHERE playlist_id = ?",
+        [playlist_id],
+    )
+    .map_err(|e| e.to_string())?;
+    {
+        let mut insert = tx
+            .prepare(
+                "INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, ?)",
+            )
+            .map_err(|e| e.to_string())?;
+        for (position, track_id) in (0_i64..).zip(track_ids) {
+            insert
+                .execute(rusqlite::params![playlist_id, track_id, position])
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    let count = i64::try_from(track_ids.len()).map_err(|e| e.to_string())?;
+    tx.execute(
+        "UPDATE playlists SET track_count = ? WHERE id = ?",
+        rusqlite::params![count, playlist_id],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,6 +176,10 @@ mod tests {
         CREATE TABLE playlist_tracks (
           playlist_id TEXT NOT NULL, track_id TEXT NOT NULL, position INTEGER NOT NULL,
           PRIMARY KEY (playlist_id, position)
+        );
+        CREATE TABLE playlist_resume (
+          playlist_id TEXT NOT NULL PRIMARY KEY, last_track_id TEXT NOT NULL,
+          track_position INTEGER NOT NULL
         );
     ";
 
@@ -386,5 +457,89 @@ mod tests {
             "a failed removal must roll back to the state it started from"
         );
         assert_eq!(track_count_of(&conn, "srv-a:p"), 4);
+    }
+
+    fn playlist_exists(conn: &Connection, playlist_id: &str) -> bool {
+        conn.query_row(
+            "SELECT COUNT(*) FROM playlists WHERE id = ?",
+            [playlist_id],
+            |row| row.get::<_, i64>(0),
+        )
+        .expect("count")
+            > 0
+    }
+
+    fn resume_rows(conn: &Connection) -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM playlist_resume", [], |row| row.get(0))
+            .expect("count")
+    }
+
+    #[test]
+    fn deleting_a_playlist_removes_its_tracks_and_resume_point_with_it() {
+        let mut conn = fixture_conn();
+        seed_playlist(&conn, "srv-a:p", "srv-a", &["a", "b"]);
+        seed_playlist(&conn, "srv-a:q", "srv-a", &["x"]);
+        conn.execute(
+            "INSERT INTO playlist_resume (playlist_id, last_track_id, track_position) VALUES ('srv-a:p', 'b', 1)",
+            [],
+        )
+        .expect("seed resume");
+
+        delete_playlist(&mut conn, "srv-a:p").expect("delete");
+
+        assert!(!playlist_exists(&conn, "srv-a:p"));
+        assert!(rows_of(&conn, "srv-a:p").is_empty());
+        assert_eq!(resume_rows(&conn), 0);
+        assert_eq!(rows_of(&conn, "srv-a:q"), [(0, "x".to_string())]);
+    }
+
+    #[test]
+    fn a_failed_delete_keeps_the_playlist_whole() {
+        let mut conn = fixture_conn();
+        seed_playlist(&conn, "srv-a:p", "srv-a", &["a", "b"]);
+        conn.execute_batch(
+            "CREATE TRIGGER fail_delete BEFORE DELETE ON playlists
+             BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+        )
+        .expect("trigger");
+
+        let err = delete_playlist(&mut conn, "srv-a:p").expect_err("must fail");
+        assert!(err.contains("boom"), "original error must survive: {err}");
+
+        assert!(playlist_exists(&conn, "srv-a:p"));
+        assert_eq!(rows_of(&conn, "srv-a:p").len(), 2);
+    }
+
+    #[test]
+    fn replacing_tracks_writes_the_new_list_in_order_and_its_count() {
+        let mut conn = fixture_conn();
+        seed_playlist(&conn, "srv-a:p", "srv-a", &["a", "b", "c"]);
+
+        replace_playlist_tracks(&mut conn, "srv-a:p", &["d".to_string(), "a".to_string()])
+            .expect("replace");
+
+        assert_eq!(
+            rows_of(&conn, "srv-a:p"),
+            [(0, "d".to_string()), (1, "a".to_string())]
+        );
+        assert_eq!(track_count_of(&conn, "srv-a:p"), 2);
+    }
+
+    #[test]
+    fn a_failed_replace_leaves_the_old_list_and_count() {
+        let mut conn = fixture_conn();
+        seed_playlist(&conn, "srv-a:p", "srv-a", &["a", "b", "c"]);
+        conn.execute_batch(
+            "CREATE TRIGGER fail_count BEFORE UPDATE ON playlists
+             BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+        )
+        .expect("trigger");
+
+        let err = replace_playlist_tracks(&mut conn, "srv-a:p", &["d".to_string()])
+            .expect_err("must fail");
+        assert!(err.contains("boom"), "original error must survive: {err}");
+
+        assert_eq!(rows_of(&conn, "srv-a:p").len(), 3);
+        assert_eq!(track_count_of(&conn, "srv-a:p"), 3);
     }
 }

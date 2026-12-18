@@ -36,7 +36,7 @@ const PLAYLIST: PlaylistRow = {
   comment: null,
   track_count: 3,
   cover_art_url: null,
-  custom_cover_data: null,
+  custom_cover_revision: null,
   is_smart: 0,
   rules_json: null,
 };
@@ -127,6 +127,20 @@ describe("PlaylistDetail column sort", () => {
     fireEvent.click(screen.getByRole("button", { name: "Duration" }));
     await playAll();
     expect(queuedTitles()).toEqual(["Alpha", "Charlie", "Bravo"]);
+  });
+});
+
+describe("PlaylistDetail queue", () => {
+  it("queues Play All with each track's place in the playlist, so hearing one moves its resume point", async () => {
+    renderDetail();
+    fireEvent.click(screen.getByRole("button", { name: "Title" }));
+    await playAll();
+    const queue = playQueue.mock.lastCall?.[0] as CurrentTrack[];
+    expect(queue.map((track) => [track.title, track.playlistEntry])).toEqual([
+      ["Alpha", { playlistId: PLAYLIST.id, position: 1 }],
+      ["Bravo", { playlistId: PLAYLIST.id, position: 0 }],
+      ["Charlie", { playlistId: PLAYLIST.id, position: 2 }],
+    ]);
   });
 });
 

@@ -2,7 +2,7 @@ import canonTreeData from "../../../assets/canon-tree.json";
 import { getDb } from "../../../db";
 
 export type TagKind = "genre" | "mood";
-export type MatchType = "exact" | "fuzzy" | "mapping" | "cross-type" | "none";
+export type MatchType = "exact" | "fuzzy" | "cross-type" | "none";
 
 export type NodeSection = "genres" | "descriptors" | "scenes-and-movements";
 
@@ -28,6 +28,22 @@ export interface FindResult {
   matchType: MatchType;
 }
 
+const SECTION_BY_NODE_TYPE = new Map<string, NodeSection>([
+  ["genre", "genres"],
+  ["descriptor", "descriptors"],
+  ["scenes-and-movements", "scenes-and-movements"],
+]);
+
+/** An unreadable `parent_ids` makes the node a root rather than failing the whole tree. */
+export function parseParentIds(json: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(json);
+    return Array.isArray(parsed) && parsed.every((id) => typeof id === "string") ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
 let cachedTree: CanonTree | null = null;
 let treeGeneration = 0;
 
@@ -46,20 +62,13 @@ export async function getCanonTree(): Promise<CanonTree> {
 
   const bundled = canonTreeData.nodes as TreeNode[];
   const userNodes: TreeNode[] = userRows.map((r) => {
-    const section: NodeSection | undefined =
-      r.type === "genre"
-        ? "genres"
-        : r.type === "descriptor"
-          ? "descriptors"
-          : r.type === "scenes-and-movements"
-            ? "scenes-and-movements"
-            : undefined;
+    const section = SECTION_BY_NODE_TYPE.get(r.type);
     return {
       id: r.id,
       name: r.name,
       type: r.type,
       canonical_key: r.canonical_key,
-      parents: JSON.parse(r.parent_ids) as string[],
+      parents: parseParentIds(r.parent_ids),
       sections: section ? [section] : [],
     };
   });
@@ -124,7 +133,7 @@ function buildPatterns(aliases: Record<string, string>): Array<[RegExp, string]>
 const ALIAS_PATTERNS = buildPatterns(RAW_ALIASES);
 const FALLBACK_ALIAS_PATTERNS = buildPatterns(RAW_FALLBACK_ALIASES);
 
-function applyAliases(raw: string): string {
+export function applyAliases(raw: string): string {
   let result = raw.trim();
   for (const [pattern, canonical] of ALIAS_PATTERNS) {
     result = result.replace(pattern, canonical);
@@ -180,22 +189,33 @@ export function rawGenreId(tagName: string): string {
   return `raw:${canonicalKey(tagName)}`;
 }
 
+// Reused across calls: a bulk normalization runs thousands of comparisons per unmatched tag.
+let previousRow = new Uint16Array(64);
+let currentRow = new Uint16Array(64);
+
 function levenshtein(a: string, b: string, maxDist: number): number {
   if (Math.abs(a.length - b.length) > maxDist) return maxDist + 1;
-  const prev = Array.from({ length: b.length + 1 }, (_, i) => i) as number[];
-  const curr = Array.from({ length: b.length + 1 }, () => 0) as number[];
+  if (previousRow.length <= b.length) {
+    previousRow = new Uint16Array(b.length + 1);
+    currentRow = new Uint16Array(b.length + 1);
+  }
+  let prev = previousRow;
+  let curr = currentRow;
+  for (let j = 0; j <= b.length; j++) prev[j] = j;
   for (let i = 1; i <= a.length; i++) {
     curr[0] = i;
     let rowMin = i;
+    const aChar = a.charCodeAt(i - 1);
     for (let j = 1; j <= b.length; j++) {
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      curr[j] = Math.min(curr[j - 1]! + 1, prev[j]! + 1, prev[j - 1]! + cost);
-      if (curr[j]! < rowMin) rowMin = curr[j]!;
+      const cost = aChar === b.charCodeAt(j - 1) ? 0 : 1;
+      const value = Math.min((curr[j - 1] ?? 0) + 1, (prev[j] ?? 0) + 1, (prev[j - 1] ?? 0) + cost);
+      curr[j] = value;
+      if (value < rowMin) rowMin = value;
     }
     if (rowMin > maxDist) return maxDist + 1;
-    for (let j = 0; j <= b.length; j++) prev[j] = curr[j]!;
+    [prev, curr] = [curr, prev];
   }
-  return prev[b.length]!;
+  return prev[b.length] ?? maxDist + 1;
 }
 
 const FUZZY_MIN_KEY_LENGTH = 5;
@@ -213,19 +233,30 @@ function withoutSpaces(key: string): string {
   return key.replace(/ /g, "");
 }
 
-const joinedKeyIndexes = new WeakMap<TreeNode[], Map<string, TreeNode>>();
+interface FuzzyIndex {
+  /** Lowest id wins a shared joined key. */
+  byJoinedKey: Map<string, TreeNode>;
+  byKeyLength: Map<number, TreeNode[]>;
+  /** Bulk normalization meets the same unmatched tags on album after album. */
+  resultByKey: Map<string, TreeNode | null>;
+}
 
-/** Lowest id wins a shared joined key; built once per node list, not per lookup. */
-function joinedKeyIndex(kindNodes: TreeNode[]): Map<string, TreeNode> {
-  let index = joinedKeyIndexes.get(kindNodes);
-  if (index) return index;
-  index = new Map();
+const fuzzyIndexes = new WeakMap<TreeNode[], FuzzyIndex>();
+
+/** Built once per node list (a tree rebuild makes new lists), not per lookup. */
+function fuzzyIndex(kindNodes: TreeNode[]): FuzzyIndex {
+  const existing = fuzzyIndexes.get(kindNodes);
+  if (existing) return existing;
+  const index: FuzzyIndex = { byJoinedKey: new Map(), byKeyLength: new Map(), resultByKey: new Map() };
   for (const node of kindNodes) {
     const joined = withoutSpaces(node.canonical_key);
-    const existing = index.get(joined);
-    if (!existing || node.id < existing.id) index.set(joined, node);
+    const joinedWinner = index.byJoinedKey.get(joined);
+    if (!joinedWinner || node.id < joinedWinner.id) index.byJoinedKey.set(joined, node);
+    const sameLength = index.byKeyLength.get(node.canonical_key.length);
+    if (sameLength) sameLength.push(node);
+    else index.byKeyLength.set(node.canonical_key.length, [node]);
   }
-  joinedKeyIndexes.set(kindNodes, index);
+  fuzzyIndexes.set(kindNodes, index);
   return index;
 }
 
@@ -234,21 +265,28 @@ function joinedKeyIndex(kindNodes: TreeNode[]): Map<string, TreeNode> {
  * Keys that differ only in spacing count as distance 0: "lo fi" and "Lo-fi" ("lofi") are too short to fuzzy match.
  */
 function findFuzzy(key: string, kindNodes: TreeNode[]): TreeNode | null {
-  const spacingMatch = joinedKeyIndex(kindNodes).get(withoutSpaces(key));
+  const index = fuzzyIndex(kindNodes);
+  const spacingMatch = index.byJoinedKey.get(withoutSpaces(key));
   if (spacingMatch) return spacingMatch;
   if (key.length < FUZZY_MIN_KEY_LENGTH) return null;
+  const known = index.resultByKey.get(key);
+  if (known !== undefined) return known;
   let bestNode: TreeNode | null = null;
   let bestDist = FUZZY_MAX_DISTANCE + 1;
-  for (const node of kindNodes) {
-    const allowed = allowedFuzzyDistance(key, node.canonical_key);
-    if (allowed === 0) continue;
-    const dist = levenshtein(key, node.canonical_key, allowed);
-    if (dist > allowed) continue;
-    if (dist < bestDist || (dist === bestDist && bestNode !== null && node.id < bestNode.id)) {
-      bestDist = dist;
-      bestNode = node;
+  // Keys further apart in length than the edit budget can never match.
+  for (let length = key.length - FUZZY_MAX_DISTANCE; length <= key.length + FUZZY_MAX_DISTANCE; length++) {
+    for (const node of index.byKeyLength.get(length) ?? []) {
+      const allowed = allowedFuzzyDistance(key, node.canonical_key);
+      if (allowed === 0) continue;
+      const dist = levenshtein(key, node.canonical_key, allowed);
+      if (dist > allowed) continue;
+      if (dist < bestDist || (dist === bestDist && bestNode !== null && node.id < bestNode.id)) {
+        bestDist = dist;
+        bestNode = node;
+      }
     }
   }
+  index.resultByKey.set(key, bestNode);
   return bestNode;
 }
 
@@ -291,21 +329,8 @@ export function getAncestorIds(node: TreeNode, byId: Map<string, TreeNode>): str
   return result;
 }
 
-export function findCanonicalSync(
-  rawValue: string,
-  kind: TagKind,
-  tree: CanonTree,
-  existingMappings?: Map<string, string>,
-): FindResult {
+export function findCanonicalSync(rawValue: string, kind: TagKind, tree: CanonTree): FindResult {
   const key = canonicalKey(applyAliases(rawValue));
-
-  if (existingMappings) {
-    const mappedId = existingMappings.get(`${rawValue}:${kind}`);
-    if (mappedId) {
-      const node = tree.byId.get(mappedId) ?? null;
-      return { node, matchType: "mapping" };
-    }
-  }
 
   const kindKeyMap = tree.byKindAndKey.get(kind);
   const kindNodes = tree.nodesByKind.get(kind) ?? [];

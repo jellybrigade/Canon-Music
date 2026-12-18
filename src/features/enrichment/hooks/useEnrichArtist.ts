@@ -126,15 +126,16 @@ function releaseEnrichSlot(): void {
 async function disambiguateArtistByLocalAlbums(
   artistName: string,
   candidates: import("../../../clients/musicbrainz").MbArtistCandidate[],
+  serverId: string,
 ): Promise<string | null> {
   const db = await getDb();
   const localRows = await db.select<{ name: string }[]>(
     `SELECT name FROM albums
-     WHERE artist = ?
-        OR artist IN (SELECT alias_name FROM artist_aliases WHERE canonical_name = ?)
+     WHERE server_id = ?
+       AND (artist = ? OR artist IN (SELECT alias_name FROM artist_aliases WHERE canonical_name = ?))
      ORDER BY name COLLATE NOCASE, id
      LIMIT 50`,
-    [artistName, artistName],
+    [serverId, artistName, artistName],
   );
   const localAlbums = localRows.map((r) => r.name);
   if (localAlbums.length === 0) return null;
@@ -229,8 +230,8 @@ async function enrichArtist({
       const confident = pickConfidentArtist(candidates, minAutoSelectScore);
       if (confident) {
         resolvedMbid = confident.id;
-      } else if (candidates.length > 0) {
-        resolvedMbid = await disambiguateArtistByLocalAlbums(artistName, candidates);
+      } else if (candidates.length > 0 && serverWithCredential) {
+        resolvedMbid = await disambiguateArtistByLocalAlbums(artistName, candidates, serverWithCredential.server.id);
       }
     } catch {
       markIncomplete();

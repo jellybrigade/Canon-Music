@@ -19,7 +19,6 @@ const Wizard = lazy(() => import("./features/setup/Wizard").then((m) => ({ defau
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { Update } from "@tauri-apps/plugin-updater";
 import type { AppViewProps, NavItem } from "./app/AppRoutes";
 import { AppShell } from "./app/AppShell";
 import { DatabaseErrorScreen } from "./app/DatabaseErrorScreen";
@@ -54,6 +53,7 @@ import { useAppActivityTracking } from "./hooks/useAppActivityTracking";
 import { useAppNavigation } from "./hooks/useAppNavigation";
 import { useArtists } from "./hooks/useArtists";
 import { useCoverCachePopulator } from "./hooks/useCoverCache";
+import { useCrashReport } from "./hooks/useCrashReport";
 import { useDismissOnNavigate } from "./hooks/useDismissOnNavigate";
 import { useGenres } from "./hooks/useGenres";
 import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
@@ -63,10 +63,10 @@ import { useRemoteNotice } from "./hooks/useRemoteNotice";
 import { useServers, useServerWithCredential } from "./hooks/useServer";
 import { useBoolSetting, useSetting } from "./hooks/useSetting";
 import { useSidebarResize } from "./hooks/useSidebarResize";
+import { useUpdateOffer } from "./hooks/useUpdateOffer";
 import { loadAlbumTracksForPlay } from "./lib/albumTracks";
 import { ROUTES } from "./lib/routes";
 import { currentTrackFromRow, makeStreamUrlBuilder, type PlayableTrackRow } from "./lib/track";
-import { checkForUpdate } from "./lib/updater";
 import { useLibraryFiltersStore } from "./store/libraryFilters";
 import type { AlbumRow, AlbumSort, ArtistRow } from "./types/library";
 import { useOverlayAbove } from "./ui/keyboardOwners";
@@ -75,16 +75,6 @@ import "./app/library.css";
 import "./styles/base.css";
 import { parseIntegerOr } from "./lib/numberSetting";
 import { REPLAY_GAIN_COLUMNS, type ReplayGainColumns, replayGainFromRow } from "./lib/replayGainRow";
-
-// A background check that fails stays quiet, like one that finds nothing; only the log tells them apart.
-function runBackgroundUpdateCheck(onFound: (update: Update) => void): void {
-  void checkForUpdate().then(
-    (update) => {
-      if (update) onFound(update);
-    },
-    (error: unknown) => console.warn("[updater] update check failed:", error),
-  );
-}
 
 export default function App() {
   useWakeLock();
@@ -235,36 +225,17 @@ export default function App() {
   }, [homeSearchRaw]);
 
   const [feedbackOpen, setFeedbackOpen] = useState(false);
-  const [crashReport, setCrashReport] = useState<string | null>(null);
-  useEffect(() => {
-    void invoke<string | null>("take_crash_report")
-      .then((report) => {
-        if (report) {
-          setCrashReport(report);
-          setFeedbackOpen(true);
-        }
-      })
-      .catch(() => {});
-  }, []);
+  const { crashReport, dismissCrashReport, crashReportSent } = useCrashReport(() => setFeedbackOpen(true));
 
-  const [pendingUpdate, setPendingUpdate] = useState<Update | null>(null);
   const { remoteNotice, dismissRemoteNotice } = useRemoteNotice();
   const [autoCheckUpdates] = useBoolSetting("updates.auto_check", false);
   const [autoCheckIntervalMin] = useSetting("updates.auto_check_interval_min", "60");
+  const { pendingUpdate, dismissPendingUpdate } = useUpdateOffer(autoCheckUpdates, autoCheckIntervalMin);
   const [streamMaxBitrate, , isStreamMaxBitrateLoaded] = useSetting("stream.max_bitrate", "0");
   useEffect(() => {
     // Before the read lands the value is the default; the player's startup read set the real one.
     if (isStreamMaxBitrateLoaded) setStreamMaxBitrate(parseInt(streamMaxBitrate, 10));
   }, [streamMaxBitrate, isStreamMaxBitrateLoaded]);
-  useEffect(() => {
-    runBackgroundUpdateCheck(setPendingUpdate);
-  }, []);
-  useEffect(() => {
-    if (!autoCheckUpdates) return;
-    const ms = Math.max(10, parseIntegerOr(autoCheckIntervalMin, 60)) * 60 * 1000;
-    const id = setInterval(() => runBackgroundUpdateCheck(setPendingUpdate), ms);
-    return () => clearInterval(id);
-  }, [autoCheckUpdates, autoCheckIntervalMin]);
 
   // Covers navigation that bypasses useAppNavigation (e.g. AppRoutes redirecting after a
   // playlist delete). Keyed on pathname alone so a `?q` change on /search doesn't close it.
@@ -602,9 +573,10 @@ export default function App() {
     feedbackOpen,
     setFeedbackOpen,
     crashReport,
-    setCrashReport,
+    dismissCrashReport,
+    crashReportSent,
     pendingUpdate,
-    setPendingUpdate,
+    dismissPendingUpdate,
     remoteNotice,
     dismissRemoteNotice,
     sidebarExpanded,

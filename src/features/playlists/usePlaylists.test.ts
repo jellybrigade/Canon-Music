@@ -13,11 +13,16 @@ vi.mock("../../clients/navidromePlaylists", async () => {
     addTracksToNavidromePlaylist: vi.fn(),
     createNavidromePlaylist: vi.fn(),
     deleteNavidromePlaylist: vi.fn(),
+    replaceNavidromePlaylistTracks: vi.fn(),
   };
 });
 
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
-import { addTracksToNavidromePlaylist, createNavidromePlaylist } from "../../clients/navidromePlaylists";
+import {
+  addTracksToNavidromePlaylist,
+  createNavidromePlaylist,
+  replaceNavidromePlaylistTracks,
+} from "../../clients/navidromePlaylists";
 import { getDb } from "../../db";
 import type { ServerWithCredential } from "../../hooks/useServer";
 import { useDismissibleNoticeStore } from "../../store/dismissibleNotice";
@@ -35,11 +40,24 @@ function playlist(id: string): PlaylistRow {
     comment: null,
     track_count: 0,
     cover_art_url: null,
-    custom_cover_data: null,
+    custom_cover_revision: null,
     is_smart: 0,
     rules_json: null,
   };
 }
+
+const SWC: ServerWithCredential = {
+  server: {
+    id: "s1",
+    type: "navidrome",
+    url: "https://music.example",
+    alt_url: null,
+    display_name: "Home",
+    username: "marcel",
+    created_at: "2026-01-01T00:00:00Z",
+  },
+  credential: { type: "md5", token: "tok", salt: "salt" },
+};
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -162,6 +180,17 @@ describe("adding to a playlist", () => {
     });
   });
 
+  it("adds an album's tracks that share a disc and number in a fixed order", async () => {
+    const db = await getDb();
+    await db.execute(
+      `INSERT INTO tracks (id, server_id, server_type, title, album_id, disc_number, track_number) VALUES
+        ('s1:u2', 's1', 'navidrome', 'B', 's1:b', 1, 1), ('s1:u1', 's1', 'navidrome', 'A', 's1:b', 1, 1)`,
+    );
+    const { result } = renderHook(() => usePlaylists());
+    await act(() => result.current.addAlbumToPlaylist(playlist("s1:p"), "s1:b", swc));
+    expect(invoke).toHaveBeenCalledWith("playlist_append_tracks", { playlistId: "s1:p", trackIds: ["s1:u1", "s1:u2"] });
+  });
+
   it("creates a playlist with its tracks in one request and stores them in that order", async () => {
     vi.mocked(createNavidromePlaylist).mockResolvedValue({ id: "q", name: "Queue", songCount: 2 } as never);
     await createPlaylist("Queue", swc, ["s1:t2", "s1:t1"]);
@@ -196,27 +225,38 @@ describe("adding to a playlist", () => {
 });
 
 describe("deleting a playlist", () => {
-  // The resume row outlived its playlist: sync prunes only playlists it still has locally.
-  it("removes its resume point with it", async () => {
+  // Three separate deletes: one failing partway left a playlist row with no tracks.
+  it("removes the playlist, its tracks and its resume point in one write", async () => {
     onInvoke("get_playlists", () => []);
+    onInvoke("playlist_delete", () => undefined);
     const db = await createMigratedTestDb();
-    db.raw.exec(`INSERT INTO playlists (id, server_id, name, track_count) VALUES ('s1:p', 's1', 'p', 0);
-      INSERT INTO playlist_resume (playlist_id, last_track_id, track_position) VALUES ('s1:p', 's1:t1', 0);`);
     vi.mocked(getDb).mockResolvedValue(db as never);
-    const swc: ServerWithCredential = {
-      server: {
-        id: "s1",
-        type: "navidrome",
-        url: "https://music.example",
-        alt_url: null,
-        display_name: "Home",
-        username: "marcel",
-        created_at: "2026-01-01T00:00:00Z",
-      },
-      credential: { type: "md5", token: "tok", salt: "salt" },
-    };
     const { result } = renderHook(() => usePlaylists());
-    await act(() => result.current.deletePlaylist(playlist("s1:p"), swc));
-    expect(await db.select("SELECT playlist_id FROM playlist_resume")).toEqual([]);
+    await act(() => result.current.deletePlaylist(playlist("s1:p"), SWC));
+    expect(invoke).toHaveBeenCalledWith("playlist_delete", { playlistId: "s1:p" });
+    expect(db.executeCount).toBe(0);
+  });
+});
+
+describe("refreshing a smart playlist", () => {
+  // Delete, insert and count were three statements: a failure between them left half a list
+  // under the old count.
+  it("replaces its tracks and count in one write, in the rules' order", async () => {
+    onInvoke("get_playlists", () => []);
+    onInvoke("playlist_replace_tracks", () => undefined);
+    const db = await createMigratedTestDb();
+    db.raw.exec(`INSERT INTO tracks (id, server_id, server_type, title) VALUES
+      ('s1:t2', 's1', 'navidrome', 'B'), ('s1:t1', 's1', 'navidrome', 'A');`);
+    db.executeCount = 0;
+    vi.mocked(getDb).mockResolvedValue(db as never);
+    const smart = { ...playlist("s1:p"), is_smart: 1, rules_json: JSON.stringify({ sort: "+title" }) };
+    const { result } = renderHook(() => usePlaylists());
+    await act(() => result.current.refreshSmartPlaylist(smart, SWC));
+    expect(replaceNavidromePlaylistTracks).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledWith("playlist_replace_tracks", {
+      playlistId: "s1:p",
+      trackIds: ["s1:t1", "s1:t2"],
+    });
+    expect(db.executeCount).toBe(0);
   });
 });

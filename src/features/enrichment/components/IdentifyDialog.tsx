@@ -1,5 +1,4 @@
 import { useQuery } from "@tanstack/react-query";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { AlertCircle, CheckCircle, ExternalLink, Loader, Search, XCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
@@ -30,10 +29,11 @@ import type { LocalAlbum } from "../lib/fuzzyMatch";
 import { reasonLine } from "../lib/matchReasons";
 import { MatchBreakdownPanel } from "./MatchBreakdownPanel";
 import "./IdentifyDialog.css";
+import { openExternalUrl } from "../../../lib/openExternalUrl";
 
 function MusicBrainzBrowseLink({ kind, id }: { kind: "release-group" | "artist"; id: string }) {
   const url = `https://musicbrainz.org/${kind}/${id}`;
-  const open = () => void openUrl(url);
+  const open = () => void openExternalUrl(url);
   return (
     <span
       className="identify-candidate-browse"

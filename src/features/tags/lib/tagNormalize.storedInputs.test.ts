@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("@tauri-apps/api/core", async () => (await import("../../../test/mocks/tauri")).coreModule);
 vi.mock("../../../db", () => ({ getDb: vi.fn() }));
 vi.mock("../../../clients/lastfm", () => ({ fetchAlbumTags: vi.fn(), fetchArtistGenreTags: vi.fn() }));
 vi.mock("./canonicalize", async (importOriginal) => {
@@ -9,6 +10,7 @@ vi.mock("./canonicalize", async (importOriginal) => {
 
 import { fetchAlbumTags, fetchArtistGenreTags } from "../../../clients/lastfm";
 import { getDb } from "../../../db";
+import { armReplaceAlbumGenres } from "../../../test/albumGenreWrite";
 import { createMigratedTestDb, type FakeDatabase } from "../../../test/sqlite";
 import { type CanonTree, getCanonTree, type TreeNode } from "./canonicalize";
 import { normalizeAlbum } from "./tagNormalize";
@@ -49,6 +51,7 @@ let db: FakeDatabase;
 
 beforeEach(async () => {
   db = await createMigratedTestDb();
+  armReplaceAlbumGenres(db);
   vi.mocked(getDb).mockResolvedValue(db as unknown as Awaited<ReturnType<typeof getDb>>);
   vi.mocked(getCanonTree).mockResolvedValue(treeOf([shoegaze, dreamPop]));
   db.raw

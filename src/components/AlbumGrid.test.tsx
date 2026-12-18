@@ -31,6 +31,7 @@ import type React from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { getDb } from "../db";
 import type { ServerWithCredential } from "../hooks/useServer";
+import { stubCardGridLayout } from "../test/cardGrid";
 import { resetTauriMocks } from "../test/mocks/tauri";
 import { createMigratedTestDb } from "../test/sqlite";
 import type { AlbumRow } from "../types/library";
@@ -49,9 +50,8 @@ const SRV: ServerWithCredential = {
   credential: { type: "md5", token: "tok", salt: "salt" } as ServerWithCredential["credential"],
 };
 
-// The stubbed viewport, and the geometry AlbumGrid derives from it. Restated here rather
-// than imported because the point of the scrubber tests is to pin the numbers the component
-// computes: if AlbumGrid's constants change, these literals must be updated deliberately.
+// The stubbed viewport, and the grid CSS the probe resolves (see stubCardGridLayout). A fixture,
+// not the app's CSS: every offset below is pinned against what these lay out to.
 const WIDTH = 900;
 const HEIGHT = 800;
 const PADDING = 20;
@@ -117,7 +117,7 @@ function renderGrid(props: Partial<React.ComponentProps<typeof AlbumGrid>> = {})
 /** Absolutely positioned album rows, in render order. */
 function gridRows(): HTMLElement[] {
   return Array.from(document.querySelectorAll<HTMLElement>(".album-grid-scroller > div > div")).filter(
-    (el) => !el.classList.contains("year-group-header"),
+    (el) => !el.classList.contains("year-group-header") && !el.classList.contains("card-grid-probe"),
   );
 }
 
@@ -142,8 +142,10 @@ function clickScrubber(label: string) {
 }
 
 const scrollTo = vi.fn();
+let gridCss = { containerWidth: WIDTH, cardMin: CARD_MIN, columnGap: COL_GAP, rowGap: ROW_GAP, inset: PADDING };
 
 beforeAll(() => {
+  stubCardGridLayout(() => gridCss);
   // AlbumGrid measures its own width with a raw `new ResizeObserver`, which jsdom does not
   // implement at all - without this the component throws on mount. @tanstack/react-virtual
   // reads offsetWidth/offsetHeight for the scroll rect and virtualizes every row away when
@@ -183,18 +185,30 @@ beforeEach(async () => {
   toggleAlbumLove.mockClear();
   onSelect.mockClear();
   scrollTo.mockClear();
+  gridCss = { containerWidth: WIDTH, cardMin: CARD_MIN, columnGap: COL_GAP, rowGap: ROW_GAP, inset: PADDING };
   const db = await createMigratedTestDb();
   vi.mocked(getDb).mockResolvedValue(db as unknown as Awaited<ReturnType<typeof getDb>>);
 });
 
 afterEach(cleanup);
 
-describe("AlbumGrid geometry derived from the container width", () => {
-  it("derives four columns and a 227px row pitch from a 900px container", () => {
-    // Every offset expectation below is built from these two, so a silent change to
-    // CARD_MIN/COL_GAP/ROW_GAP fails here first with a readable number.
+describe("AlbumGrid geometry read from the laid-out grid", () => {
+  it("lays four columns and a 227px row pitch out of the fixture CSS", () => {
+    // Every offset expectation below is built from these two, so a fixture change fails
+    // here first with a readable number.
     expect(COLS).toBe(4);
     expect(ROW_H).toBe(227);
+  });
+
+  it("takes columns, card height and row pitch from what the grid's CSS resolves to", () => {
+    // 280px cards, 30px gaps, inset 25 over 900px: two 410px columns, rows 410 + 40 apart.
+    gridCss = { containerWidth: WIDTH, cardMin: 280, columnGap: 30, rowGap: 40, inset: 25 };
+    renderGrid({ albums: lettered(["A"], 6) });
+    const rows = gridRows();
+    expect(rows.map((row) => row.querySelectorAll(".album-card").length)).toEqual([2, 2, 2]);
+    expect(rows[0]!.style.gridTemplateColumns).toBe("repeat(2, minmax(0, 1fr))");
+    expect(rows[0]!.style.height).toBe("410px");
+    expect(rows.map((row) => row.style.top)).toEqual(["25px", "475px", "925px"]);
   });
 });
 
@@ -282,12 +296,10 @@ describe("AlbumGrid row chunking", () => {
   it("lays each row out as a column-count grid", () => {
     renderGrid({ albums: lettered(["A"], COLS) });
     expect(gridRows()[0]!.style.gridTemplateColumns).toBe(`repeat(${COLS}, minmax(0, 1fr))`);
-    expect(gridRows()[0]!.style.gap).toBe(`${COL_GAP}px`);
   });
 
   it("re-measures and renders rows when albums arrive after an empty first render", () => {
-    // The empty branch renders no scroller content, so containerWidth is only re-read by
-    // the prevAlbumsLen effect. Without it the first non-empty render is a 1-column grid.
+    // The empty branch renders no grid, so the geometry is read when the grid first appears.
     const { rerenderWith } = renderGrid({ albums: [] });
     expect(cards()).toHaveLength(0);
     rerenderWith({ albums: lettered(["A"], COLS) });
@@ -340,7 +352,6 @@ describe("AlbumGrid virtualization", () => {
   it("paints the first row inset by the grid padding", () => {
     renderGrid({ albums: lettered(["A"], COLS) });
     expect(gridRows()[0]!.style.top).toBe(`${PADDING}px`);
-    expect(gridRows()[0]!.style.left).toBe(`${PADDING}px`);
   });
 
   it("stacks rows one row pitch apart", () => {

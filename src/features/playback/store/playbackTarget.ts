@@ -36,7 +36,8 @@ export class LoadSupersededError extends Error {
 
 export interface PlaybackTarget {
   // replayGain is a linear multiplier the local engine bakes into the track's own source.
-  load(url: string, track: CurrentTrack, replayGain: number): Promise<void>;
+  // startSeconds > 0 starts the track there instead of at the top.
+  load(url: string, track: CurrentTrack, replayGain: number, startSeconds?: number): Promise<void>;
   pause(fadeMs?: number): void;
   resume(fadeMs?: number): void;
   stop(): void;
@@ -54,8 +55,9 @@ export class LocalTarget implements PlaybackTarget {
   readonly supportsVolume = true;
   readonly supportsGapless = true;
 
-  async load(url: string, _track: CurrentTrack, replayGain: number): Promise<void> {
-    await invoke("audio_play", { url, replayGain });
+  async load(url: string, _track: CurrentTrack, replayGain: number, startSeconds = 0): Promise<void> {
+    // A seek after load() would find no player yet: the start has to travel with the play.
+    await invoke("audio_play", startSeconds > 0 ? { url, replayGain, startSeconds } : { url, replayGain });
   }
 
   pause(fadeMs = 150): void {
@@ -167,7 +169,7 @@ export class DlnaTarget implements PlaybackTarget {
     return true;
   }
 
-  async load(url: string, track: CurrentTrack): Promise<void> {
+  async load(url: string, track: CurrentTrack, _replayGain?: number, startSeconds = 0): Promise<void> {
     const generation = ++this.loadGeneration;
     this.clearTimers();
     this.desiredTransport = null;
@@ -176,6 +178,12 @@ export class DlnaTarget implements PlaybackTarget {
     const run = this.loadChain.then(() => this.sendLoad(generation, url, track));
     this.loadChain = run.catch(() => {});
     await run;
+    if (startSeconds > 0 && this.isCurrentLoad(generation)) {
+      // The track already plays; a renderer refusing the Seek leaves it at the top, not failed.
+      await this.seek(startSeconds).catch((err: unknown) => {
+        console.warn("cast: renderer refused the start position, playing from the top:", err);
+      });
+    }
   }
 
   private isCurrentLoad(generation: number): boolean {

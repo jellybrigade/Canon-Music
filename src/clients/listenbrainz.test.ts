@@ -20,12 +20,15 @@ function requests(): { url: URL; init: RequestInit | undefined }[] {
   return vi.mocked(tauriFetch).mock.calls.map(([url, init]) => ({ url: new URL(String(url)), init }));
 }
 
-// Each test starts its fake clock past every earlier test's spacing and hold-off.
-let clock = Date.UTC(2026, 10, 4);
+// The host budget outlives each test and runs on the monotonic clock, which fake timers restart
+// at 0, so every test starts an hour past the last one's spacing and hold-off.
+const HOUR_MS = 60 * 60 * 1000;
+let testsStarted = 0;
 beforeEach(() => {
   vi.useFakeTimers();
-  clock += 3_600_000;
-  vi.setSystemTime(clock);
+  testsStarted++;
+  vi.advanceTimersByTime(testsStarted * HOUR_MS);
+  vi.setSystemTime(Date.UTC(2026, 10, 4) + testsStarted * HOUR_MS);
 });
 
 afterEach(() => {
