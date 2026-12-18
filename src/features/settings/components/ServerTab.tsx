@@ -105,8 +105,9 @@ export function ServerTab({ server, serverWithCredential, onRemoveServer, search
     setServerSaveError("");
     try {
       const id = server?.id ?? crypto.randomUUID();
-      await keychain.set(`canon.server.${id}`, "credential", JSON.stringify(serverTestedCredential));
+      // Opened first: nothing undoes the keychain write if the library can't be reached.
       const db = await getDb();
+      await keychain.set(`canon.server.${id}`, "credential", JSON.stringify(serverTestedCredential));
       const cleanUrl = editUrl.trim().replace(/\/+$/, "");
       const cleanAltUrl = editAltUrl.trim().replace(/\/+$/, "") || null;
       const cleanDisplayName = editDisplayName.trim();

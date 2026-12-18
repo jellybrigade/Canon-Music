@@ -154,4 +154,25 @@ describe("ServerTab failed edit", () => {
       WITH_CRED.credential,
     ]);
   });
+
+  it("leaves the saved credential alone when the library cannot be opened", async () => {
+    const user = userEvent.setup();
+    const written: string[] = [];
+    onInvoke("set_credential", (args) => {
+      written.push((args as { secret: string }).secret);
+      return undefined;
+    });
+    vi.mocked(getDb).mockRejectedValue(new Error("unable to open database file"));
+    vi.mocked(authenticate).mockResolvedValue({ type: "md5", token: "new", salt: "s" } as never);
+    renderTab();
+
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    await user.type(screen.getByPlaceholderText("Enter password to re-test"), "new-password");
+    await user.click(screen.getByRole("button", { name: "Test connection" }));
+    await waitFor(() => expect(screen.getByText("Connection successful.")).toBeTruthy());
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await screen.findByText(/unable to open database file/);
+    expect(written).toEqual([]);
+  });
 });
