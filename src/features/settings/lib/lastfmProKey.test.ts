@@ -62,6 +62,23 @@ describe("warnIfLastfmKeyNeedsPro", () => {
     expect(useDismissibleNoticeStore.getState().notice).toBeNull();
   });
 
+  it("stays quiet when a slow answer arrives for a key cleared since", async () => {
+    let answerOldKey = (_needsPro: boolean) => {};
+    vi.mocked(lastfmKeyNeedsPro).mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          answerOldKey = resolve;
+        }),
+    );
+    const oldKeyCheck = warnIfLastfmKeyNeedsPro("old-key", vi.fn());
+
+    await warnIfLastfmKeyNeedsPro("", vi.fn());
+    answerOldKey(true);
+    await oldKeyCheck;
+
+    expect(useDismissibleNoticeStore.getState().notice).toBeNull();
+  });
+
   it("stays quiet for a key Last.fm accepts", async () => {
     vi.mocked(lastfmKeyNeedsPro).mockResolvedValue(false);
 
