@@ -475,10 +475,8 @@ export async function syncLibrary(
   await healTracksFts(db, server.id);
 
   stopIfAborted(signal);
-  // Only a pass that actually finished may move the watermark: storing it after a run that
-  // broke early or lost albums to failures would tell the next sync those albums were read
-  // when they were not, and the evidence that they need re-reading is gone. Written before the
-  // loved and playlist stages, whose failure says nothing about the albums.
+  // Only a finished pass may move the watermark, or the next sync skips albums never read.
+  // Written before the loved and playlist stages, whose failure says nothing about the albums.
   const isTrackPassComplete = !albumTracksIncomplete && failedAlbums === 0;
   if (forceTrackPass && !isQuick && isTrackPassComplete) await markTrackPassPending(db, server.id, false);
   if (scanStatus !== null && serverIdentityMoved && isTrackPassComplete) {
