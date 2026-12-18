@@ -50,6 +50,7 @@ import {
 import { fetchPlaylists, fetchPlaylistTracks } from "../../clients/navidromePlaylists";
 import { TransportStalledError } from "../../lib/transportHealth";
 import { album, CRED, OTHER, SRV, server, track } from "../../test/navidromeFixtures";
+import { subscribeLibrarySyncRequests } from "./librarySyncRequests";
 import type { SyncProgress } from "./sync";
 import { syncLibrary } from "./sync";
 import { purgeServer, purgeStrandedServers } from "./syncPrune";
@@ -2029,14 +2030,66 @@ describe("syncAlbumTracks", () => {
     expect(mAlbumTracks.mock.calls[0]?.[3]).toBe("al:1");
   });
 
-  it("writes the fetched tracks without pruning what the album no longer has", async () => {
+  /** Library sync requests heard while `body` runs. */
+  async function syncRequestsDuring(body: () => Promise<void>): Promise<string[]> {
+    const heard: string[] = [];
+    const unsubscribe = subscribeLibrarySyncRequests((serverId) => heard.push(serverId));
+    try {
+      await body();
+    } finally {
+      unsubscribe();
+    }
+    return heard;
+  }
+
+  it("leaves a track the album no longer lists to a library sync, which can tell a move from a delete", async () => {
     serveLibrary([album("al-1", { songCount: 2 })], { "al-1": [track("t1", "al-1"), track("t2", "al-1")] });
     await syncLibrary(server(), CRED);
     mAlbumTracks.mockResolvedValue([track("t1", "al-1")]);
-    await syncAlbumTracks(server(), { type: "apikey", apiKey: "k" }, `${SRV}:al-1`);
-    // The manual per-album refresh only upserts, so a removed track survives until the next
-    // full syncLibrary run prunes it.
-    expect(await count("tracks")).toBe(2);
+
+    const requests = await syncRequestsDuring(() => syncAlbumTracks(server(), CRED, `${SRV}:al-1`));
+
+    expect(requests).toEqual([SRV]);
+    expect(await ids("SELECT id FROM tracks ORDER BY id")).toEqual([`${SRV}:t1`, `${SRV}:t2`]);
+  });
+
+  it("asks for no library sync when the album lists every stored track", async () => {
+    serveLibrary([album("al-1", { songCount: 2 })], { "al-1": [track("t1", "al-1"), track("t2", "al-1")] });
+    await syncLibrary(server(), CRED);
+    mAlbumTracks.mockResolvedValue([track("t1", "al-1"), track("t2", "al-1")]);
+
+    expect(await syncRequestsDuring(() => syncAlbumTracks(server(), CRED, `${SRV}:al-1`))).toEqual([]);
+  });
+
+  it("asks for no library sync when the server lists no tracks for the album", async () => {
+    serveLibrary([album("al-1", { songCount: 2 })], { "al-1": [track("t1", "al-1"), track("t2", "al-1")] });
+    await syncLibrary(server(), CRED);
+    mAlbumTracks.mockResolvedValue([]);
+
+    expect(await syncRequestsDuring(() => syncAlbumTracks(server(), CRED, `${SRV}:al-1`))).toEqual([]);
+  });
+
+  it("drops the track on the library sync that follows, carrying it if it moved album", async () => {
+    serveLibrary([album("al-1", { songCount: 2 }), album("al-2", { songCount: 1 })], {
+      "al-1": [track("t1", "al-1", { path: "/m/1.flac" }), track("t2", "al-1", { path: "/m/2.flac" })],
+      "al-2": [track("t3", "al-2", { path: "/m/3.flac" })],
+    });
+    await syncLibrary(server(), CRED);
+    onInvoke("carry_track_rows", (args) => (args as { remaps: unknown[] }).remaps.length);
+    mAlbumTracks.mockResolvedValue([track("t1", "al-1", { path: "/m/1.flac" })]);
+    await syncAlbumTracks(server(), CRED, `${SRV}:al-1`);
+
+    serveLibrary([album("al-1", { songCount: 1 }), album("al-2", { songCount: 2 })], {
+      "al-1": [track("t1", "al-1", { path: "/m/1.flac" })],
+      "al-2": [track("t3", "al-2", { path: "/m/3.flac" }), track("t2-new", "al-2", { path: "/m/2.flac" })],
+    });
+    const heard: (readonly TrackIdRemap[])[] = [];
+    const unsubscribe = subscribeTrackIdRemaps((remaps) => heard.push(remaps));
+    await syncLibrary(server(), CRED);
+    unsubscribe();
+
+    expect(heard).toContainEqual([{ oldId: `${SRV}:t2`, newId: `${SRV}:t2-new` }]);
+    expect(await ids("SELECT id FROM tracks ORDER BY id")).toEqual([`${SRV}:t1`, `${SRV}:t2-new`, `${SRV}:t3`]);
   });
 
   it("carries a track the server renamed instead of listing it twice", async () => {

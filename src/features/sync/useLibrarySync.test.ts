@@ -17,6 +17,7 @@ import { useAlbumBrowseSessionStore } from "../../store/albumBrowseSessionStore"
 import { useGenresSessionStore } from "../../store/genresSessionStore";
 import { usePlaylistSessionStore } from "../../store/playlistSessionStore";
 import type { Server } from "../../types/server";
+import { requestLibrarySync } from "./librarySyncRequests";
 import type { SyncProgress } from "./sync";
 import { syncLibrary } from "./sync";
 import { useLibrarySync } from "./useLibrarySync";
@@ -1024,5 +1025,61 @@ describe("useLibrarySync stopping a run", () => {
 
     const liveRuns = runs.filter((run) => run.signal?.aborted !== true);
     expect(liveRuns).toHaveLength(1);
+  });
+});
+
+describe("useLibrarySync requests from elsewhere", () => {
+  it("runs a full sync for the selected server once the run in flight settles", async () => {
+    renderSync(SRV_A);
+    await tick();
+
+    act(() => {
+      requestLibrarySync("a");
+      requestLibrarySync("a");
+    });
+    await settle(0);
+
+    expect(syncLibrary).toHaveBeenCalledTimes(2);
+    expect(syncOptionsOf(1)).toEqual({});
+  });
+
+  it("starts the sync at once when none is running", async () => {
+    renderSync(SRV_A);
+    await tick();
+    await settle(0);
+
+    act(() => requestLibrarySync("a"));
+
+    expect(syncLibrary).toHaveBeenCalledTimes(2);
+  });
+
+  it("ignores a request for a server that is not selected", async () => {
+    renderSync(SRV_A);
+    await tick();
+    await settle(0);
+
+    act(() => requestLibrarySync("b"));
+
+    expect(syncLibrary).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops listening once unmounted, under StrictMode too", async () => {
+    const { unmount } = renderHook(() => useLibrarySync(SRV_A), {
+      reactStrictMode: true,
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(QueryClientProvider, { client: queryClient }, children),
+    });
+    await tick();
+    for (const run of runs) run.resolve();
+    await tick(FANOUT_MS);
+    const callsBefore = vi.mocked(syncLibrary).mock.calls.length;
+
+    act(() => requestLibrarySync("a"));
+    expect(vi.mocked(syncLibrary).mock.calls.length).toBe(callsBefore + 1);
+    await settle(runs.length - 1);
+
+    unmount();
+    act(() => requestLibrarySync("a"));
+    expect(vi.mocked(syncLibrary).mock.calls.length).toBe(callsBefore + 1);
   });
 });

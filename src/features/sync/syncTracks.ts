@@ -6,8 +6,9 @@ import type { NavidromeCredential } from "../../clients/navidromeUrls";
 import { getDb } from "../../db";
 import { executeBatched, executeIdChunks } from "../../lib/dbBatch";
 import type { Server } from "../../types/server";
+import { requestLibrarySync } from "./librarySyncRequests";
 import { fileGenresOf, writeFileGenres } from "./syncFileGenres";
-import { pruneAlbumTracks } from "./syncPrune";
+import { pruneAlbumTracks, staleAlbumTracks } from "./syncPrune";
 import { publishTrackIdRemaps } from "./trackIdRemapEvents";
 import type { FetchedTrackIdentity, MirroredTrackRow, TrackIdRemap } from "./trackRemap";
 import { planTrackIdRemap } from "./trackRemap";
@@ -244,4 +245,11 @@ export async function syncAlbumTracks(
   // Without the carry, a renamed track upserts beside its old row and the album lists it twice.
   await writeAlbumTracks(db, { server, albumDbId: dbAlbumId, tracks });
   await rebuildTracksFts(db, [dbAlbumId]);
+  // A dropped track may have moved album; only a library sync sees where it went and carries it.
+  const stale = await staleAlbumTracks(
+    db,
+    dbAlbumId,
+    tracks.map((track) => `${server.id}:${track.id}`),
+  );
+  if (stale.length > 0) requestLibrarySync(server.id);
 }
