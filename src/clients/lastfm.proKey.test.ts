@@ -106,8 +106,8 @@ describe("a stored key that needs Pro", () => {
     vi.mocked(keychain.get).mockResolvedValue(freshKey());
     const fetchMock = answerWith(proRequired);
 
-    expect(await settle(fetchAlbumTags("Cher", "Believe"))).toEqual({ genres: [], moods: [] });
-    expect(await settle(fetchAlbumTags("Cher", "Heart of Stone"))).toEqual({ genres: [], moods: [] });
+    expect(await settle(fetchAlbumTags("Cher", "Believe"))).toEqual({ genres: [], moods: [], isUnasked: true });
+    expect(await settle(fetchAlbumTags("Cher", "Heart of Stone"))).toEqual({ genres: [], moods: [], isUnasked: true });
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });

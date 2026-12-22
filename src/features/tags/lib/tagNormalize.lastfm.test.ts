@@ -113,6 +113,40 @@ describe("normalizeAlbum when Last.fm doesn't answer", () => {
   });
 });
 
+describe("normalizeAlbum reading back the tags it stored", () => {
+  it("reports a Last.fm-only tag as Last.fm's on every run, never as a file genre", async () => {
+    db.raw.prepare("DELETE FROM track_tags").run();
+    vi.mocked(fetchAlbumTags).mockResolvedValue({ genres: ["shoegaze"], moods: [] });
+
+    const first = await normalizeAlbum(ALBUM_ID);
+    const second = await normalizeAlbum(ALBUM_ID);
+
+    const shown = [{ id: "shoegaze", name: "Shoegaze", source: "lastfm", confidence: 0.8 }];
+    expect(first.genres).toEqual(shown);
+    expect(second.genres).toEqual(shown);
+  });
+
+  it("keeps the album's earlier Last.fm genres and stamps it when there is no Last.fm key to ask with", async () => {
+    vi.mocked(fetchAlbumTags).mockResolvedValue({ genres: [], moods: [], isUnasked: true });
+    vi.mocked(fetchArtistGenreTags).mockResolvedValue([]);
+
+    const result = await normalizeAlbum(ALBUM_ID);
+
+    expect(result.genres.map(({ id, source }) => ({ id, source }))).toEqual([{ id: "shoegaze", source: "lastfm" }]);
+    expect(storedComputedAt()).toBeGreaterThan(EARLIER);
+  });
+
+  it("keeps the album's earlier Last.fm genres when the artist tag fallback fails", async () => {
+    vi.mocked(fetchAlbumTags).mockResolvedValue({ genres: [], moods: [] });
+    vi.mocked(fetchArtistGenreTags).mockRejectedValue(new Error("Last.fm artist.getTopTags returned 503"));
+
+    await normalizeAlbum(ALBUM_ID);
+
+    expect(albumGenreIds()).toEqual(["shoegaze"]);
+    expect(storedComputedAt()).toBe(EARLIER);
+  });
+});
+
 describe("normalizeAlbum with a tag naming the artist", () => {
   const swing: TreeNode = { ...shoegaze, id: "swing", name: "Swing", canonical_key: "swing" };
 

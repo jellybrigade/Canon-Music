@@ -262,7 +262,7 @@ async function _doNormalizeAlbum(albumId: string): Promise<NormalizedTags> {
     `SELECT tt.raw_value, MAX(${tagWeightSql("tt")}) AS weight
      FROM track_tags tt
      JOIN tracks t ON t.id = tt.track_id
-     WHERE t.album_id = ? AND tt.kind = 'genre' AND tt.source != 'lastfm-track'
+     WHERE t.album_id = ? AND tt.kind = 'genre' AND tt.source IN ('server', 'manual')
      GROUP BY tt.raw_value
      ORDER BY SUM(CASE WHEN tt.source = 'server' THEN ${tagWeightSql("tt")} ELSE 0 END) DESC, tt.raw_value`,
     [albumId],
@@ -280,8 +280,9 @@ async function _doNormalizeAlbum(albumId: string): Promise<NormalizedTags> {
   let isLastfmUnanswered = false;
   try {
     const result = await fetchAlbumTags(lfmArtist, lfmAlbum);
-    lastfmRaw = result.genres;
-    if (lastfmRaw.length === 0) {
+    // Without a key nothing was asked: the tags fetched while there was one still stand.
+    lastfmRaw = result.isUnasked ? await readStoredLastfmTags(db, albumId) : result.genres;
+    if (lastfmRaw.length === 0 && !result.isUnasked) {
       const stripped = lfmAlbum.replace(/\s*[([].*?[)\]]\s*$/, "").trim();
       if (stripped && stripped !== lfmAlbum) {
         const retry = await fetchAlbumTags(lfmArtist, stripped);
@@ -316,6 +317,7 @@ async function _doNormalizeAlbum(albumId: string): Promise<NormalizedTags> {
     } catch (e) {
       console.warn(`normalizeAlbum: artist tag fallback failed for "${lfmArtist}":`, e);
       isLastfmUnanswered = true;
+      lastfmRaw = await readStoredLastfmTags(db, albumId);
     }
   }
 

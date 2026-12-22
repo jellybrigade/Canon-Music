@@ -13,6 +13,8 @@ const LASTFM_KEYCHAIN_ACCOUNT = "api_key";
 export interface LastfmTagResult {
   genres: string[];
   moods: string[];
+  /** No usable key, so Last.fm was never asked: the empty lists don't mean it has no tags. */
+  isUnasked?: boolean;
 }
 
 const LASTFM_BASE = "https://ws.audioscrobbler.com/2.0/";
@@ -175,10 +177,10 @@ async function fetchTags(
     .slice(0, MAX_TAGS);
 }
 
-/** Resolves no tags without a key or for an album Last.fm doesn't know; rejects when it didn't answer. */
+/** Resolves no tags without a key (`isUnasked`) or for an album Last.fm doesn't know; rejects when it didn't answer. */
 export async function fetchAlbumTags(artist: string, album: string): Promise<LastfmTagResult> {
   const apiKey = await getApiKey();
-  if (!apiKey) return { genres: [], moods: [] };
+  if (!apiKey) return { genres: [], moods: [], isUnasked: true };
   const minCount = await getMinTagCount();
   const tags = await fetchTags("album.getTopTags", { artist, album }, apiKey, minCount);
   return { genres: tags, moods: [] };
