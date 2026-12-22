@@ -23,10 +23,12 @@ export function BackgroundActivity({ isDocked }: { isDocked: boolean }) {
 
   const jobs: Job[] = [];
   if (pullProgress) {
+    const { done, total, isIdentifyOnly } = pullProgress;
     jobs.push({
-      label: "Fetching metadata",
-      ...pullProgress,
-      stopLabel: "Stop fetching metadata",
+      label: isIdentifyOnly ? "Identifying albums" : "Fetching metadata",
+      done,
+      total,
+      stopLabel: isIdentifyOnly ? "Stop identifying albums" : "Stop fetching metadata",
       onStop: stopPullRuns,
     });
   }

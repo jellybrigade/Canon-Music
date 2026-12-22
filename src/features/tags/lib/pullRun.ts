@@ -1,8 +1,8 @@
-import { useTagsStore } from "../store/tags";
+import { type PullProgress, useTagsStore } from "../store/tags";
 
 export interface PullRun {
   signal: AbortSignal;
-  report: (done: number, total: number) => void;
+  report: (progress: PullProgress) => void;
   end: () => void;
 }
 
@@ -19,8 +19,8 @@ export function beginPullRun(): PullRun {
   let hasEnded = false;
   return {
     signal: controller.signal,
-    report: (done, total) => {
-      if (!controller.signal.aborted) useTagsStore.getState().setPullProgress({ done, total });
+    report: (progress) => {
+      if (!controller.signal.aborted) useTagsStore.getState().setPullProgress(progress);
     },
     end: () => {
       if (hasEnded) return;

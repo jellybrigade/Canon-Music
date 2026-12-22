@@ -95,7 +95,7 @@ export function TagsTab({ searchQuery, serverId, hideTagBadge, setHideTagBadge }
           )
         : [];
       if (serverId && unmatched.length > 0) {
-        report(0, unmatched.length);
+        report({ done: 0, total: unmatched.length });
         let done = 0;
         for (const { id } of unmatched) {
           if (run.signal.aborted) break;
@@ -105,7 +105,7 @@ export function TagsTab({ searchQuery, serverId, hideTagBadge, setHideTagBadge }
             console.warn(`MusicBrainz identify of album ${id} failed`, e);
           }
           done += 1;
-          report(done, unmatched.length);
+          report({ done, total: unmatched.length });
         }
         await queryClient.invalidateQueries({ queryKey: QK.albumIdentityAll() });
         await queryClient.invalidateQueries({ queryKey: QK.failedLookupAlbums() });
@@ -115,7 +115,7 @@ export function TagsTab({ searchQuery, serverId, hideTagBadge, setHideTagBadge }
 
       type FullRow = { id: string; name: string };
       const albums = await db.select<FullRow[]>("SELECT id, name FROM albums ORDER BY name, id");
-      report(0, albums.length);
+      report({ done: 0, total: albums.length });
       let normalized = 0;
       for (const album of albums) {
         if (run.signal.aborted) break;
@@ -125,7 +125,7 @@ export function TagsTab({ searchQuery, serverId, hideTagBadge, setHideTagBadge }
           console.warn("Last.fm sync failed for:", album.name, e);
         }
         normalized += 1;
-        report(normalized, albums.length);
+        report({ done: normalized, total: albums.length });
       }
 
       await queryClient.invalidateQueries({ queryKey: QK.normalizedTagsAll() });

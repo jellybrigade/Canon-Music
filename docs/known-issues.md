@@ -46,7 +46,7 @@ Classes a sweep test guards have no entry: see `src/lib/*Guard.test.ts`, `server
 - **A decision stored from inputs still loading is final.** Lookups wait for tracks and `useSetting`'s loaded flag, handlers `readSetting`; `identifyAndSaveAlbum` retries transients. grep: `useSetting\(|useBoolSetting\(`
 - **Scores from names alone tie releases sharing them.** Auto-confirm needs artist and title each at `AUTO_CONFIRM_NAME_FLOOR`; cover and bio matches need name equality; a free-text miss isn't "none".
 - **Claims stamped on start and cleared on success stick.** Every terminal path decides the flag; refs hold the id, not a boolean. grep: `useRef\(false\)`
-- **A request refused because work runs is lost.** `queueIfBusy` runs one follow-up; the forced run applies `forceTrackPass`; a writer of tag inputs runs `renormalizeAlbum`. grep: `runSync\(|clearSyncWatermark`
+- **A request refused because work runs is lost.** `queueIfBusy` reruns once, `runEnrichment` joins the live pass; forced runs keep `forceTrackPass`; tag writers `renormalizeAlbum`. grep: `runSync\(|clearSyncWatermark`
 - **Queue invariants hold at every writer.** `normalizeShuffleOrder` before any index (restore too); restore uses state-only `restoreQueue`, `resume()` errors on null `streamUrl`. grep: `shuffleOrder\[.*\]!`
 - **A walk that stops at the first known item trusts the order.** `newest` isn't add order, so a quick sync stops only after a page of stored albums, and runs full when none is stored.
 - **A paging loop bounded only by the server is unbounded.** `fetchAllAlbums` caps offset; reads feeding a capped list carry the cap (`loadGenreSeedTracks` needs `limit`). grep: `while \(true\)`
@@ -61,7 +61,7 @@ Classes a sweep test guards have no entry: see `src/lib/*Guard.test.ts`, `server
 - **Effects and queries must gate on what they use.** An effect bailing on an unfilled ref never runs (`useMeasuredElement`); local queries don't wait on the network credential; repairs mark the id first.
 - **Keys must name their owner.** Scroll memory keyed by sort alone shared offsets (`scrollMemoryKey`); only shared `QK.*` keys can be invalidated or prefetched. grep: `useScrollMemory\(|queryKey: \[`
 - **A source that failed hasn't said "none".** Fetchers reject on timeout, 5xx, locked key store, retired key; only every source answering records a miss; `"cleared"` marks cached none. grep: `\.catch\(\(\) => null\)`
-- **A permanent refusal retried as an outage loops forever.** Last.fm's Pro-only 403 (error 33) left 1600 albums due every launch; `getApiKey` treats a refused key as none.
+- **A permanent refusal retried as an outage loops forever.** Last.fm's Pro-only 403 left 1600 albums due every launch (`getApiKey`: refused key = none); identify misses wait out the staleness window.
 - **A write updating one copy leaves others stale.** List every copy of the column: RQ keys, session stores, `refreshAliasReads`, `loadSettings` after import. grep: `UPDATE (albums|artists|tracks) SET`
 - **Ties in `ORDER BY`/`GROUP BY` pick arbitrarily.** Every `LIMIT` needs a total order ending on id; `ROW_NUMBER()`/`MIN()` over bare columns; a tagged year dates the edition (`reissueSql`). grep(rs): `GROUP BY`
 - **A sum over rows keyed wider than the fact overcounts.** `track_tags` has a row per source; sum over distinct `(track_id, canonical_id, kind)`; damp by every genre carried. grep: `(SUM|COUNT)\((sw|tt)\.`

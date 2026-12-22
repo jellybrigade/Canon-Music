@@ -33,7 +33,7 @@ import { __resetSettingCache } from "../../../hooks/useSetting";
 import { MB_MAX_ATTEMPTS } from "../../../lib/mbRetry";
 import { QK } from "../../../lib/queryKeys";
 import { createMigratedTestDb, type FakeDatabase, holdSettingReads } from "../../../test/sqlite";
-import { MAX_CONSECUTIVE_IDENTIFY_ERRORS } from "../../enrichment/lib/backgroundIdentify";
+import { MAX_CONSECUTIVE_IDENTIFY_ERRORS, readIdentifyCandidates } from "../../enrichment/lib/backgroundIdentify";
 import { stopPullRuns } from "../lib/pullRun";
 import { normalizeAlbum, renormalizeAlbum } from "../lib/tagNormalize";
 import { useTagsStore } from "../store/tags";
@@ -77,6 +77,27 @@ async function answer(input: unknown): Promise<Response> {
 
 const mbCalls = () => vi.mocked(tauriFetch).mock.calls.length;
 const now = () => Math.floor(Date.now() / 1000);
+const DAY_SECONDS = 86_400;
+
+/** Holds every MusicBrainz answer until the returned function is called. */
+function holdMusicBrainz(): () => void {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  vi.mocked(tauriFetch).mockImplementation(async (input) => {
+    await held;
+    return answer(input);
+  });
+  return release;
+}
+
+function addStaleArtists(count: number) {
+  const insertArtist = db.raw.prepare(
+    "INSERT INTO artists (id, server_id, server_type, name) VALUES (?, 'srv-a', 'navidrome', ?)",
+  );
+  for (let i = 0; i < count; i++) insertArtist.run(`srv-a:extra-${i}`, `extra ${i}`);
+}
 
 function addAlbum(
   id: string,
@@ -135,7 +156,7 @@ describe("background identify pass", () => {
       .prepare(
         "INSERT INTO album_identity (album_id, looked_up_at, match_score, auto_matched, lastfm_match_confirmed) VALUES ('fresh-tagged', ?, 0, 0, 0)",
       )
-      .run(now() - 1);
+      .run(now() - 31 * DAY_SECONDS);
     addAlbum("not-found");
     addAlbum("other-server", { server: "srv-b", tag: "good-2" });
     addAlbum("already-identified", { tag: "good-3" });
@@ -210,10 +231,7 @@ describe("background identify pass", () => {
   });
 
   it("still identifies when stale metadata is past the ask threshold", async () => {
-    const insertArtist = db.raw.prepare(
-      "INSERT INTO artists (id, server_id, server_type, name) VALUES (?, 'srv-a', 'navidrome', ?)",
-    );
-    for (let i = 0; i < 300; i++) insertArtist.run(`srv-a:extra-${i}`, `extra ${i}`);
+    addStaleArtists(300);
     addAlbum("tagged", { tag: "good-1" });
 
     renderHook(() => useBackgroundNormalizer(SERVER), { wrapper });
@@ -243,6 +261,116 @@ describe("background identify pass", () => {
 
     await waitFor(() => expect(artistEnriched()).toBe(true));
     expect(identifiedGroup(`album-${errors + 3}`)).toBe("group-of-good-2");
+  });
+});
+
+describe("albums looked up without a match", () => {
+  async function runPassToEnd() {
+    const { unmount } = renderHook(() => useBackgroundNormalizer(SERVER), { wrapper });
+    await waitFor(() => expect(artistEnriched()).toBe(true));
+    await waitFor(() => expect(useTagsStore.getState().isPullRunning).toBe(false));
+    unmount();
+  }
+
+  it("are not asked again on the next launch, only once the staleness window has passed", async () => {
+    addAlbum("not-found");
+    await runPassToEnd();
+    const callsAfterFirst = mbCalls();
+    expect(callsAfterFirst).toBeGreaterThan(0);
+    expect(await readIdentifyCandidates(db as never, { serverId: SERVER, staleDays: 30 })).toEqual([]);
+
+    db.raw.prepare("UPDATE album_identity SET looked_up_at = ?").run(now() - 31 * DAY_SECONDS);
+    expect(await readIdentifyCandidates(db as never, { serverId: SERVER, staleDays: 30 })).toEqual([
+      { id: "not-found", name: "not-found" },
+    ]);
+  });
+
+  it("are asked again on the next launch when the lookup failed", async () => {
+    addAlbum("unreachable", { tag: "bad-1" });
+    await runPassToEnd();
+
+    expect(await readIdentifyCandidates(db as never, { serverId: SERVER, staleDays: 30 })).toEqual([
+      { id: "unreachable", name: "unreachable" },
+    ]);
+  });
+});
+
+describe("Fetch now while a pass runs", () => {
+  it("adds the stale albums and artists to a running identify-only pass", async () => {
+    addStaleArtists(300);
+    addAlbum("stale-1", { isStale: true });
+    addAlbum("stale-2", { isStale: true });
+    const releaseMusicBrainz = holdMusicBrainz();
+    renderHook(() => useBackgroundNormalizer(SERVER), { wrapper });
+    await waitFor(() => expect(useTagsStore.getState().enrichmentPending).toBe(303));
+    await waitFor(() =>
+      expect(useTagsStore.getState().pullProgress).toEqual({ done: 0, total: 2, isIdentifyOnly: true }),
+    );
+
+    const fetchNow = runEnrichment(queryClient);
+    expect(useTagsStore.getState().enrichmentPending).toBeNull();
+    await waitFor(() =>
+      expect(useTagsStore.getState().pullProgress).toEqual({ done: 0, total: 2 + 303, isIdentifyOnly: false }),
+    );
+
+    releaseMusicBrainz();
+    await fetchNow;
+    expect(
+      vi
+        .mocked(normalizeAlbum)
+        .mock.calls.map(([id]) => id)
+        .sort(),
+    ).toEqual(["stale-1", "stale-2"]);
+    expect(fetchArtistInfo).toHaveBeenCalledTimes(301);
+  });
+
+  it("carries each album once when clicked twice", async () => {
+    addStaleArtists(300);
+    addAlbum("stale-1", { isStale: true });
+    const releaseMusicBrainz = holdMusicBrainz();
+    renderHook(() => useBackgroundNormalizer(SERVER), { wrapper });
+    await waitFor(() => expect(useTagsStore.getState().pullProgress?.total).toBe(1));
+
+    const clicks = [runEnrichment(queryClient), runEnrichment(queryClient)];
+    await waitFor(() => expect(useTagsStore.getState().pullProgress?.total).toBe(1 + 302));
+    releaseMusicBrainz();
+    await Promise.all(clicks);
+
+    expect(vi.mocked(normalizeAlbum).mock.calls).toEqual([["stale-1"]]);
+    expect(fetchArtistInfo).toHaveBeenCalledTimes(301);
+  });
+
+  it("brings the banner back when the stale albums can't be read", async () => {
+    addStaleArtists(300);
+    addAlbum("stale-1", { isStale: true });
+    const releaseMusicBrainz = holdMusicBrainz();
+    renderHook(() => useBackgroundNormalizer(SERVER), { wrapper });
+    await waitFor(() => expect(useTagsStore.getState().enrichmentPending).toBe(302));
+    await waitFor(() => expect(mbCalls()).toBe(1));
+    const select = db.select.bind(db);
+    db.select = <T>(sql: string, binds?: unknown[]): Promise<T> =>
+      sql.includes("computed_at IS NULL") ? Promise.reject(new Error("database is locked")) : select<T>(sql, binds);
+
+    await runEnrichment(queryClient);
+
+    expect(useTagsStore.getState().enrichmentPending).toBe(302);
+    db.select = select;
+    releaseMusicBrainz();
+  });
+
+  it("starts its own pass when the running one was stopped", async () => {
+    addStaleArtists(300);
+    addAlbum("stale-1", { isStale: true });
+    const releaseMusicBrainz = holdMusicBrainz();
+    renderHook(() => useBackgroundNormalizer(SERVER), { wrapper });
+    await waitFor(() => expect(mbCalls()).toBe(1));
+    stopPullRuns();
+
+    const fetchNow = runEnrichment(queryClient);
+    releaseMusicBrainz();
+    await fetchNow;
+
+    expect(vi.mocked(normalizeAlbum).mock.calls).toEqual([["stale-1"]]);
   });
 });
 
