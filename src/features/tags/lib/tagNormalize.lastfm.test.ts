@@ -147,6 +147,55 @@ describe("normalizeAlbum reading back the tags it stored", () => {
   });
 });
 
+describe("normalizeAlbum when a source drops a tag", () => {
+  function storeTag(rawValue: string, source: string) {
+    db.raw
+      .prepare("INSERT INTO track_tags (track_id, kind, raw_value, source) VALUES ('srv-a:t1', 'genre', ?, ?)")
+      .run(rawValue, source);
+  }
+  const storedTags = () => db.raw.prepare("SELECT raw_value, source FROM track_tags ORDER BY source, raw_value").all();
+
+  it("forgets it, leaving file and per-track tags alone", async () => {
+    storeTag("dream pop", "lastfm");
+    storeTag("noise", "musicbrainz");
+    storeTag("indie rock", "discogs");
+    storeTag("british", "musicbrainz-folksonomy");
+    storeTag("rock", "server");
+    storeTag("ethereal", "lastfm-track");
+    vi.mocked(fetchAlbumTags).mockResolvedValue({ genres: ["shoegaze"], moods: [] });
+
+    await normalizeAlbum(ALBUM_ID);
+
+    expect(storedTags()).toEqual([
+      { raw_value: "shoegaze", source: "lastfm" },
+      { raw_value: "ethereal", source: "lastfm-track" },
+      { raw_value: "rock", source: "server" },
+    ]);
+  });
+
+  it("keeps the stored Last.fm tags while Last.fm doesn't answer", async () => {
+    storeTag("dream pop", "lastfm");
+    vi.mocked(fetchAlbumTags).mockRejectedValue(new Error("Last.fm album.getTopTags returned 503"));
+
+    await normalizeAlbum(ALBUM_ID);
+
+    expect(storedTags()).toEqual([
+      { raw_value: "dream pop", source: "lastfm" },
+      { raw_value: "shoegaze", source: "lastfm" },
+    ]);
+  });
+
+  it("writes no tag rows on a second run over unchanged tags", async () => {
+    vi.mocked(fetchAlbumTags).mockResolvedValue({ genres: ["shoegaze", "dream pop"], moods: [] });
+    await normalizeAlbum(ALBUM_ID);
+    db.queryLog.length = 0;
+
+    await normalizeAlbum(ALBUM_ID);
+
+    expect(db.queryLog.filter((q) => /^(INSERT|DELETE)\b.*\btrack_tags\b/s.test(q.sql))).toEqual([]);
+  });
+});
+
 describe("normalizeAlbum with a tag naming the artist", () => {
   const swing: TreeNode = { ...shoegaze, id: "swing", name: "Swing", canonical_key: "swing" };
 

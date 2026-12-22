@@ -56,7 +56,7 @@ Classes a sweep test guards have no entry: see `src/lib/*Guard.test.ts`, `server
 - **Keychain reads: once, and retried.** Pass the credential as a param; a locked store at autostart is transient (retry ladder + Try again). grep: `keychain\.get|get_credential|retry: false`
 - **A skip fast-path freezes columns only it writes.** `songExists` probes three ids, an unfinished forced pass stays marked (`trackPassPendingKey`); `healTracksFts` reindexes; resume via `tracks_read_scan`.
 - **A server-assigned id is a cache, not an identity.** `planTrackIdRemap` pairs by `file_path` in album, then across (`carryAcrossAlbums`); a stale id listed elsewhere moved. grep: `insertTracksBatch\(|SET id = `
-- **Per-statement conflict handling decides per statement.** `OR IGNORE` moved children onto a refused row; `OR REPLACE` resets unnamed columns; `writeFileGenres` deletes the diff. grep: `INSERT OR REPLACE`
+- **Per-statement conflict handling decides per statement.** `OR IGNORE` moved children onto a refused row; `OR REPLACE` resets unnamed columns; tag writers delete the diff. grep: `INSERT OR REPLACE`
 - **Errors keep their code.** Every envelope failure throws `SubsonicError`; `checkEnvelope` records 40/44 per server; flush drops 70, breaks on 40/41/50. grep: `throw new Error\(.*error\?\.message`
 - **Effects and queries must gate on what they use.** An effect bailing on an unfilled ref never runs (`useMeasuredElement`); local queries don't wait on the network credential; repairs mark the id first.
 - **Keys must name their owner.** Scroll memory keyed by sort alone shared offsets (`scrollMemoryKey`); only shared `QK.*` keys can be invalidated or prefetched. grep: `useScrollMemory\(|queryKey: \[`

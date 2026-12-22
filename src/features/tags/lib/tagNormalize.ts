@@ -65,6 +65,42 @@ export const APPLY_TAG_MAPPINGS_SQL = `
     AND canonical_id IS NULL
     AND track_id IN (SELECT id FROM tracks WHERE album_id = ?)`;
 
+type AlbumTagRow = { trackId: string; rawValue: string; source: TagSource };
+
+/**
+ * Makes the album's genre rows of the sources normalization fetches match `wanted`, writing only what differs, so a
+ * kept row keeps its `canonical_id`. File and per-track rows belong to other writers and stay.
+ */
+async function writeFetchedAlbumTags(db: Database, albumId: string, wanted: readonly AlbumTagRow[]): Promise<void> {
+  const keyOf = ({ trackId, rawValue, source }: AlbumTagRow) => JSON.stringify([trackId, source, rawValue]);
+  const stored = await db.select<AlbumTagRow[]>(
+    `SELECT tt.track_id AS trackId, tt.raw_value AS rawValue, tt.source
+     FROM track_tags tt
+     JOIN tracks t ON t.id = tt.track_id
+     WHERE t.album_id = ? AND tt.kind = 'genre'
+       AND tt.source IN ('lastfm', 'musicbrainz', 'discogs', 'musicbrainz-folksonomy')`,
+    [albumId],
+  );
+  const storedKeys = new Set(stored.map(keyOf));
+  const wantedKeys = new Set(wanted.map(keyOf));
+  const toParams = ({ trackId, rawValue, source }: AlbumTagRow) => [trackId, rawValue, source];
+  await executeBatched(
+    db,
+    wanted.filter((row) => !storedKeys.has(keyOf(row))).map(toParams),
+    "(?, 'genre', ?, ?)",
+    3,
+    (placeholders) => `INSERT OR IGNORE INTO track_tags (track_id, kind, raw_value, source) VALUES ${placeholders}`,
+  );
+  await executeBatched(
+    db,
+    stored.filter((row) => !wantedKeys.has(keyOf(row))).map(toParams),
+    "(?, ?, ?)",
+    3,
+    (placeholders) =>
+      `DELETE FROM track_tags WHERE kind = 'genre' AND (track_id, raw_value, source) IN (VALUES ${placeholders})`,
+  );
+}
+
 export async function rebuildTagVocabCache(): Promise<void> {
   const db = await getDb();
   await db.execute("DELETE FROM tag_vocab_cache");
@@ -391,20 +427,14 @@ async function _doNormalizeAlbum(albumId: string): Promise<NormalizedTags> {
   // File tags get written during sync; lastfm tags must be written here or they
   // appear as orphaned in Cleanup even though normalization applies them.
   if (albumTracks.length > 0) {
-    const trackTagRows: unknown[][] = [];
+    const fetchedTags: AlbumTagRow[] = [];
     for (const entry of byKey.values()) {
       if (entry.source === "file") continue;
       for (const track of albumTracks) {
-        trackTagRows.push([track.id, entry.name, entry.source]);
+        fetchedTags.push({ trackId: track.id, rawValue: entry.name, source: entry.source });
       }
     }
-    await executeBatched(
-      db,
-      trackTagRows,
-      "(?, 'genre', ?, ?)",
-      3,
-      (placeholders) => `INSERT OR IGNORE INTO track_tags (track_id, kind, raw_value, source) VALUES ${placeholders}`,
-    );
+    await writeFetchedAlbumTags(db, albumId, fetchedTags);
     await db.execute(APPLY_TAG_MAPPINGS_SQL, [albumId]);
   }
 
