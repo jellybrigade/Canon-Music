@@ -37,7 +37,6 @@ function last<T>(arr: T[]): T {
 
 const castRenderer: DlnaRenderer = {
   name: "Speaker",
-  baseUrl: "http://renderer",
   avTransportControlUrl: "http://renderer/av",
   renderingControlUrl: "http://renderer/rc",
   supportsVolume: true,
@@ -2465,7 +2464,6 @@ describe("player store - loadSettings restore_on_startup (SQLite path)", () => {
   it("restores a Raw cast quality as raw instead of the 320 kbps default", async () => {
     const renderer = {
       name: "Speaker",
-      baseUrl: "http://renderer",
       avTransportControlUrl: "http://renderer/av",
       renderingControlUrl: "http://renderer/rc",
       supportsVolume: true,
@@ -2519,7 +2517,7 @@ describe("player store - loadSettings restore_on_startup (SQLite path)", () => {
       await vi.advanceTimersByTimeAsync(0);
 
       const state = usePlayerStore.getState();
-      expect(state.castDevice?.baseUrl).toBe(castRenderer.baseUrl);
+      expect(state.castDevice?.avTransportControlUrl).toBe(castRenderer.avTransportControlUrl);
       expect(state.availableRenderers).toEqual([castRenderer]);
       expect(soapActions()).toEqual(["GetTransportInfo"]);
       expect(useDismissibleNoticeStore.getState().notice).toBeNull();
@@ -2547,7 +2545,7 @@ describe("player store - loadSettings restore_on_startup (SQLite path)", () => {
 
       await usePlayerStore.getState().loadSettings();
 
-      expect(usePlayerStore.getState().castDevice?.baseUrl).toBe(castRenderer.baseUrl);
+      expect(usePlayerStore.getState().castDevice?.avTransportControlUrl).toBe(castRenderer.avTransportControlUrl);
       expect(soapActions()).toEqual(["GetTransportInfo"]);
       probe.resolve("");
     });
@@ -2558,14 +2556,14 @@ describe("player store - loadSettings restore_on_startup (SQLite path)", () => {
       const liveTarget = runtime.activeTarget;
       invoke.mockClear();
       mockSettingsDb({
-        "cast.device": JSON.stringify({ ...castRenderer, name: "Kitchen", baseUrl: "http://kitchen" }),
+        "cast.device": JSON.stringify({ ...castRenderer, name: "Kitchen", avTransportControlUrl: "http://kitchen/av" }),
       });
 
       await usePlayerStore.getState().loadSettings();
       await vi.advanceTimersByTimeAsync(0);
 
       expect(runtime.activeTarget).toBe(liveTarget);
-      expect(usePlayerStore.getState().castDevice?.baseUrl).toBe(castRenderer.baseUrl);
+      expect(usePlayerStore.getState().castDevice?.avTransportControlUrl).toBe(castRenderer.avTransportControlUrl);
       expect(soapActions()).toEqual([]);
     });
 
@@ -2617,7 +2615,9 @@ describe("player store - loadSettings restore_on_startup (SQLite path)", () => {
       await usePlayerStore.getState().loadSettings();
 
       onInvoke("upnp_soap", () => "");
-      await usePlayerStore.getState().setCastDevice({ ...castRenderer, name: "Kitchen", baseUrl: "http://kitchen" });
+      await usePlayerStore
+        .getState()
+        .setCastDevice({ ...castRenderer, name: "Kitchen", avTransportControlUrl: "http://kitchen/av" });
       const chosenTarget = runtime.activeTarget;
       failProbe(new Error("gone"));
       await vi.advanceTimersByTimeAsync(0);
@@ -2685,7 +2685,6 @@ describe("player store - switching cast device during a load", () => {
     await usePlayerStore.getState().setCastDevice({
       ...castRenderer,
       name: "Kitchen",
-      baseUrl: "http://kitchen",
       avTransportControlUrl: "http://kitchen/av",
     });
     held.resolve("");

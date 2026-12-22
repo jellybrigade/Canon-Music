@@ -12,6 +12,7 @@ Classes a sweep test guards have no entry: see `src/lib/*Guard.test.ts`, `server
 - **Build decoders through `open_decoder`.** Seekable, byte length, exact seeks, never coarse: coarse broke MP3 streams and landed VBR 1-17s off; FLAC needs a raw stream's Content-Length. grep: `with_coarse_seek`
 - **Rust resources need bounds.** Read-only rusqlite can't own the WAL `-shm` (`library_read` opens READ_WRITE, no CREATE); the cover proxy takes a permit before `spawn_blocking`, cap 16.
 - **Two HTTP stacks, two proxy configs and cert stores.** libsoup for API (PAC), reqwest for covers (native roots); a dead PAC stalls `fetch` 25s. Name which client saw an error; `failure_cause` walks it.
+- **A LAN scan is lossy, unordered and proxy-blind.** Search twice, group by device uuid, sort, `no_proxy()`; a renderer's identity is `avTransportControlUrl`, not its host; `Url::join`, decode XML escapes.
 - **"Something answered" is not "the right thing answered".** `probe_server` counts only 2xx as up, and the first 2xx probe closes the breaker; a diagnosis used only in text decides nothing.
 - **WebKit trails Node.** `err.stack` has no message line (`formatLogValue` adds it); `URL.canParse`, `groupBy`, `toSorted`, `findLast` threw on older builds. grep: `canParse|groupBy|toSorted|findLast`
 - **WebKitGTK keeps a stale layout until a repaint.** Use `@container`, not `@media (max-height)`; key `overflow-x` lists on their toggle. Not reproducible in jsdom. grep(css): `@media \(m(ax|in)-height`
@@ -95,5 +96,4 @@ Classes a sweep test guards have no entry: see `src/lib/*Guard.test.ts`, `server
 
 ## Testing
 - **Time it before theorising.** `pnpm test:run --testTimeout=60000 --reporter=verbose`; over 1500ms needs an explanation. Set distant-timer state directly, not by advancing fake time. grep: `advanceTimersByTime`
-- **A shared mock `Response` breaks on the second body read.** Use `mockImplementation(() => ...)`; a green test whose subject never ran is worse than none.
-- **Fixed sleeps pay the ceiling or race the debounce.** Use `actUntil()`/`forkTestDb()` and fake timers; absence assertions need `waitFor`. grep: `setTimeout\(r(esolve)?`
+- **Shared mock `Response`s and fixed sleeps lie.** A body reads once: `mockImplementation(() => ...)`; use `actUntil()`/`forkTestDb()`, fake timers; absence needs `waitFor`. grep: `setTimeout\(r(esolve)?`

@@ -394,8 +394,8 @@ export function PlayerBar({ onNowPlaying, onOpenResync, onSelectArtist, onSelect
           {isScanningRenderers && <div className="cast-popover-scanning">Scanning…</div>}
           {availableRenderers.map((r) => (
             <button
-              key={r.baseUrl}
-              className={`cast-popover-item${castDevice?.baseUrl === r.baseUrl ? " cast-popover-item--active" : ""}`}
+              key={r.avTransportControlUrl}
+              className={`cast-popover-item${castDevice?.avTransportControlUrl === r.avTransportControlUrl ? " cast-popover-item--active" : ""}`}
               onClick={() => {
                 void setCastDevice(r);
                 setCastOpen(false);
@@ -405,7 +405,7 @@ export function PlayerBar({ onNowPlaying, onOpenResync, onSelectArtist, onSelect
               {r.name}
             </button>
           ))}
-          {!isScanningRenderers && availableRenderers.length === 0 && (
+          {!isScanningRenderers && (rendererScanError || availableRenderers.length === 0) && (
             <div className="cast-popover-empty">{rendererScanError ?? "No devices found"}</div>
           )}
         </div>

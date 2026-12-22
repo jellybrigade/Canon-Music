@@ -3,7 +3,7 @@ import type { CurrentTrack } from "../features/playback/store/playerTypes";
 
 export interface DlnaRenderer {
   name: string;
-  baseUrl: string;
+  /** Tells renderers apart: one bridge can offer several on the same address. */
   avTransportControlUrl: string;
   renderingControlUrl: string;
   supportsVolume: boolean;
@@ -11,7 +11,6 @@ export interface DlnaRenderer {
 
 interface ResolvedRenderer {
   name: string;
-  base_url: string;
   av_transport_control_url: string;
   rendering_control_url: string;
   supports_volume: boolean;
@@ -23,7 +22,6 @@ export async function discoverRenderers(timeoutMs = 4000): Promise<DlnaRenderer[
   const raw = await invoke<ResolvedRenderer[]>("discover_upnp_renderers", { timeoutMs });
   return raw.map((r) => ({
     name: r.name,
-    baseUrl: r.base_url,
     avTransportControlUrl: r.av_transport_control_url,
     renderingControlUrl: r.rendering_control_url,
     supportsVolume: r.supports_volume,

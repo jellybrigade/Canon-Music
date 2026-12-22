@@ -453,11 +453,13 @@ export function PlaybackTab({ searchQuery, serverId, serverWithCredential }: Pro
               </button>
               {availableRenderers.map((r) => (
                 <button
-                  key={r.baseUrl}
-                  className={`settings-btn${castDevice?.baseUrl === r.baseUrl ? " settings-btn--active" : ""}`}
-                  onClick={() => void setCastDevice(castDevice?.baseUrl === r.baseUrl ? null : r)}
+                  key={r.avTransportControlUrl}
+                  className={`settings-btn${castDevice?.avTransportControlUrl === r.avTransportControlUrl ? " settings-btn--active" : ""}`}
+                  onClick={() =>
+                    void setCastDevice(castDevice?.avTransportControlUrl === r.avTransportControlUrl ? null : r)
+                  }
                 >
-                  {castDevice?.baseUrl === r.baseUrl ? `✓ ${r.name}` : r.name}
+                  {castDevice?.avTransportControlUrl === r.avTransportControlUrl ? `✓ ${r.name}` : r.name}
                 </button>
               ))}
             </div>

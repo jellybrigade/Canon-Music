@@ -19,7 +19,6 @@ import type { CurrentTrack } from "./playerTypes";
 
 const renderer: DlnaRenderer = {
   name: "Living room",
-  baseUrl: "http://192.168.1.20:49152",
   avTransportControlUrl: "http://192.168.1.20:49152/AVTransport/control",
   renderingControlUrl: "http://192.168.1.20:49152/RenderingControl/control",
   supportsVolume: true,

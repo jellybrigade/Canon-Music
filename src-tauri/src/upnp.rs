@@ -1,5 +1,7 @@
-use std::collections::HashMap;
-use std::net::UdpSocket;
+use reqwest::Url;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::Read;
+use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, serde::Serialize)]
@@ -13,13 +15,18 @@ pub struct RawRenderer {
 #[derive(Debug, serde::Serialize)]
 pub struct ResolvedRenderer {
     pub name: String,
-    pub base_url: String,
     pub av_transport_control_url: String,
     pub rendering_control_url: String,
     pub supports_volume: bool,
 }
 
-const SSDP_ADDR: &str = "239.255.255.250:1900";
+const SSDP_ADDR: SocketAddr = SocketAddr::new(
+    std::net::IpAddr::V4(Ipv4Addr::new(239, 255, 255, 250)),
+    1900,
+);
+
+/// UDP over Wi-Fi drops packets, so the search is asked a second time.
+const SEARCH_REPEAT_DELAY: Duration = Duration::from_millis(400);
 
 const M_SEARCH_AV_TRANSPORT: &str = "M-SEARCH * HTTP/1.1\r\n\
      HOST: 239.255.255.250:1900\r\n\
@@ -35,33 +42,70 @@ const M_SEARCH_RENDERER: &str = "M-SEARCH * HTTP/1.1\r\n\
      ST: urn:schemas-upnp-org:device:MediaRenderer:1\r\n\
      \r\n";
 
-/// Discover UPnP MediaRenderers on the LAN via SSDP, then fetch and parse
-/// each device description. Returns one fully-resolved renderer per unique
-/// device (deduped by location URL).
-pub fn discover_and_resolve(timeout_ms: u64) -> Result<Vec<ResolvedRenderer>, String> {
-    let raw = discover(timeout_ms)?;
+const MAX_DESCRIPTION_BYTES: u64 = 1024 * 1024;
+const MAX_PARALLEL_FETCHES: usize = 8;
 
+/// Discover UPnP MediaRenderers on the LAN via SSDP, then fetch and parse
+/// each device description. Returns one fully-resolved renderer per device.
+pub fn discover_and_resolve(timeout_ms: u64) -> Result<Vec<ResolvedRenderer>, String> {
+    let raw = discover(SSDP_ADDR, Duration::from_millis(timeout_ms))?;
+
+    // A renderer is on the local network, where a configured proxy can't reach it.
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(5))
+        .no_proxy()
         .build()
         .map_err(|e| format!("Couldn't set up network client for device discovery: {e}"))?;
 
-    // Dedup by location URL — SSDP returns one entry per service type.
-    let mut seen_locations: HashMap<String, ()> = HashMap::new();
-    let mut results = Vec::new();
+    Ok(resolve_devices(&raw, |location| {
+        fetch_device_description(&client, location)
+    }))
+}
 
+/// Resolves each device once, trying its next address only when one doesn't answer. Devices
+/// are fetched side by side so one that is switched off doesn't hold up the rest.
+fn resolve_devices(
+    raw: &[RawRenderer],
+    fetch: impl Fn(&str) -> Option<ResolvedRenderer> + Sync,
+) -> Vec<ResolvedRenderer> {
+    let mut seen_locations = HashSet::new();
+    let mut locations_by_device: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for r in raw {
-        if seen_locations.contains_key(&r.location) {
-            continue;
-        }
-        seen_locations.insert(r.location.clone(), ());
-
-        if let Some(renderer) = fetch_device_description(&client, &r.location) {
-            results.push(renderer);
+        if seen_locations.insert(r.location.as_str()) {
+            locations_by_device
+                .entry(device_id(&r.usn))
+                .or_default()
+                .push(&r.location);
         }
     }
 
-    Ok(results)
+    let devices: Vec<Vec<&str>> = locations_by_device.into_values().collect();
+    let mut results = Vec::new();
+    for batch in devices.chunks(MAX_PARALLEL_FETCHES) {
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = batch
+                .iter()
+                .map(|locations| {
+                    scope.spawn(|| locations.iter().find_map(|location| fetch(location)))
+                })
+                .collect();
+            results.extend(handles.into_iter().filter_map(|h| h.join().ok().flatten()));
+        });
+    }
+
+    let mut seen_control_urls = HashSet::new();
+    results.retain(|r| seen_control_urls.insert(r.av_transport_control_url.clone()));
+    results.sort_by_cached_key(|r| (r.name.to_lowercase(), r.av_transport_control_url.clone()));
+    results
+}
+
+/// The device part of a USN: `uuid:X::urn:...` names one service or type of device `uuid:X`.
+fn device_id(usn: &str) -> &str {
+    if usn.starts_with("uuid:") {
+        usn.split("::").next().unwrap_or(usn)
+    } else {
+        usn
+    }
 }
 
 fn fetch_device_description(
@@ -72,36 +116,76 @@ fn fetch_device_description(
     if !resp.status().is_success() {
         return None;
     }
-    let xml = resp.text().ok()?;
+    let mut body = Vec::new();
+    resp.take(MAX_DESCRIPTION_BYTES)
+        .read_to_end(&mut body)
+        .ok()?;
+    parse_device_description(location, &String::from_utf8_lossy(&body))
+}
 
-    let base = resolve_base(location, &xml);
-    let friendly_name = xml_text(&xml, "friendlyName").unwrap_or_else(|| location.to_string());
-
-    let av_transport_control_url = find_control_url(&xml, "AVTransport", &base)?;
-    let rendering_control_url = find_control_url(&xml, "RenderingControl", &base);
-    let supports_volume = rendering_control_url.is_some();
+fn parse_device_description(location: &str, xml: &str) -> Option<ResolvedRenderer> {
+    let base = resolve_base(location, xml)?;
+    let av_transport_control_url = find_control_url(xml, "AVTransport", &base)?;
+    let rendering_control_url = find_control_url(xml, "RenderingControl", &base);
 
     Some(ResolvedRenderer {
-        name: friendly_name,
-        base_url: base,
+        name: xml_text(xml, "friendlyName")
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| location.to_string()),
         av_transport_control_url,
+        supports_volume: rendering_control_url.is_some(),
         rendering_control_url: rendering_control_url.unwrap_or_default(),
-        supports_volume,
     })
 }
 
-/// Extract text content of the first occurrence of a tag.
+/// Extract text content of the first occurrence of a tag, with XML escapes decoded.
 fn xml_text(xml: &str, tag: &str) -> Option<String> {
     let open = format!("<{tag}");
     let close = format!("</{tag}>");
     let start = xml.find(&open)?;
     let after_open = xml[start..].find('>')? + start + 1;
     let end = xml[after_open..].find(&close)? + after_open;
-    Some(xml[after_open..end].trim().to_string())
+    Some(decode_xml_escapes(xml[after_open..end].trim()))
+}
+
+/// Decodes in one pass, so `&amp;lt;` stays the literal text `&lt;`. Unknown escapes are kept.
+fn decode_xml_escapes(text: &str) -> String {
+    let mut decoded = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('&') {
+        decoded.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let escape = rest
+            .find(';')
+            .and_then(|end| Some((decode_xml_escape(&rest[1..end])?, end + 1)));
+        let (character, length) = escape.unwrap_or(('&', 1));
+        decoded.push(character);
+        rest = &rest[length..];
+    }
+    decoded.push_str(rest);
+    decoded
+}
+
+fn decode_xml_escape(name: &str) -> Option<char> {
+    match name {
+        "amp" => Some('&'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        _ => {
+            let number = name.strip_prefix('#')?;
+            let code = match number.strip_prefix('x') {
+                Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+                None => number.parse().ok()?,
+            };
+            char::from_u32(code)
+        }
+    }
 }
 
 /// Find the controlURL for a given serviceType, resolved to an absolute URL.
-fn find_control_url(xml: &str, service_type: &str, base: &str) -> Option<String> {
+fn find_control_url(xml: &str, service_type: &str, base: &Url) -> Option<String> {
     // Find each <service> block and look for one whose <serviceType> contains service_type.
     let mut search = xml;
     while let Some(svc_start) = search.find("<service>") {
@@ -111,12 +195,8 @@ fn find_control_url(xml: &str, service_type: &str, base: &str) -> Option<String>
 
         let stype = xml_text(svc_block, "serviceType").unwrap_or_default();
         if stype.contains(service_type) {
-            if let Some(ctrl) = xml_text(svc_block, "controlURL") {
-                if ctrl.starts_with("http") {
-                    return Some(ctrl);
-                }
-                let sep = if ctrl.starts_with('/') { "" } else { "/" };
-                return Some(format!("{base}{sep}{ctrl}"));
+            if let Some(ctrl) = xml_text(svc_block, "controlURL").filter(|url| !url.is_empty()) {
+                return base.join(&ctrl).ok().map(String::from);
             }
         }
 
@@ -125,31 +205,21 @@ fn find_control_url(xml: &str, service_type: &str, base: &str) -> Option<String>
     None
 }
 
-/// Derive the base URL: use <URLBase> if present, otherwise extract scheme+host from location.
-fn resolve_base(location: &str, xml: &str) -> String {
-    if let Some(base) = xml_text(xml, "URLBase") {
-        return base.trim_end_matches('/').to_string();
-    }
-    // Fall back to scheme://host:port from the location URL.
-    if let Some(after_scheme) = location.find("://") {
-        let rest = &location[after_scheme + 3..];
-        let host_end = rest.find('/').unwrap_or(rest.len());
-        return format!("{}://{}", &location[..after_scheme], &rest[..host_end]);
-    }
-    location.to_string()
+/// The URL relative control URLs resolve against: <URLBase> if present, else the
+/// address the description came from.
+fn resolve_base(location: &str, xml: &str) -> Option<Url> {
+    let location = Url::parse(location).ok()?;
+    let declared = xml_text(xml, "URLBase").and_then(|base| location.join(&base).ok());
+    Some(declared.unwrap_or(location))
 }
 
-/// SSDP M-SEARCH — returns raw responses (one per service type advertisement).
-pub fn discover(timeout_ms: u64) -> Result<Vec<RawRenderer>, String> {
+/// SSDP M-SEARCH: returns raw responses (one per service type advertisement).
+fn discover(target: SocketAddr, timeout: Duration) -> Result<Vec<RawRenderer>, String> {
     let socket = UdpSocket::bind("0.0.0.0:0")
         .map_err(|e| format!("Couldn't open a network socket for device discovery: {e}"))?;
     socket
         .set_read_timeout(Some(Duration::from_millis(500)))
         .map_err(|e| format!("Couldn't configure device discovery socket: {e}"))?;
-
-    let target: std::net::SocketAddr = SSDP_ADDR
-        .parse()
-        .expect("SSDP_ADDR is a valid hardcoded address");
 
     // If both search requests fail to send (e.g. blocked by firewall or
     // missing local-network permission), there's no point listening — every
@@ -158,24 +228,29 @@ pub fn discover(timeout_ms: u64) -> Result<Vec<RawRenderer>, String> {
     let sent_renderer = socket.send_to(M_SEARCH_RENDERER.as_bytes(), target);
     if let (Err(e), Err(_)) = (&sent_av_transport, &sent_renderer) {
         return Err(format!(
-            "Couldn't send device discovery request — check your firewall or local network permissions: {e}"
+            "Couldn't send device discovery request. Check your firewall or local network permissions: {e}"
         ));
     }
 
-    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
-    let mut seen: HashMap<String, RawRenderer> = HashMap::new();
+    let started = Instant::now();
+    let mut has_repeated_search = false;
+    let mut seen: HashMap<(String, String), RawRenderer> = HashMap::new();
     let mut buf = [0u8; 4096];
 
     loop {
-        if Instant::now() >= deadline {
+        if started.elapsed() >= timeout {
             break;
+        }
+        if !has_repeated_search && started.elapsed() >= SEARCH_REPEAT_DELAY {
+            has_repeated_search = true;
+            // The first round went out, so a failed repeat only loses the second chance.
+            let _ = socket.send_to(M_SEARCH_AV_TRANSPORT.as_bytes(), target);
+            let _ = socket.send_to(M_SEARCH_RENDERER.as_bytes(), target);
         }
         match socket.recv_from(&mut buf) {
             Ok((n, _)) => {
-                if let Ok(text) = std::str::from_utf8(&buf[..n]) {
-                    if let Some(r) = parse_response(text) {
-                        seen.entry(r.usn.clone()).or_insert(r);
-                    }
+                if let Some(r) = parse_response(&String::from_utf8_lossy(&buf[..n])) {
+                    seen.entry((r.usn.clone(), r.location.clone())).or_insert(r);
                 }
             }
             Err(ref e)
@@ -240,6 +315,7 @@ fn soap_client() -> &'static reqwest::blocking::Client {
     SOAP_CLIENT.get_or_init(|| {
         reqwest::blocking::Client::builder()
             .timeout(std::time::Duration::from_secs(10))
+            .no_proxy()
             .build()
             .expect("reqwest SOAP client init failed")
     })
@@ -300,6 +376,10 @@ pub async fn upnp_soap(url: String, soap_action: String, body: String) -> Result
 mod tests {
     use super::*;
 
+    fn url(text: &str) -> Url {
+        Url::parse(text).expect("test URL should parse")
+    }
+
     // ── xml_text ──────────────────────────────────────────────────────────────
 
     #[test]
@@ -341,6 +421,16 @@ mod tests {
         assert_eq!(xml_text(xml, "serviceType"), Some("first".to_string()));
     }
 
+    #[test]
+    fn xml_text_decodes_escapes_in_a_device_name() {
+        let xml =
+            "<friendlyName>Tom &amp; Bob&apos;s &#84;V &#x266B; &amp;lt; &bogus; &</friendlyName>";
+        assert_eq!(
+            xml_text(xml, "friendlyName"),
+            Some("Tom & Bob's TV \u{266B} &lt; &bogus; &".to_string())
+        );
+    }
+
     // ── find_control_url ──────────────────────────────────────────────────────
 
     fn device_xml(service_type: &str, control_url: &str) -> String {
@@ -359,7 +449,7 @@ mod tests {
             "http://10.0.0.5:8080/ctrl/AVT",
         );
         assert_eq!(
-            find_control_url(&xml, "AVTransport", "http://10.0.0.5:1400"),
+            find_control_url(&xml, "AVTransport", &url("http://10.0.0.5:1400")),
             Some("http://10.0.0.5:8080/ctrl/AVT".to_string())
         );
     }
@@ -371,7 +461,7 @@ mod tests {
             "/MediaRenderer/AVTransport/Control",
         );
         assert_eq!(
-            find_control_url(&xml, "AVTransport", "http://10.0.0.5:1400"),
+            find_control_url(&xml, "AVTransport", &url("http://10.0.0.5:1400")),
             Some("http://10.0.0.5:1400/MediaRenderer/AVTransport/Control".to_string())
         );
     }
@@ -383,7 +473,7 @@ mod tests {
             "AVTransport/Control",
         );
         assert_eq!(
-            find_control_url(&xml, "AVTransport", "http://10.0.0.5:1400"),
+            find_control_url(&xml, "AVTransport", &url("http://10.0.0.5:1400")),
             Some("http://10.0.0.5:1400/AVTransport/Control".to_string())
         );
     }
@@ -394,13 +484,16 @@ mod tests {
             "urn:schemas-upnp-org:service:ConnectionManager:1",
             "/cm/control",
         );
-        assert_eq!(find_control_url(&xml, "AVTransport", "http://host"), None);
+        assert_eq!(
+            find_control_url(&xml, "AVTransport", &url("http://host")),
+            None
+        );
     }
 
     #[test]
     fn find_control_url_returns_none_when_the_document_has_no_services_at_all() {
         assert_eq!(
-            find_control_url("<root><device/></root>", "AVTransport", "http://host"),
+            find_control_url("<root><device/></root>", "AVTransport", &url("http://host")),
             None
         );
     }
@@ -416,11 +509,11 @@ mod tests {
              <controlURL>/avt</controlURL></service>\
              </serviceList></root>";
         assert_eq!(
-            find_control_url(xml, "AVTransport", "http://host"),
+            find_control_url(xml, "AVTransport", &url("http://host")),
             Some("http://host/avt".to_string())
         );
         assert_eq!(
-            find_control_url(xml, "RenderingControl", "http://host"),
+            find_control_url(xml, "RenderingControl", &url("http://host")),
             Some("http://host/rc".to_string())
         );
     }
@@ -430,52 +523,170 @@ mod tests {
         let xml = "<root><service>\
              <serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType>\
              </service></root>";
-        assert_eq!(find_control_url(xml, "AVTransport", "http://host"), None);
+        assert_eq!(
+            find_control_url(xml, "AVTransport", &url("http://host")),
+            None
+        );
     }
 
     // ── resolve_base ──────────────────────────────────────────────────────────
 
     #[test]
-    fn resolve_base_prefers_url_base_and_strips_its_trailing_slash() {
+    fn resolve_base_prefers_url_base() {
         let xml = "<root><URLBase>http://10.0.0.5:1400/</URLBase></root>";
         assert_eq!(
             resolve_base("http://10.0.0.9:2869/desc.xml", xml),
-            "http://10.0.0.5:1400"
+            Some(url("http://10.0.0.5:1400/"))
         );
     }
 
     #[test]
-    fn resolve_base_falls_back_to_scheme_and_authority_of_the_location() {
-        let xml = "<root><device><friendlyName>X</friendlyName></device></root>";
+    fn resolve_base_uses_the_location_when_url_base_is_missing_or_empty() {
+        let location = "http://10.0.0.5:1400/xml/device_description.xml";
+        assert_eq!(resolve_base(location, "<root/>"), Some(url(location)));
         assert_eq!(
-            resolve_base("http://10.0.0.5:1400/xml/device_description.xml", xml),
-            "http://10.0.0.5:1400"
+            resolve_base(location, "<URLBase></URLBase>"),
+            Some(url(location))
         );
     }
 
     #[test]
-    fn resolve_base_handles_a_location_with_no_path_component() {
-        assert_eq!(
-            resolve_base("http://10.0.0.5:1400", "<root/>"),
-            "http://10.0.0.5:1400"
+    fn resolve_base_rejects_a_location_that_is_not_a_url() {
+        assert_eq!(resolve_base("10.0.0.5:1400/desc.xml", "<root/>"), None);
+    }
+
+    // ── parse_device_description ──────────────────────────────────────────────
+
+    #[test]
+    fn a_relative_control_url_resolves_against_the_folder_of_the_description() {
+        let xml = device_xml(
+            "urn:schemas-upnp-org:service:AVTransport:1",
+            "AVTransport/Control?a=1&amp;b=2",
         );
+        let renderer = parse_device_description("http://10.0.0.5:1400/dev/7/desc.xml", &xml)
+            .expect("a device with AVTransport is a renderer");
+        assert_eq!(
+            renderer.av_transport_control_url,
+            "http://10.0.0.5:1400/dev/7/AVTransport/Control?a=1&b=2"
+        );
+        assert!(!renderer.supports_volume);
     }
 
     #[test]
-    fn resolve_base_returns_a_location_without_a_scheme_verbatim() {
-        assert_eq!(
-            resolve_base("10.0.0.5:1400/desc.xml", "<root/>"),
-            "10.0.0.5:1400/desc.xml"
+    fn a_device_with_a_blank_name_is_listed_by_its_address() {
+        let xml = format!(
+            "<friendlyName> </friendlyName>{}",
+            device_xml("urn:schemas-upnp-org:service:AVTransport:1", "/av")
         );
+        let renderer = parse_device_description("http://10.0.0.5/desc.xml", &xml)
+            .expect("a device with AVTransport is a renderer");
+        assert_eq!(renderer.name, "http://10.0.0.5/desc.xml");
+    }
+
+    // ── resolve_devices ───────────────────────────────────────────────────────
+
+    fn advertisement(usn: &str, location: &str) -> RawRenderer {
+        RawRenderer {
+            location: location.to_string(),
+            usn: usn.to_string(),
+            server: String::new(),
+        }
+    }
+
+    fn renderer(name: &str, control_url: &str) -> ResolvedRenderer {
+        ResolvedRenderer {
+            name: name.to_string(),
+            av_transport_control_url: control_url.to_string(),
+            rendering_control_url: String::new(),
+            supports_volume: false,
+        }
+    }
+
+    fn names(renderers: &[ResolvedRenderer]) -> Vec<&str> {
+        renderers.iter().map(|r| r.name.as_str()).collect()
     }
 
     #[test]
-    fn resolve_base_keeps_a_url_base_that_has_no_trailing_slash() {
-        let xml = "<URLBase>https://renderer.local:9000/base</URLBase>";
-        assert_eq!(
-            resolve_base("http://other/desc.xml", xml),
-            "https://renderer.local:9000/base"
-        );
+    fn a_device_answering_on_two_addresses_is_listed_once() {
+        let raw = [
+            advertisement("uuid:tv::urn:service:AVTransport:1", "http://10.0.0.5/d"),
+            advertisement("uuid:tv::urn:device:MediaRenderer:1", "http://10.1.0.5/d"),
+        ];
+        let found = resolve_devices(&raw, |location| Some(renderer("TV", location)));
+        assert_eq!(names(&found), ["TV"]);
+    }
+
+    #[test]
+    fn a_device_whose_first_address_is_dead_is_reached_on_the_next() {
+        let raw = [
+            advertisement("uuid:tv::urn:service:AVTransport:1", "http://dead/d"),
+            advertisement("uuid:tv::urn:device:MediaRenderer:1", "http://10.1.0.5/d"),
+        ];
+        let found = resolve_devices(&raw, |location| {
+            (location != "http://dead/d").then(|| renderer("TV", location))
+        });
+        assert_eq!(names(&found), ["TV"]);
+    }
+
+    #[test]
+    fn devices_are_listed_by_name_whatever_order_they_answered_in() {
+        let raw = [
+            advertisement("uuid:1", "http://h/kitchen"),
+            advertisement("uuid:2", "http://h/Bedroom"),
+            advertisement("uuid:3", "http://h/attic"),
+        ];
+        let found = resolve_devices(&raw, |location| {
+            Some(renderer(location.trim_start_matches("http://h/"), location))
+        });
+        assert_eq!(names(&found), ["attic", "Bedroom", "kitchen"]);
+    }
+
+    #[test]
+    fn devices_are_fetched_side_by_side() {
+        let raw = [
+            advertisement("uuid:1", "http://h/1"),
+            advertisement("uuid:2", "http://h/2"),
+        ];
+        let in_flight = std::sync::atomic::AtomicUsize::new(0);
+        let found = resolve_devices(&raw, |location| {
+            in_flight.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let started = Instant::now();
+            while in_flight.load(std::sync::atomic::Ordering::SeqCst) < 2 {
+                if started.elapsed() > Duration::from_secs(2) {
+                    return None;
+                }
+                std::thread::yield_now();
+            }
+            Some(renderer(location, location))
+        });
+        assert_eq!(found.len(), 2);
+    }
+
+    // ── discover ──────────────────────────────────────────────────────────────
+
+    #[test]
+    fn discover_finds_a_device_that_missed_the_first_search() {
+        let device = UdpSocket::bind("127.0.0.1:0").expect("loopback socket should bind");
+        device
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("read timeout should be accepted");
+        let address = device.local_addr().expect("bound socket has an address");
+        let responder = std::thread::spawn(move || {
+            let mut buf = [0u8; 1024];
+            for _ in 0..2 {
+                device.recv_from(&mut buf).expect("first search arrives");
+            }
+            let (_, sender) = device.recv_from(&mut buf).expect("search is repeated");
+            // A server name in Latin-1 must not discard the answer.
+            let answer = b"HTTP/1.1 200 OK\r\nSERVER: K\xfcche\r\nLOCATION: http://h/d.xml\r\nUSN: uuid:x\r\n\r\n";
+            device.send_to(answer, sender).expect("answer is sent");
+        });
+
+        let found = discover(address, Duration::from_millis(1200)).expect("search should run");
+
+        responder.join().expect("responder saw both searches");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].location, "http://h/d.xml");
     }
 
     // ── parse_response ────────────────────────────────────────────────────────
