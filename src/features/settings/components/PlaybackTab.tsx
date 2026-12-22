@@ -80,6 +80,7 @@ export function PlaybackTab({ searchQuery, serverId, serverWithCredential }: Pro
 
   const availableRenderers = usePlayerStore((s) => s.availableRenderers);
   const isScanningRenderers = usePlayerStore((s) => s.isScanningRenderers);
+  const rendererScanError = usePlayerStore((s) => s.rendererScanError);
   const scanRenderers = usePlayerStore((s) => s.scanRenderers);
   const castDevice = usePlayerStore((s) => s.castDevice);
   const setCastDevice = usePlayerStore((s) => s.setCastDevice);
@@ -434,9 +435,10 @@ export function PlaybackTab({ searchQuery, serverId, serverWithCredential }: Pro
               scanRan
                 ? isScanningRenderers
                   ? "Scanning for UPnP/DLNA renderers…"
-                  : availableRenderers.length === 0
-                    ? "No renderers found."
-                    : `${availableRenderers.length} ${plural(availableRenderers.length, "renderer")} found.`
+                  : (rendererScanError ??
+                    (availableRenderers.length === 0
+                      ? "No renderers found."
+                      : `${availableRenderers.length} ${plural(availableRenderers.length, "renderer")} found.`))
                 : "Scan the network for UPnP/DLNA renderers."
             }
           >
