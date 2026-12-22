@@ -8,9 +8,11 @@ import { warnIfStoredLastfmKeyNeedsPro } from "./features/settings/lib/lastfmPro
 import { purgeStrandedServers } from "./features/sync/syncPrune";
 import { carryGenreTree } from "./features/tags/lib/genreTreeCarry";
 import { initLogger } from "./lib/logger";
+import { logPreviousExit } from "./lib/previousExit";
 import { ErrorBoundary } from "./ui/ErrorBoundary";
 
 initLogger();
+void logPreviousExit();
 
 // Fire and forget, outside getDb's memo: a failed repair must not poison the database
 // promise the whole app waits on, and there is nothing the user could do about it anyway.

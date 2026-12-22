@@ -3,6 +3,7 @@ mod audio;
 mod cover;
 mod cover_override;
 mod crash_report;
+mod exit_log;
 mod keychain;
 mod library_read;
 mod library_write;
@@ -15,6 +16,7 @@ mod tray;
 mod upnp;
 use audio::{AudioState, PosTracker};
 use cover::{serve_cover_request, CoverState, ImageCache, COVER_CACHE_DIR, MAX_COVER_REQUESTS};
+use exit_log::ExitTrigger;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -169,11 +171,15 @@ pub fn run() {
             if let Ok(data_dir) = app.path().app_data_dir() {
                 let _ = std::fs::create_dir_all(&data_dir);
                 let _ = CRASH_FILE_PATH.set(data_dir.join("crash.txt"));
+                exit_log::begin_session(data_dir.join(exit_log::EXIT_LOG_FILE));
                 let cover_cache_dir = data_dir.join("cover-cache");
                 let _ = std::fs::create_dir_all(&cover_cache_dir);
                 let _ = COVER_CACHE_DIR.set(cover_cache_dir);
                 let _ = cover_override::COVER_OVERRIDE_DIR.set(data_dir.join("cover-overrides"));
             }
+
+            #[cfg(unix)]
+            exit_log::watch_signals();
 
             // Clean up orphaned spill files from prior crashes.
             if let Ok(spill_dir) = app.path().app_data_dir().map(|d| d.join("stream-spill")) {
@@ -193,7 +199,10 @@ pub fn run() {
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
-                    "quit" => quit::request_quit(app),
+                    "quit" => {
+                        exit_log::record(ExitTrigger::TrayQuit);
+                        quit::request_quit(app);
+                    }
                     "show" => {
                         if let Some(w) = app.get_webview_window("main") {
                             let _ = w.show();
@@ -274,8 +283,10 @@ pub fn run() {
                     .try_state::<TrayState>()
                     .is_some_and(|state| state.close_to_tray.load(Ordering::Relaxed));
                 if is_close_to_tray {
+                    exit_log::record(ExitTrigger::WindowCloseToTray);
                     let _ = window.hide();
                 } else {
+                    exit_log::record(ExitTrigger::WindowCloseQuits);
                     quit::request_quit(window.app_handle());
                 }
             }
@@ -317,6 +328,7 @@ pub fn run() {
             cover_override::clear_album_cover_override,
             net_probe::probe_server,
             net_probe::diagnose_request,
+            exit_log::take_previous_exit,
             read_crash_report,
             clear_crash_report,
             settings_backup::save_settings_backup,
@@ -348,6 +360,13 @@ pub fn run() {
             library_write::track_remap::remap_track_ids,
             library_write::track_remap::carry_track_rows,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|_app, event| match event {
+            tauri::RunEvent::ExitRequested { code, .. } => {
+                exit_log::record(ExitTrigger::ExitRequested(code));
+            }
+            tauri::RunEvent::Exit => exit_log::record(ExitTrigger::EventLoopEnded),
+            _ => {}
+        });
 }
