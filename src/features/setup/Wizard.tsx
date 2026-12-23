@@ -34,8 +34,10 @@ export function Wizard({ onSuccess }: Props) {
   const [step, setStep] = useState<Step>(1);
 
   // Step 2 fields
-  const [displayName, setDisplayName] = useState("");
   const [url, setUrl] = useState("");
+  // Null until the user types one, so the suggestion keeps following the URL.
+  const [typedDisplayName, setTypedDisplayName] = useState<string | null>(null);
+  const displayName = typedDisplayName ?? hostnameFrom(url);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [apiKey, setApiKey] = useState("");
@@ -75,10 +77,6 @@ export function Wizard({ onSuccess }: Props) {
   function handleUrlChange(v: string) {
     setUrl(v);
     connectionTest.reset();
-    if (!displayName) {
-      const h = hostnameFrom(v);
-      if (h) setDisplayName(h);
-    }
   }
 
   function handleCredentialChange(key: "username" | "password" | "apiKey", v: string) {
@@ -231,7 +229,7 @@ export function Wizard({ onSuccess }: Props) {
                   type="text"
                   placeholder="My Music"
                   value={displayName}
-                  onChange={(e) => setDisplayName(e.target.value)}
+                  onChange={(e) => setTypedDisplayName(e.target.value)}
                 />
               </label>
 

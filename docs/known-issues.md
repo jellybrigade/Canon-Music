@@ -89,7 +89,7 @@ Classes a sweep test guards have no entry: see `src/lib/*Guard.test.ts`, `server
 - **CSS geometry traps.** A hit-area halo grows away from neighbours; a pseudo-element overlay breaks on variable shapes; a `display: contents` cell that renders `null` shifts columns. grep(css): `inset: -|subgrid`
 - **Callers reaching past a shared entry point skip its rule.** Every radio start goes through `useStartRadio`; Home's "heard" is `TRACK_HEARD_SQL` (offline queue too). grep: `getState\(\).startRadio\(`
 - **A shuffle with a constant seed repeats.** Seed per mount (`useVaultPicks`), store the pick per seed (For You); `sampleFromHead` has no unshuffled seed. grep: `seededShuffle\(|sampleFromHead\(`
-- **State about one subject dies with it.** Store which option was chosen (`sleepTimerMinutes`), not that one was; popup sub-modes live in the popup (`TrackContextMenu`).
+- **State about one subject dies with it.** Store which option was chosen (`sleepTimerMinutes`); popup sub-modes live in the popup; a prefill is derived until the user types (`Wizard` display name).
 - **Narrow columns and `vh` can't show what they hold.** Playback errors get a full-width row (`BottomNotices`); check fixed columns against 560 less the player bar; scroll, don't clip. grep(css): `flex: 0 0 [0-9]+px`
 - **Geometry in TS drifts from CSS.** Card grids read it off `CardGridProbe`; pass `paddingStart`/`paddingEnd`; remeasure on new estimates; A-Z scrubbers scan all albums. grep: `CARD_MIN|(GRID|COL|ROW)_GAP`
 - **A polled position jumps on seek.** `useSeekBar` drops easing on `isJump`; `useScrobble` sums only steps within wall time. grep: `s\.elapsed\)`
