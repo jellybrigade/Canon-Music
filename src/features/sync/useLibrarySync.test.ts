@@ -15,6 +15,7 @@ import type { ServerWithCredential } from "../../hooks/useServer";
 import { QK } from "../../lib/queryKeys";
 import { useAlbumBrowseSessionStore } from "../../store/albumBrowseSessionStore";
 import { useGenresSessionStore } from "../../store/genresSessionStore";
+import { useLovedSessionStore } from "../../store/lovedSessionStore";
 import { usePlaylistSessionStore } from "../../store/playlistSessionStore";
 import type { Server } from "../../types/server";
 import { requestLibrarySync } from "./librarySyncRequests";
@@ -136,9 +137,13 @@ function renderSync(server: ServerWithCredential | undefined) {
   });
 }
 
-/** The options a run was started with, minus the stop signal every run carries. */
+/** The options a run was started with, minus the stop signal and heart callback every run carries. */
 function syncOptionsOf(index: number) {
-  const { signal: _, ...options } = vi.mocked(syncLibrary).mock.calls[index]?.[3] ?? {};
+  const {
+    signal: _signal,
+    onLovedWritten: _onLovedWritten,
+    ...options
+  } = vi.mocked(syncLibrary).mock.calls[index]?.[3] ?? {};
   return options;
 }
 
@@ -724,6 +729,26 @@ describe("useLibrarySync auto-sync interval", () => {
     await settle(0, { changed: { albums: true, playlists: true } });
 
     expect(fanoutTicks()).toEqual({ genres: before.genres + 1, playlists: before.playlists + 1 });
+  });
+
+  it("reads hearts again as soon as a running sync writes them", async () => {
+    renderSync(SRV_A);
+    await tick();
+    const before = useLovedSessionStore.getState().refreshTick;
+
+    act(() => vi.mocked(syncLibrary).mock.calls[0]?.[3]?.onLovedWritten?.());
+
+    expect(useLovedSessionStore.getState().refreshTick).toBe(before + 1);
+  });
+
+  it("reads hearts again once for a run that only changed tracks, whose albums may now show loved", async () => {
+    renderSync(SRV_A);
+    await tick();
+    const before = useLovedSessionStore.getState().refreshTick;
+
+    await settle(0, { changed: { tracks: true } });
+
+    expect(useLovedSessionStore.getState().refreshTick).toBe(before + 1);
   });
 
   it("refreshes the pins and Ctrl+K recents once for a run that changed the library or its artists", async () => {

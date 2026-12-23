@@ -50,7 +50,7 @@ Classes a sweep test guards have no entry: see `src/lib/*Guard.test.ts`, `server
 - **Queue invariants hold at every writer.** `normalizeShuffleOrder` before any index (restore too); restore uses state-only `restoreQueue`, `resume()` errors on null `streamUrl`. grep: `shuffleOrder\[.*\]!`
 - **A walk that stops at the first known item trusts the order.** `newest` isn't add order, so a quick sync stops only after a page of stored albums, and runs full when none is stored.
 - **A paging loop bounded only by the server is unbounded.** `fetchAllAlbums` caps offset; reads feeding a capped list carry the cap (`loadGenreSeedTracks` needs `limit`). grep: `while \(true\)`
-- **Clearing a cache on refetch blanks the screen.** Keep loaded entries, drop gone ids; cap bytes not entries; Rust scales portraits (`artist_image.rs`). grep: `\.clear\(\)`
+- **Data cleared on refetch, or behind a long pass, reads as missing.** Keep loaded entries, drop gone ids; cap bytes; first-sync hearts go before the track pass (`syncFirstLoved`). grep: `\.clear\(\)`
 - **Filter in SQL; delete only what landed.** A retried rejected write assumes it never landed (`useScrobbleFlush` re-reads the row); a crash report is deleted on send, not read (`clear_crash_report`).
 - **Partial delete from an ordered table needs a renumber.** `playlist_tracks.position` gaps; `resolveResumeIndex` follows ids; `playlist_append_tracks` is one transaction. grep: `MAX\(position\)`
 - **Keychain reads: once, and retried.** Pass the credential as a param; a locked store at autostart is transient (retry ladder + Try again). grep: `keychain\.get|get_credential|retry: false`

@@ -1776,6 +1776,65 @@ describe("syncLibrary album progress reporting", () => {
 });
 
 describe("syncLibrary loved stage", () => {
+  it("shows server hearts on a first sync before any album's tracks are read", async () => {
+    serveLibrary([album("al-1")], { "al-1": [track("t1", "al-1")] });
+    mStarred.mockResolvedValue({ song: [{ id: "t1" }], album: [{ id: "al-1" }] });
+    const onLovedWritten = vi.fn();
+    let heartsAtFirstTrackRead: string[] | null = null;
+    mAlbumTracks.mockImplementation(async () => {
+      expect(onLovedWritten).toHaveBeenCalledTimes(1);
+      heartsAtFirstTrackRead = await ids("SELECT track_id AS id FROM loved_tracks");
+      return [track("t1", "al-1")];
+    });
+
+    const result = await syncLibrary(server(), CRED, undefined, { onLovedWritten });
+
+    expect(heartsAtFirstTrackRead).toEqual([`${SRV}:t1`]);
+    expect(result.failedAlbums).toBe(0);
+    // Reported at the end too, since albums of loved tracks are only known once the tracks are stored.
+    expect(result.changed.loved).toBe(true);
+  });
+
+  it("still gets the hearts at the end when the early read on a first sync fails", async () => {
+    serveLibrary([album("al-1")], { "al-1": [track("t1", "al-1")] });
+    mStarred.mockRejectedValueOnce(new Error("offline")).mockResolvedValue({ song: [{ id: "t1" }] });
+
+    const result = await syncLibrary(server(), CRED);
+
+    expect(result.skippedStages).toEqual([]);
+    expect(await ids("SELECT track_id AS id FROM loved_tracks")).toEqual([`${SRV}:t1`]);
+  });
+
+  it("finishes a first sync when checking for stored hearts fails", async () => {
+    serveLibrary([album("al-1")], { "al-1": [track("t1", "al-1")] });
+    mStarred.mockResolvedValue({ song: [{ id: "t1" }] });
+    const select = db().select.bind(db());
+    vi.spyOn(db(), "select").mockImplementation(async (sql: string, params?: unknown[]) => {
+      if (sql.includes("hasHearts")) throw new Error("database is locked");
+      return select(sql, params) as never;
+    });
+
+    await syncLibrary(server(), CRED);
+
+    expect(await ids("SELECT track_id AS id FROM loved_tracks")).toEqual([`${SRV}:t1`]);
+  });
+
+  it("keeps stored hearts in place until the track pass is done", async () => {
+    // After a server rewrote its ids, the starred list names tracks the pass has yet to carry over.
+    db().raw.exec(`INSERT INTO loved_tracks (track_id) VALUES ('${SRV}:old')`);
+    serveLibrary([album("al-1")], {});
+    mStarred.mockResolvedValue({ song: [{ id: "new" }] });
+    mAlbumTracks.mockImplementation(async () => {
+      expect(mStarred).not.toHaveBeenCalled();
+      return [track("new", "al-1")];
+    });
+
+    const result = await syncLibrary(server(), CRED);
+
+    expect(result.failedAlbums).toBe(0);
+    expect(await ids("SELECT track_id AS id FROM loved_tracks")).toEqual([`${SRV}:new`]);
+  });
+
   it("reaches equality again on a starred id with no local track row", async () => {
     // The write inserts every starred id the server reported; a read scoped by a join to
     // tracks could never see the orphan, so the counts never matched and both loved tables
@@ -2321,7 +2380,8 @@ describe("syncLibrary cancellation", () => {
     expect(await count("tracks")).toBe(1);
     expect(await count("tracks_fts")).toBe(1);
     expect(await count("artists")).toBe(1);
-    expect(mStarred).not.toHaveBeenCalled();
+    // The first sync's early read, made before the stop; the late one never runs.
+    expect(mStarred).toHaveBeenCalledTimes(1);
     expect(mPlaylists).not.toHaveBeenCalled();
   });
 
