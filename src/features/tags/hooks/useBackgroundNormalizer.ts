@@ -2,10 +2,11 @@ import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { fetchArtistInfo } from "../../../clients/lastfm";
 import { getDb } from "../../../db";
-import { useBoolSetting, useSetting } from "../../../hooks/useSetting";
+import { readSetting, useBoolSetting, useSetting } from "../../../hooks/useSetting";
 import { runPool } from "../../../lib/asyncPool";
 import { parseStalenessDays } from "../../../lib/numberSetting";
 import { QK } from "../../../lib/queryKeys";
+import { SESSION_STATE_KEYS } from "../../../lib/sessionStateKeys";
 import {
   type IdentifyCandidate,
   readIdentifyCandidates,
@@ -263,7 +264,9 @@ export function useBackgroundNormalizer(activeServerId: string | null | undefine
 
       // Identify is not counted toward the ask: it runs one album at a time against MusicBrainz, not Last.fm.
       if (staleCount > AUTO_RUN_THRESHOLD) {
-        if (!(await isEnrichmentSnoozed())) setEnrichmentPending(staleCount);
+        // Already answered in setup: `useFirstMetadataFetch` fetches it all after the sync.
+        const isFetchChosen = (await readSetting(SESSION_STATE_KEYS.firstMetadataFetch, "false")) === "true";
+        if (!isFetchChosen && !(await isEnrichmentSnoozed())) setEnrichmentPending(staleCount);
         await doEnrich(identify, { albums: [], artists: [] });
         return;
       }
@@ -289,15 +292,18 @@ export function useBackgroundNormalizer(activeServerId: string | null | undefine
   ]);
 }
 
-/** Fetches everything stale: added to the pass under way when there is one, else as a pass of its own. */
-export async function runEnrichment(queryClient: QueryClient): Promise<void> {
+/** Fetches everything stale: added to the pass under way when there is one, else as a pass of its own.
+ * Resolves to `false` when the fetch itself failed; a stopped one, or albums that failed in it, still count as run. */
+export async function runEnrichment(queryClient: QueryClient): Promise<boolean> {
   const { enrichmentPending, setEnrichmentPending } = useTagsStore.getState();
   setEnrichmentPending(null);
   try {
     await fetchStale(queryClient);
+    return true;
   } catch (e) {
     console.warn("Fetching stale metadata failed", e);
     setEnrichmentPending(enrichmentPending);
+    return false;
   }
 }
 

@@ -6,6 +6,8 @@ export const SESSION_STATE_KEYS = {
   radioSeed: "radio_seed",
   radioMode: "radio_mode",
   radioLabel: "radio_label",
+  // Asked for in setup's last step; cleared once that first full metadata fetch has ended.
+  firstMetadataFetch: "enrichment.first_fetch_pending",
   // Written by the Rust genre carry (`TREE_VERSION_KEY` in `genre_carry.rs`).
   genreTreeVersion: "genre_tree_version",
 } as const;

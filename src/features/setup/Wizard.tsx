@@ -15,6 +15,7 @@ import { type AuthMethod, type ConnectionFields, useConnectionTest } from "./use
 import "../settings/components/SettingsView.css";
 import "./Wizard.css";
 import { errorMessage } from "../../lib/errorMessage";
+import { SESSION_STATE_KEYS } from "../../lib/sessionStateKeys";
 
 interface Props {
   onSuccess: (server: Server) => void;
@@ -55,8 +56,8 @@ export function Wizard({ onSuccess }: Props) {
   const fanartKeyField = useApiKeyField({ load: getFanartApiKey, save: setFanartApiKey });
   const [autoCheck, setAutoCheck] = useBoolSetting("updates.auto_check", false);
   const [intervalMin, setIntervalMin] = useSetting("updates.auto_check_interval_min", "60");
-  const [autoRefresh, setAutoRefresh] = useBoolSetting("tags.auto_refresh", true);
-  const [stalenessDays, setStalenessDays] = useSetting("tags.staleness_days", "30");
+  const [, setAutoRefresh] = useBoolSetting("tags.auto_refresh", true);
+  const [, setFirstFetchPending] = useBoolSetting(SESSION_STATE_KEYS.firstMetadataFetch, false);
   const [importState, setImportState] = useState<{ status: "idle" | "done" } | { status: "error"; message: string }>({
     status: "idle",
   });
@@ -106,11 +107,14 @@ export function Wizard({ onSuccess }: Props) {
   else if (isConnected) testLabel = "Connected";
   const step2Complete = isConnected && displayName.trim() !== "";
 
-  async function handleFinish() {
+  async function handleFinish(shouldFetchMetadata: boolean) {
     if (!testedCredential) return;
     setSaving(true);
     setSaveError("");
     try {
+      // Before the server exists: the app starts its background passes the moment it does.
+      await setAutoRefresh(shouldFetchMetadata);
+      await setFirstFetchPending(shouldFetchMetadata);
       const db = await getDb();
       onSuccess(await saveNewServer(db, { url, altUrl, displayName, username }, testedCredential));
     } catch (err) {
@@ -298,31 +302,6 @@ export function Wizard({ onSuccess }: Props) {
             </section>
 
             <section className="settings-section">
-              <h3 className="settings-section-title">Auto-refresh</h3>
-              <SettingRow title="Auto-refresh metadata on launch">
-                <input
-                  type="checkbox"
-                  checked={autoRefresh}
-                  onChange={(e) => {
-                    void setAutoRefresh(e.target.checked);
-                  }}
-                />
-              </SettingRow>
-              <SettingRow title="Stale after (days)">
-                <input
-                  type="number"
-                  min={1}
-                  max={9999}
-                  value={stalenessDays}
-                  onChange={(e) => {
-                    void setStalenessDays(e.target.value);
-                  }}
-                  className="settings-staleness-input"
-                />
-              </SettingRow>
-            </section>
-
-            <section className="settings-section">
               <h3 className="settings-section-title">Updates</h3>
               <SettingRow title="Check in the background" description="Canon always checks once at startup.">
                 <input
@@ -389,8 +368,16 @@ export function Wizard({ onSuccess }: Props) {
 
         {step === 4 && (
           <div className="wizard-body">
-            <h1 className="wizard-title">You&rsquo;re all set</h1>
-            <p className="wizard-desc">Library syncing in background, start listening.</p>
+            <h1 className="wizard-title">Fetch genres and artist info?</h1>
+            <p className="wizard-desc">
+              Once your library has synced, Canon can look up your albums and artists online in the background, for
+              better genres, radio and artist pages.
+            </p>
+            <p className="wizard-desc">
+              A big library can take hours, and album and artist names are sent to services like MusicBrainz and
+              Last.fm.
+            </p>
+            <p className="wizard-desc">You can start it later in Settings, under Metadata.</p>
             {saveError && (
               <p className="wizard-feedback wizard-feedback--error">
                 <AlertCircle size={14} />
@@ -400,13 +387,22 @@ export function Wizard({ onSuccess }: Props) {
             <div className="wizard-actions">
               <button
                 type="button"
-                className="primary"
                 onClick={() => {
-                  void handleFinish();
+                  void handleFinish(false);
                 }}
                 disabled={saving}
               >
-                {saving ? "Opening…" : "Open Canon"}
+                Not now
+              </button>
+              <button
+                type="button"
+                className="primary"
+                onClick={() => {
+                  void handleFinish(true);
+                }}
+                disabled={saving}
+              >
+                {saving ? "Opening…" : "Start fetching"}
               </button>
             </div>
           </div>

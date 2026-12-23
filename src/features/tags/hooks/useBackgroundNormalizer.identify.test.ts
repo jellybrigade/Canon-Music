@@ -32,6 +32,7 @@ import { getDb } from "../../../db";
 import { __resetSettingCache } from "../../../hooks/useSetting";
 import { MB_MAX_ATTEMPTS } from "../../../lib/mbRetry";
 import { QK } from "../../../lib/queryKeys";
+import { SESSION_STATE_KEYS } from "../../../lib/sessionStateKeys";
 import { createMigratedTestDb, type FakeDatabase, holdSettingReads } from "../../../test/sqlite";
 import { MAX_CONSECUTIVE_IDENTIFY_ERRORS, readIdentifyCandidates } from "../../enrichment/lib/backgroundIdentify";
 import { stopPullRuns } from "../lib/pullRun";
@@ -241,6 +242,17 @@ describe("background identify pass", () => {
     expect(fetchArtistInfo).not.toHaveBeenCalled();
   });
 
+  it("does not ask about stale metadata while the fetch chosen in setup is still to finish", async () => {
+    addStaleArtists(300);
+    addAlbum("tagged", { tag: "good-1" });
+    db.raw.prepare("INSERT INTO settings (key, value) VALUES (?, 'true')").run(SESSION_STATE_KEYS.firstMetadataFetch);
+
+    renderHook(() => useBackgroundNormalizer(SERVER), { wrapper });
+
+    await waitFor(() => expect(identifiedGroup("tagged")).toBe("group-of-good-1"));
+    expect(useTagsStore.getState().enrichmentPending).toBeNull();
+  });
+
   it(`stops identifying after ${MAX_CONSECUTIVE_IDENTIFY_ERRORS} failed lookups in a row, and the metadata still runs`, async () => {
     for (let i = 1; i <= MAX_CONSECUTIVE_IDENTIFY_ERRORS + 1; i++) addAlbum(`album-${i}`, { tag: `bad-${i}` });
 
@@ -296,6 +308,13 @@ describe("albums looked up without a match", () => {
 });
 
 describe("Fetch now while a pass runs", () => {
+  it("says whether the fetch ran, so a failed one can be tried again", async () => {
+    await expect(runEnrichment(queryClient)).resolves.toBe(true);
+
+    vi.spyOn(db, "select").mockRejectedValueOnce(new Error("database is locked"));
+    await expect(runEnrichment(queryClient)).resolves.toBe(false);
+  });
+
   it("adds the stale albums and artists to a running identify-only pass", async () => {
     addStaleArtists(300);
     addAlbum("stale-1", { isStale: true });

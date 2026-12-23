@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../db", () => ({ getDb: vi.fn() }));
@@ -9,13 +9,24 @@ vi.mock("../../clients/fanart", () => ({ getFanartApiKey: vi.fn(async () => null
 vi.mock("../settings/lib/lastfmProKey", () => ({ warnIfLastfmKeyNeedsPro: vi.fn() }));
 vi.mock("../settings/lib/settingsBackup", () => ({ importFailureMessage: vi.fn(), importSettingsFile: vi.fn() }));
 vi.mock("./saveNewServer", () => ({ saveNewServer: vi.fn() }));
-vi.mock("../../hooks/useSetting", () => ({
-  useSetting: (_key: string, fallback: string) => [fallback, vi.fn(), true],
-  useBoolSetting: (_key: string, fallback: boolean) => [fallback, vi.fn(), true],
-}));
+const savedSettings = vi.hoisted(() => new Map<string, unknown>());
+vi.mock("../../hooks/useSetting", () => {
+  const useStubSetting = (key: string, fallback: unknown) => [
+    fallback,
+    async (value: unknown) => void savedSettings.set(key, value),
+    true,
+  ];
+  return { useSetting: useStubSetting, useBoolSetting: useStubSetting };
+});
 
 import { authenticate } from "../../clients/navidrome";
+import { SESSION_STATE_KEYS } from "../../lib/sessionStateKeys";
+import type { Server } from "../../types/server";
+import { saveNewServer } from "./saveNewServer";
 import { Wizard } from "./Wizard";
+
+const onSuccess = vi.fn();
+let settingsWhenServerSaved = new Map<string, unknown>();
 
 function typeInto(label: RegExp, text: string) {
   const input = screen.getByLabelText(label);
@@ -29,8 +40,14 @@ function displayName(): string {
 }
 
 beforeEach(() => {
+  savedSettings.clear();
+  onSuccess.mockClear();
+  vi.mocked(saveNewServer).mockImplementation(async () => {
+    settingsWhenServerSaved = new Map(savedSettings);
+    return { id: "srv" } as Server;
+  });
   vi.mocked(authenticate).mockResolvedValue({ type: "apikey", apiKey: "k" });
-  render(<Wizard onSuccess={vi.fn()} />);
+  render(<Wizard onSuccess={onSuccess} />);
   fireEvent.click(screen.getByRole("button", { name: "Continue" }));
 });
 
@@ -70,5 +87,21 @@ describe("Wizard", () => {
     await connect();
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     expect(screen.getByText(/Last\.fm Pro/)).toBeTruthy();
+  });
+
+  it.each([
+    ["Start fetching", true],
+    ["Not now", false],
+  ])("ends with the metadata question, and %s is stored before the app opens", async (answer, isWanted) => {
+    await connect();
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(screen.queryByText("Auto-refresh metadata on launch")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    fireEvent.click(screen.getByRole("button", { name: answer }));
+
+    await waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1));
+    expect(settingsWhenServerSaved.get("tags.auto_refresh")).toBe(isWanted);
+    expect(settingsWhenServerSaved.get(SESSION_STATE_KEYS.firstMetadataFetch)).toBe(isWanted);
   });
 });
