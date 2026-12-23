@@ -1,4 +1,4 @@
-import { AlertCircle, CheckCircle } from "lucide-react";
+import { AlertCircle, Check, CheckCircle } from "lucide-react";
 import { useRef, useState } from "react";
 import { getFanartApiKey, setFanartApiKey } from "../../clients/fanart";
 import { getStoredApiKey as loadLastfmApiKey, setApiKey as setLastfmApiKey } from "../../clients/lastfm";
@@ -100,7 +100,11 @@ export function Wizard({ onSuccess }: Props) {
     url.trim() !== "" &&
     username.trim() !== "" &&
     (authMethod === "apikey" ? apiKey.trim() !== "" : password.trim() !== "");
-  const step2Complete = connectionTest.state === "ok" && snapshotMatch && displayName.trim() !== "";
+  const isConnected = connectionTest.state === "ok" && snapshotMatch;
+  let testLabel = "Test connection";
+  if (connectionTest.state === "testing") testLabel = "Testing…";
+  else if (isConnected) testLabel = "Connected";
+  const step2Complete = isConnected && displayName.trim() !== "";
 
   async function handleFinish() {
     if (!testedCredential) return;
@@ -176,6 +180,19 @@ export function Wizard({ onSuccess }: Props) {
                   onChange={(e) => setAltUrl(e.target.value)}
                 />
               </label>
+              {alternateResult?.state === "testing" && <p className="wizard-feedback">Checking alternate URL…</p>}
+              {alternateResult?.state === "ok" && (
+                <p className="wizard-feedback wizard-feedback--success">
+                  <CheckCircle size={14} />
+                  Alternate URL answered.
+                </p>
+              )}
+              {alternateResult?.state === "error" && (
+                <p className="wizard-feedback wizard-feedback--error">
+                  <AlertCircle size={14} />
+                  Alternate URL didn't answer: {alternateResult.error}
+                </p>
+              )}
               <label>
                 Username
                 <input
@@ -239,35 +256,19 @@ export function Wizard({ onSuccess }: Props) {
                   {connectionTest.error}
                 </p>
               )}
-              {connectionTest.state === "ok" && snapshotMatch && (
-                <p className="wizard-feedback wizard-feedback--success">
-                  <CheckCircle size={14} />
-                  Connection successful.
-                </p>
-              )}
-              {alternateResult?.state === "testing" && <p className="wizard-feedback">Checking alternate URL…</p>}
-              {alternateResult?.state === "ok" && (
-                <p className="wizard-feedback wizard-feedback--success">
-                  <CheckCircle size={14} />
-                  Alternate URL answered.
-                </p>
-              )}
-              {alternateResult?.state === "error" && (
-                <p className="wizard-feedback wizard-feedback--error">
-                  <AlertCircle size={14} />
-                  Alternate URL didn't answer: {alternateResult.error}
-                </p>
-              )}
-
               <div className="wizard-actions">
                 <button
                   type="button"
+                  className={isConnected ? "wizard-test-btn--connected" : undefined}
                   onClick={() => {
                     void connectionTest.run(fields, altUrl);
                   }}
                   disabled={!canTest || connectionTest.state === "testing"}
                 >
-                  {connectionTest.state === "testing" ? "Testing…" : "Test connection"}
+                  <span className="wizard-test-label" aria-live="polite">
+                    {isConnected && <Check size={14} aria-hidden="true" />}
+                    {testLabel}
+                  </span>
                 </button>
                 <button type="button" className="primary" onClick={() => setStep(3)} disabled={!step2Complete}>
                   Continue
@@ -284,7 +285,7 @@ export function Wizard({ onSuccess }: Props) {
 
             <section className="settings-section">
               <h3 className="settings-section-title">Last.fm</h3>
-              <SettingRow title="API key" stacked>
+              <SettingRow title="API key" description="Needs a Last.fm Pro subscription." stacked>
                 <input type="text" placeholder="Paste your Last.fm API key" {...lastfmKeyField.inputProps} />
               </SettingRow>
             </section>

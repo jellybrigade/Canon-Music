@@ -36,6 +36,14 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
+async function connect() {
+  typeInto(/Server URL/, "https://music.example.com");
+  typeInto(/Username/, "me");
+  fireEvent.change(screen.getByLabelText("Password"), { target: { value: "secret" } });
+  fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
+  await screen.findByRole("button", { name: "Connected" });
+}
+
 describe("Wizard", () => {
   it("fills the display name with the whole host while the URL is typed", () => {
     typeInto(/Server URL/, "https://music.example.com");
@@ -46,5 +54,21 @@ describe("Wizard", () => {
     typeInto(/Display name/, "Home");
     typeInto(/Server URL/, "https://music.example.com");
     expect(displayName()).toBe("Home");
+  });
+
+  it("shows a passed test on the test button until a login field changes", async () => {
+    await connect();
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Continue" }).disabled).toBe(false);
+
+    typeInto(/Username/, "someone");
+
+    expect(screen.queryByRole("button", { name: "Connected" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Test connection" })).toBeTruthy();
+  });
+
+  it("says a Last.fm key needs Pro before one is pasted", async () => {
+    await connect();
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(screen.getByText(/Last\.fm Pro/)).toBeTruthy();
   });
 });
