@@ -12,6 +12,7 @@ Classes a sweep test guards have no entry: see `src/lib/*Guard.test.ts`, `server
 - **Build decoders through `open_decoder`.** Seekable, byte length, exact seeks, never coarse: coarse broke MP3 streams and landed VBR 1-17s off; FLAC needs a raw stream's Content-Length. grep: `with_coarse_seek`
 - **Rust resources need bounds.** Read-only rusqlite can't own the WAL `-shm` (`library_read` opens READ_WRITE, no CREATE); the cover proxy takes a permit before `spawn_blocking`, cap 16.
 - **Two HTTP stacks, two proxy configs and cert stores.** libsoup for API (PAC), reqwest for covers (native roots); a dead PAC stalls `fetch` 25s. Name which client saw an error; `failure_cause` walks it.
+- **A LAN scan is lossy, unordered and proxy-blind.** Search twice, group by device uuid, sort, `no_proxy()`; a renderer's identity is `avTransportControlUrl`, not its host; `Url::join`, decode XML escapes.
 - **"Something answered" is not "the right thing answered".** `probe_server` counts only 2xx as up, and the first 2xx probe closes the breaker; a diagnosis used only in text decides nothing.
 - **WebKit trails Node.** `err.stack` has no message line (`formatLogValue` adds it); `URL.canParse`, `groupBy`, `toSorted`, `findLast` threw on older builds. grep: `canParse|groupBy|toSorted|findLast`
 - **WebKitGTK keeps a stale layout until a repaint.** Use `@container`, not `@media (max-height)`; key `overflow-x` lists on their toggle. Not reproducible in jsdom. grep(css): `@media \(m(ax|in)-height`
@@ -45,22 +46,22 @@ Classes a sweep test guards have no entry: see `src/lib/*Guard.test.ts`, `server
 - **A decision stored from inputs still loading is final.** Lookups wait for tracks and `useSetting`'s loaded flag, handlers `readSetting`; `identifyAndSaveAlbum` retries transients. grep: `useSetting\(|useBoolSetting\(`
 - **Scores from names alone tie releases sharing them.** Auto-confirm needs artist and title each at `AUTO_CONFIRM_NAME_FLOOR`; cover and bio matches need name equality; a free-text miss isn't "none".
 - **Claims stamped on start and cleared on success stick.** Every terminal path decides the flag; refs hold the id, not a boolean. grep: `useRef\(false\)`
-- **A request refused because work runs is lost.** `queueIfBusy` runs one follow-up; the forced run applies `forceTrackPass`; a writer of tag inputs runs `renormalizeAlbum`. grep: `runSync\(|clearSyncWatermark`
+- **A request refused because work runs is lost.** `queueIfBusy` reruns once, `runEnrichment` joins the live pass; forced runs keep `forceTrackPass`; tag writers `renormalizeAlbum`. grep: `runSync\(|clearSyncWatermark`
 - **Queue invariants hold at every writer.** `normalizeShuffleOrder` before any index (restore too); restore uses state-only `restoreQueue`, `resume()` errors on null `streamUrl`. grep: `shuffleOrder\[.*\]!`
 - **A walk that stops at the first known item trusts the order.** `newest` isn't add order, so a quick sync stops only after a page of stored albums, and runs full when none is stored.
 - **A paging loop bounded only by the server is unbounded.** `fetchAllAlbums` caps offset; reads feeding a capped list carry the cap (`loadGenreSeedTracks` needs `limit`). grep: `while \(true\)`
-- **Clearing a cache on refetch blanks the screen.** Keep loaded entries, drop gone ids; cap bytes not entries; Rust scales portraits (`artist_image.rs`). grep: `\.clear\(\)`
+- **Data cleared on refetch, or behind a long pass, reads as missing.** Keep loaded entries, drop gone ids; cap bytes; first-sync hearts go before the track pass (`syncFirstLoved`). grep: `\.clear\(\)`
 - **Filter in SQL; delete only what landed.** A retried rejected write assumes it never landed (`useScrobbleFlush` re-reads the row); a crash report is deleted on send, not read (`clear_crash_report`).
 - **Partial delete from an ordered table needs a renumber.** `playlist_tracks.position` gaps; `resolveResumeIndex` follows ids; `playlist_append_tracks` is one transaction. grep: `MAX\(position\)`
 - **Keychain reads: once, and retried.** Pass the credential as a param; a locked store at autostart is transient (retry ladder + Try again). grep: `keychain\.get|get_credential|retry: false`
 - **A skip fast-path freezes columns only it writes.** `songExists` probes three ids, an unfinished forced pass stays marked (`trackPassPendingKey`); `healTracksFts` reindexes; resume via `tracks_read_scan`.
 - **A server-assigned id is a cache, not an identity.** `planTrackIdRemap` pairs by `file_path` in album, then across (`carryAcrossAlbums`); a stale id listed elsewhere moved. grep: `insertTracksBatch\(|SET id = `
-- **Per-statement conflict handling decides per statement.** `OR IGNORE` moved children onto a refused row; `OR REPLACE` resets unnamed columns; `writeFileGenres` deletes the diff. grep: `INSERT OR REPLACE`
+- **Per-statement conflict handling decides per statement.** `OR IGNORE` moved children onto a refused row; `OR REPLACE` resets unnamed columns; tag writers delete the diff. grep: `INSERT OR REPLACE`
 - **Errors keep their code.** Every envelope failure throws `SubsonicError`; `checkEnvelope` records 40/44 per server; flush drops 70, breaks on 40/41/50. grep: `throw new Error\(.*error\?\.message`
 - **Effects and queries must gate on what they use.** An effect bailing on an unfilled ref never runs (`useMeasuredElement`); local queries don't wait on the network credential; repairs mark the id first.
 - **Keys must name their owner.** Scroll memory keyed by sort alone shared offsets (`scrollMemoryKey`); only shared `QK.*` keys can be invalidated or prefetched. grep: `useScrollMemory\(|queryKey: \[`
 - **A source that failed hasn't said "none".** Fetchers reject on timeout, 5xx, locked key store, retired key; only every source answering records a miss; `"cleared"` marks cached none. grep: `\.catch\(\(\) => null\)`
-- **A permanent refusal retried as an outage loops forever.** Last.fm's Pro-only 403 (error 33) left 1600 albums due every launch; `getApiKey` treats a refused key as none.
+- **A permanent refusal retried as an outage loops forever.** Last.fm's Pro-only 403 left 1600 albums due every launch (`getApiKey`: refused key = none); identify misses wait out the staleness window.
 - **A write updating one copy leaves others stale.** List every copy of the column: RQ keys, session stores, `refreshAliasReads`, `loadSettings` after import. grep: `UPDATE (albums|artists|tracks) SET`
 - **Ties in `ORDER BY`/`GROUP BY` pick arbitrarily.** Every `LIMIT` needs a total order ending on id; `ROW_NUMBER()`/`MIN()` over bare columns; a tagged year dates the edition (`reissueSql`). grep(rs): `GROUP BY`
 - **A sum over rows keyed wider than the fact overcounts.** `track_tags` has a row per source; sum over distinct `(track_id, canonical_id, kind)`; damp by every genre carried. grep: `(SUM|COUNT)\((sw|tt)\.`
@@ -88,12 +89,11 @@ Classes a sweep test guards have no entry: see `src/lib/*Guard.test.ts`, `server
 - **CSS geometry traps.** A hit-area halo grows away from neighbours; a pseudo-element overlay breaks on variable shapes; a `display: contents` cell that renders `null` shifts columns. grep(css): `inset: -|subgrid`
 - **Callers reaching past a shared entry point skip its rule.** Every radio start goes through `useStartRadio`; Home's "heard" is `TRACK_HEARD_SQL` (offline queue too). grep: `getState\(\).startRadio\(`
 - **A shuffle with a constant seed repeats.** Seed per mount (`useVaultPicks`), store the pick per seed (For You); `sampleFromHead` has no unshuffled seed. grep: `seededShuffle\(|sampleFromHead\(`
-- **State about one subject dies with it.** Store which option was chosen (`sleepTimerMinutes`), not that one was; popup sub-modes live in the popup (`TrackContextMenu`).
+- **State about one subject dies with it.** Store which option was chosen (`sleepTimerMinutes`); popup sub-modes live in the popup; a prefill is derived until the user types (`Wizard` display name).
 - **Narrow columns and `vh` can't show what they hold.** Playback errors get a full-width row (`BottomNotices`); check fixed columns against 560 less the player bar; scroll, don't clip. grep(css): `flex: 0 0 [0-9]+px`
 - **Geometry in TS drifts from CSS.** Card grids read it off `CardGridProbe`; pass `paddingStart`/`paddingEnd`; remeasure on new estimates; A-Z scrubbers scan all albums. grep: `CARD_MIN|(GRID|COL|ROW)_GAP`
 - **A polled position jumps on seek.** `useSeekBar` drops easing on `isJump`; `useScrobble` sums only steps within wall time. grep: `s\.elapsed\)`
 
 ## Testing
 - **Time it before theorising.** `pnpm test:run --testTimeout=60000 --reporter=verbose`; over 1500ms needs an explanation. Set distant-timer state directly, not by advancing fake time. grep: `advanceTimersByTime`
-- **A shared mock `Response` breaks on the second body read.** Use `mockImplementation(() => ...)`; a green test whose subject never ran is worse than none.
-- **Fixed sleeps pay the ceiling or race the debounce.** Use `actUntil()`/`forkTestDb()` and fake timers; absence assertions need `waitFor`. grep: `setTimeout\(r(esolve)?`
+- **Shared mock `Response`s and fixed sleeps lie.** A body reads once: `mockImplementation(() => ...)`; use `actUntil()`/`forkTestDb()`, fake timers; absence needs `waitFor`. grep: `setTimeout\(r(esolve)?`

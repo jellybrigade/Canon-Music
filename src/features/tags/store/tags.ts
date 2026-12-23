@@ -1,8 +1,15 @@
 import { create } from "zustand";
 
+export interface PullProgress {
+  done: number;
+  total: number;
+  /** The pass only looks albums up on MusicBrainz; no metadata is fetched. */
+  isIdentifyOnly?: boolean;
+}
+
 interface TagsState {
-  pullProgress: { done: number; total: number } | null;
-  setPullProgress: (p: { done: number; total: number } | null) => void;
+  pullProgress: PullProgress | null;
+  setPullProgress: (p: PullProgress | null) => void;
   /** Stays true after Stop until every stopped run has finished its current item. */
   isPullRunning: boolean;
   setIsPullRunning: (isRunning: boolean) => void;

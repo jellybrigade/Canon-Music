@@ -93,7 +93,7 @@ describe("Last.fm reads that get no answer", () => {
   it("answers no tags without a key instead of failing every album", async () => {
     vi.mocked(keychain.get).mockRejectedValue("No matching entry found in secure storage");
     const result = await settled(fetchAlbumTags("A", "B"));
-    expect(result).toEqual({ status: "fulfilled", value: { genres: [], moods: [] } });
+    expect(result).toEqual({ status: "fulfilled", value: { genres: [], moods: [], isUnasked: true } });
   });
 
   it("rejects when the secret store is locked rather than reading it as no key", async () => {

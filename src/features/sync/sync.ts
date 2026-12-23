@@ -18,7 +18,7 @@ import { TransportStalledError } from "../../lib/transportHealth";
 import type { Server } from "../../types/server";
 import { scanForIssues } from "../tags/lib/tagIssues";
 import { rebuildTagVocabCache } from "../tags/lib/tagNormalize";
-import { syncLoved } from "./syncLoved";
+import { syncFirstLoved, syncLoved } from "./syncLoved";
 import { syncPlaylists } from "./syncPlaylists";
 import { carryPinnedArtistCase, deleteTracksByIds, pruneAlbums, staleAlbumTracks, tracksOfAlbums } from "./syncPrune";
 import { carryAcrossAlbums, healTracksFts, rebuildTracksFts, writeAlbumTracks } from "./syncTracks";
@@ -63,6 +63,8 @@ export interface SyncOptions {
   newAlbumsOnly?: boolean;
   /** Stops the run between stages and albums, e.g. when the user switches server. */
   signal?: AbortSignal;
+  /** A first sync stored the server's hearts, long before the run itself ends. */
+  onLovedWritten?: () => void;
 }
 
 // Every column the upsert writes, so an unchanged album can skip the write and stay out of the change flags.
@@ -328,6 +330,10 @@ export async function syncLibrary(
   // next sync sees no rename to rebuild for.
   await rebuildTracksFts(db, renamedAlbumIds);
 
+  const stage = { db, server, credential, altUrl, skippedStages };
+  const wasLovedWrittenEarly = !isQuick && albumsNeedingTracks.length > 0 && (await syncFirstLoved(stage));
+  if (wasLovedWrittenEarly) options?.onLovedWritten?.();
+
   // `fetchAllAlbums` throws on any failed page, so a returned list is complete and a missing
   // album is a real deletion. An empty list against a non-empty stored library still prunes nothing regardless.
   const fetchedAlbumIds = new Set(albums.map((a) => `${server.id}:${a.id}`));
@@ -487,8 +493,7 @@ export async function syncLibrary(
       server.id,
     ]);
   }
-  const stage = { db, server, credential, altUrl, skippedStages };
-  const lovedChanged = isQuick ? false : await syncLoved(stage);
+  const wasLovedWrittenLate = isQuick ? false : await syncLoved(stage);
   stopIfAborted(signal);
   const { failedPlaylists, playlistsChanged } = isQuick
     ? { failedPlaylists: 0, playlistsChanged: false }
@@ -520,7 +525,7 @@ export async function syncLibrary(
       albums: albumsChanged,
       tracks: tracksChanged,
       artists: artistsDirty,
-      loved: lovedChanged,
+      loved: wasLovedWrittenEarly || wasLovedWrittenLate,
       playlists: playlistsChanged,
     },
   };

@@ -1,4 +1,4 @@
-import { AlertCircle, CheckCircle } from "lucide-react";
+import { AlertCircle, Check, CheckCircle } from "lucide-react";
 import { useRef, useState } from "react";
 import { getFanartApiKey, setFanartApiKey } from "../../clients/fanart";
 import { getStoredApiKey as loadLastfmApiKey, setApiKey as setLastfmApiKey } from "../../clients/lastfm";
@@ -15,6 +15,7 @@ import { type AuthMethod, type ConnectionFields, useConnectionTest } from "./use
 import "../settings/components/SettingsView.css";
 import "./Wizard.css";
 import { errorMessage } from "../../lib/errorMessage";
+import { SESSION_STATE_KEYS } from "../../lib/sessionStateKeys";
 
 interface Props {
   onSuccess: (server: Server) => void;
@@ -34,8 +35,10 @@ export function Wizard({ onSuccess }: Props) {
   const [step, setStep] = useState<Step>(1);
 
   // Step 2 fields
-  const [displayName, setDisplayName] = useState("");
   const [url, setUrl] = useState("");
+  // Null until the user types one, so the suggestion keeps following the URL.
+  const [typedDisplayName, setTypedDisplayName] = useState<string | null>(null);
+  const displayName = typedDisplayName ?? hostnameFrom(url);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [apiKey, setApiKey] = useState("");
@@ -53,8 +56,8 @@ export function Wizard({ onSuccess }: Props) {
   const fanartKeyField = useApiKeyField({ load: getFanartApiKey, save: setFanartApiKey });
   const [autoCheck, setAutoCheck] = useBoolSetting("updates.auto_check", false);
   const [intervalMin, setIntervalMin] = useSetting("updates.auto_check_interval_min", "60");
-  const [autoRefresh, setAutoRefresh] = useBoolSetting("tags.auto_refresh", true);
-  const [stalenessDays, setStalenessDays] = useSetting("tags.staleness_days", "30");
+  const [, setAutoRefresh] = useBoolSetting("tags.auto_refresh", true);
+  const [, setFirstFetchPending] = useBoolSetting(SESSION_STATE_KEYS.firstMetadataFetch, false);
   const [importState, setImportState] = useState<{ status: "idle" | "done" } | { status: "error"; message: string }>({
     status: "idle",
   });
@@ -75,10 +78,6 @@ export function Wizard({ onSuccess }: Props) {
   function handleUrlChange(v: string) {
     setUrl(v);
     connectionTest.reset();
-    if (!displayName) {
-      const h = hostnameFrom(v);
-      if (h) setDisplayName(h);
-    }
   }
 
   function handleCredentialChange(key: "username" | "password" | "apiKey", v: string) {
@@ -102,13 +101,20 @@ export function Wizard({ onSuccess }: Props) {
     url.trim() !== "" &&
     username.trim() !== "" &&
     (authMethod === "apikey" ? apiKey.trim() !== "" : password.trim() !== "");
-  const step2Complete = connectionTest.state === "ok" && snapshotMatch && displayName.trim() !== "";
+  const isConnected = connectionTest.state === "ok" && snapshotMatch;
+  let testLabel = "Test connection";
+  if (connectionTest.state === "testing") testLabel = "Testing…";
+  else if (isConnected) testLabel = "Connected";
+  const step2Complete = isConnected && displayName.trim() !== "";
 
-  async function handleFinish() {
+  async function handleFinish(shouldFetchMetadata: boolean) {
     if (!testedCredential) return;
     setSaving(true);
     setSaveError("");
     try {
+      // Before the server exists: the app starts its background passes the moment it does.
+      await setAutoRefresh(shouldFetchMetadata);
+      await setFirstFetchPending(shouldFetchMetadata);
       const db = await getDb();
       onSuccess(await saveNewServer(db, { url, altUrl, displayName, username }, testedCredential));
     } catch (err) {
@@ -178,6 +184,19 @@ export function Wizard({ onSuccess }: Props) {
                   onChange={(e) => setAltUrl(e.target.value)}
                 />
               </label>
+              {alternateResult?.state === "testing" && <p className="wizard-feedback">Checking alternate URL…</p>}
+              {alternateResult?.state === "ok" && (
+                <p className="wizard-feedback wizard-feedback--success">
+                  <CheckCircle size={14} />
+                  Alternate URL answered.
+                </p>
+              )}
+              {alternateResult?.state === "error" && (
+                <p className="wizard-feedback wizard-feedback--error">
+                  <AlertCircle size={14} />
+                  Alternate URL didn't answer: {alternateResult.error}
+                </p>
+              )}
               <label>
                 Username
                 <input
@@ -231,7 +250,7 @@ export function Wizard({ onSuccess }: Props) {
                   type="text"
                   placeholder="My Music"
                   value={displayName}
-                  onChange={(e) => setDisplayName(e.target.value)}
+                  onChange={(e) => setTypedDisplayName(e.target.value)}
                 />
               </label>
 
@@ -241,35 +260,19 @@ export function Wizard({ onSuccess }: Props) {
                   {connectionTest.error}
                 </p>
               )}
-              {connectionTest.state === "ok" && snapshotMatch && (
-                <p className="wizard-feedback wizard-feedback--success">
-                  <CheckCircle size={14} />
-                  Connection successful.
-                </p>
-              )}
-              {alternateResult?.state === "testing" && <p className="wizard-feedback">Checking alternate URL…</p>}
-              {alternateResult?.state === "ok" && (
-                <p className="wizard-feedback wizard-feedback--success">
-                  <CheckCircle size={14} />
-                  Alternate URL answered.
-                </p>
-              )}
-              {alternateResult?.state === "error" && (
-                <p className="wizard-feedback wizard-feedback--error">
-                  <AlertCircle size={14} />
-                  Alternate URL didn't answer: {alternateResult.error}
-                </p>
-              )}
-
               <div className="wizard-actions">
                 <button
                   type="button"
+                  className={isConnected ? "wizard-test-btn--connected" : undefined}
                   onClick={() => {
                     void connectionTest.run(fields, altUrl);
                   }}
                   disabled={!canTest || connectionTest.state === "testing"}
                 >
-                  {connectionTest.state === "testing" ? "Testing…" : "Test connection"}
+                  <span className="wizard-test-label" aria-live="polite">
+                    {isConnected && <Check size={14} aria-hidden="true" />}
+                    {testLabel}
+                  </span>
                 </button>
                 <button type="button" className="primary" onClick={() => setStep(3)} disabled={!step2Complete}>
                   Continue
@@ -286,7 +289,7 @@ export function Wizard({ onSuccess }: Props) {
 
             <section className="settings-section">
               <h3 className="settings-section-title">Last.fm</h3>
-              <SettingRow title="API key" stacked>
+              <SettingRow title="API key" description="Needs a Last.fm Pro subscription." stacked>
                 <input type="text" placeholder="Paste your Last.fm API key" {...lastfmKeyField.inputProps} />
               </SettingRow>
             </section>
@@ -295,31 +298,6 @@ export function Wizard({ onSuccess }: Props) {
               <h3 className="settings-section-title">Fanart.tv</h3>
               <SettingRow title="API key" stacked>
                 <input type="text" placeholder="Paste your Fanart.tv API key" {...fanartKeyField.inputProps} />
-              </SettingRow>
-            </section>
-
-            <section className="settings-section">
-              <h3 className="settings-section-title">Auto-refresh</h3>
-              <SettingRow title="Auto-refresh metadata on launch">
-                <input
-                  type="checkbox"
-                  checked={autoRefresh}
-                  onChange={(e) => {
-                    void setAutoRefresh(e.target.checked);
-                  }}
-                />
-              </SettingRow>
-              <SettingRow title="Stale after (days)">
-                <input
-                  type="number"
-                  min={1}
-                  max={9999}
-                  value={stalenessDays}
-                  onChange={(e) => {
-                    void setStalenessDays(e.target.value);
-                  }}
-                  className="settings-staleness-input"
-                />
               </SettingRow>
             </section>
 
@@ -390,8 +368,16 @@ export function Wizard({ onSuccess }: Props) {
 
         {step === 4 && (
           <div className="wizard-body">
-            <h1 className="wizard-title">You&rsquo;re all set</h1>
-            <p className="wizard-desc">Library syncing in background, start listening.</p>
+            <h1 className="wizard-title">Fetch genres and artist info?</h1>
+            <p className="wizard-desc">
+              Once your library has synced, Canon can look up your albums and artists online in the background, for
+              better genres, radio and artist pages.
+            </p>
+            <p className="wizard-desc">
+              A big library can take hours, and album and artist names are sent to services like MusicBrainz and
+              Last.fm.
+            </p>
+            <p className="wizard-desc">You can start it later in Settings, under Metadata.</p>
             {saveError && (
               <p className="wizard-feedback wizard-feedback--error">
                 <AlertCircle size={14} />
@@ -401,13 +387,22 @@ export function Wizard({ onSuccess }: Props) {
             <div className="wizard-actions">
               <button
                 type="button"
-                className="primary"
                 onClick={() => {
-                  void handleFinish();
+                  void handleFinish(false);
                 }}
                 disabled={saving}
               >
-                {saving ? "Opening…" : "Open Canon"}
+                Not now
+              </button>
+              <button
+                type="button"
+                className="primary"
+                onClick={() => {
+                  void handleFinish(true);
+                }}
+                disabled={saving}
+              >
+                {saving ? "Opening…" : "Start fetching"}
               </button>
             </div>
           </div>

@@ -45,6 +45,17 @@ describe("BackgroundActivity", () => {
     expect(activity()?.textContent?.match(/Fetching metadata/g)).toHaveLength(1);
   });
 
+  it("calls a pass that only identifies albums by that name, not metadata", () => {
+    useTagsStore.setState({ pullProgress: { done: 0, total: 5, isIdentifyOnly: true } });
+    render(<BackgroundActivity isDocked />);
+    expect(jobTexts()).toEqual(["Identifying albums 0 / 5"]);
+    fireEvent.click(screen.getByRole("button", { name: "Stop identifying albums" }));
+    expect(stopPullRuns).toHaveBeenCalledTimes(1);
+
+    act(() => useTagsStore.setState({ pullProgress: { done: 0, total: 308, isIdentifyOnly: false } }));
+    expect(jobTexts()).toEqual(["Fetching metadata 0 / 308"]);
+  });
+
   it("stops each job from its own button", () => {
     useTagsStore.setState({ pullProgress: { done: 1, total: 2 } });
     useWaveformBackfillStore.setState({ progress: { done: 3, total: 40 } });

@@ -27,6 +27,7 @@ import { __resetSettingCache } from "../../../hooks/useSetting";
 import { createMigratedTestDb, type FakeDatabase, holdSettingReads } from "../../../test/sqlite";
 import { type CanonTree, getCanonTree, sqlNorm, type TreeNode } from "../../tags/lib/canonicalize";
 import { invalidateManualMappings } from "../../tags/lib/manualMappings";
+import { renormalizeAlbum } from "../../tags/lib/tagNormalize";
 import { useEnrichAlbumTracks } from "./useEnrichAlbumTracks";
 
 const ALBUM_ID = "srv-a:alb";
@@ -169,6 +170,33 @@ describe("useEnrichAlbumTracks", () => {
     expect(db.raw.prepare("SELECT raw_value, canonical_id FROM track_tags ORDER BY raw_value").all()).toEqual([
       { raw_value: "shoe gaze", canonical_id: "dreampop" },
     ]);
+  });
+
+  it("forgets the track tags Last.fm no longer lists, keeping other sources' and still-listed ones", async () => {
+    const store = db.raw.prepare("INSERT INTO track_tags (track_id, kind, raw_value, source) VALUES (?, ?, ?, ?)");
+    store.run("srv-a:t1", "genre", "noise pop", "lastfm-track");
+    store.run("srv-a:t1", "mood", "dreamy", "lastfm-track");
+    store.run("srv-a:t1", "genre", "noise pop", "server");
+    const kept = store.run("srv-a:t1", "genre", "shoegaze", "lastfm-track").lastInsertRowid;
+    renderHook(() => useEnrichAlbumTracks(ALBUM_ID, "my bloody valentine"), { wrapper });
+
+    await waitFor(() => expect(renormalizeAlbum).toHaveBeenCalledOnce());
+    expect(db.raw.prepare("SELECT id, raw_value, source FROM track_tags ORDER BY source, raw_value").all()).toEqual([
+      { id: Number(kept), raw_value: "shoegaze", source: "lastfm-track" },
+      { id: expect.any(Number), raw_value: "noise pop", source: "server" },
+    ]);
+  });
+
+  it("keeps the stored track tags when Last.fm doesn't answer", async () => {
+    db.raw
+      .prepare("INSERT INTO track_tags (track_id, kind, raw_value, source) VALUES (?, 'genre', 'noise pop', ?)")
+      .run("srv-a:t1", "lastfm-track");
+    vi.mocked(fetchTrackTags).mockRejectedValue(new Error("Last.fm track.getTopTags returned 503"));
+    renderHook(() => useEnrichAlbumTracks(ALBUM_ID, "my bloody valentine"), { wrapper });
+
+    await waitFor(() => expect(fetchTrackTags).toHaveBeenCalledOnce());
+    await act(async () => {});
+    expect(trackTagRows()).toEqual([{ track_id: "srv-a:t1", raw_value: "noise pop" }]);
   });
 
   it("leaves tracks alone when track enrichment is off, even before the setting is read back", async () => {

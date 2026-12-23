@@ -32,12 +32,12 @@ describe("pull runs", () => {
 
   it("keeps a new run's progress when a stopped run finishes its last item afterwards", () => {
     const stopped = beginPullRun();
-    stopped.report(3, 10);
+    stopped.report({ done: 3, total: 10 });
     stopPullRuns();
     const next = beginPullRun();
-    next.report(1, 5);
+    next.report({ done: 1, total: 5 });
 
-    stopped.report(4, 10);
+    stopped.report({ done: 4, total: 10 });
     stopped.end();
 
     expect(useTagsStore.getState().pullProgress).toEqual({ done: 1, total: 5 });
@@ -57,7 +57,7 @@ describe("pull runs", () => {
   it("leaves the progress to a run still going when another one ends", () => {
     const background = beginPullRun();
     const refreshAll = beginPullRun();
-    background.report(2, 8);
+    background.report({ done: 2, total: 8 });
 
     refreshAll.end();
 

@@ -21,8 +21,10 @@ function readCastMaxBitrate(): number {
   return castMaxBitrate;
 }
 
-function withRenderer(renderers: DlnaRenderer[], renderer: DlnaRenderer): DlnaRenderer[] {
-  return renderers.some((r) => r.baseUrl === renderer.baseUrl) ? renderers : [...renderers, renderer];
+export function withRenderer(renderers: DlnaRenderer[], renderer: DlnaRenderer): DlnaRenderer[] {
+  return renderers.some((r) => r.avTransportControlUrl === renderer.avTransportControlUrl)
+    ? renderers
+    : [...renderers, renderer];
 }
 
 export function createPlayerCast(set: PlayerSet, get: PlayerGet, { stopElapsedTimer, playTrack }: PlayerEngine) {

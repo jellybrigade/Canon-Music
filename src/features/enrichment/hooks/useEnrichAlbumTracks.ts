@@ -8,6 +8,7 @@ import { useEffect, useRef } from "react";
 import { fetchTrackTags } from "../../../clients/lastfm";
 import { getDb } from "../../../db";
 import { useSetting } from "../../../hooks/useSetting";
+import { executeBatched } from "../../../lib/dbBatch";
 import { parseStalenessDays } from "../../../lib/numberSetting";
 import { QK } from "../../../lib/queryKeys";
 import { useTrackListSessionStore } from "../../../store/trackListSessionStore";
@@ -25,6 +26,32 @@ interface TrackStub {
   artist: string | null;
   album_artist: string | null;
   tags_enriched_at: number | null;
+}
+
+interface FetchedTrackTag {
+  raw: string;
+  kind: "genre" | "mood";
+}
+
+/** Drops the track's stored Last.fm tags its latest answer no longer lists; other sources' rows stay. */
+async function forgetDroppedTrackTags(
+  db: Awaited<ReturnType<typeof getDb>>,
+  trackId: string,
+  listed: readonly FetchedTrackTag[],
+): Promise<void> {
+  const stored = await db.select<FetchedTrackTag[]>(
+    "SELECT raw_value AS raw, kind FROM track_tags WHERE track_id = ? AND source = 'lastfm-track'",
+    [trackId],
+  );
+  const dropped = stored.filter((row) => !listed.some((tag) => tag.raw === row.raw && tag.kind === row.kind));
+  await executeBatched(
+    db,
+    dropped.map(({ raw, kind }) => [trackId, kind, raw]),
+    "(?, ?, ?)",
+    3,
+    (placeholders) =>
+      `DELETE FROM track_tags WHERE source = 'lastfm-track' AND (track_id, kind, raw_value) IN (VALUES ${placeholders})`,
+  );
 }
 
 async function enrichAlbumTracks(albumId: string, albumArtist: string, staleDays: number): Promise<void> {
@@ -65,7 +92,7 @@ async function enrichAlbumTracks(albumId: string, albumArtist: string, staleDays
     }
 
     // Insert per-track tags with canonical_id resolved inline.
-    const allTags: Array<{ raw: string; kind: "genre" | "mood" }> = [
+    const allTags: FetchedTrackTag[] = [
       ...result.genres.map((r) => ({ raw: r, kind: "genre" as const })),
       ...result.moods.map((r) => ({ raw: r, kind: "mood" as const })),
     ].filter(({ raw }) => !isArtistNameTag(raw, [track.artist, track.album_artist, albumArtist]));
@@ -89,6 +116,8 @@ async function enrichAlbumTracks(albumId: string, albumArtist: string, staleDays
         [track.id, kind, raw, canonId],
       );
     }
+
+    await forgetDroppedTrackTags(db, track.id, allTags);
 
     // Stamp only on successful fetch, leaves null for retry on failure.
     await db.execute("UPDATE tracks SET tags_enriched_at = ? WHERE id = ?", [Math.floor(Date.now() / 1000), track.id]);

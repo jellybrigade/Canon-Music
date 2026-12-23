@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { discoverRenderers } from "../../../clients/dlna";
 import { getDb } from "../../../db";
 import { LoadSupersededError, LocalTarget } from "./playbackTarget";
-import { createPlayerCast } from "./playerCast";
+import { createPlayerCast, withRenderer } from "./playerCast";
 import { createPlayerEngine } from "./playerEngine";
 import { createPlayerPersistence } from "./playerPersistence";
 import { runtime } from "./playerRuntime";
@@ -74,13 +74,20 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
     rendererScanError: null,
 
     scanRenderers: async () => {
+      if (get().isScanningRenderers) return;
       set({ isScanningRenderers: true, rendererScanError: null });
       try {
         const renderers = await discoverRenderers(4000);
-        set({ availableRenderers: renderers });
+        // One lost packet is enough to miss a device, so the one in use stays listed.
+        set(({ castDevice }) => ({
+          availableRenderers: castDevice ? withRenderer(renderers, castDevice) : renderers,
+        }));
       } catch (e) {
         console.error("DLNA discovery failed:", e);
-        set({ availableRenderers: [], rendererScanError: String(e) });
+        set(({ castDevice }) => ({
+          availableRenderers: castDevice ? [castDevice] : [],
+          rendererScanError: String(e),
+        }));
       } finally {
         set({ isScanningRenderers: false });
       }

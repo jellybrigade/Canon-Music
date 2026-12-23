@@ -46,6 +46,7 @@ import { useReleaseDateLookups } from "./features/releaseDates/hooks/useReleaseD
 import { useSearchShortcuts } from "./features/search/useSearchShortcuts";
 import { useLibrarySync } from "./features/sync/useLibrarySync";
 import { useBackgroundNormalizer } from "./features/tags/hooks/useBackgroundNormalizer";
+import { useFirstMetadataFetch } from "./features/tags/hooks/useFirstMetadataFetch";
 import { useUnmappedTagCount } from "./features/tags/hooks/useTagMappings";
 import { useAlbums } from "./hooks/useAlbums";
 import { useAllTracks } from "./hooks/useAllTracks";
@@ -154,6 +155,7 @@ export default function App() {
   useNowPlayingPrefetch(server?.id ?? null);
 
   const { syncStatus, syncError, syncProgress, lastSyncedAt, nextRetryAt, runSync } = useLibrarySync(serverWithCred);
+  useFirstMetadataFetch(lastSyncedAt);
   useReleaseDateLookups(lastSyncedAt, server?.id ?? null);
   useDiscogsLookups(lastSyncedAt, server?.id ?? null);
   useCoverCachePopulator(serverWithCred ?? undefined);

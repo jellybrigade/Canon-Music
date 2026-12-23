@@ -3,6 +3,8 @@ use std::time::Duration;
 
 use tauri::{Emitter, Manager};
 
+use crate::exit_log::{record, ExitTrigger};
+
 /// Longer than the frontend's own flush deadline, so a healthy frontend always answers first.
 const QUIT_WATCHDOG: Duration = Duration::from_secs(5);
 
@@ -63,16 +65,20 @@ pub(crate) fn request_quit(app: &tauri::AppHandle) {
     let was_quit_pending = state.is_quit_pending.swap(true, Ordering::Relaxed);
     match quit_action(state.is_frontend_listening(), was_quit_pending) {
         QuitAction::AlreadyQuitting => {}
-        QuitAction::ExitNow => app.exit(0),
+        QuitAction::ExitNow => {
+            record(ExitTrigger::FrontendNotListening);
+            app.exit(0);
+        }
         QuitAction::AskFrontend => {
             if app.emit("quit-requested", ()).is_err() {
+                record(ExitTrigger::FrontendUnreachable);
                 app.exit(0);
                 return;
             }
             let app = app.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(QUIT_WATCHDOG);
-                eprintln!("[quit] frontend never confirmed its flush - exiting anyway");
+                record(ExitTrigger::FrontendTimedOut);
                 app.exit(0);
             });
         }
@@ -92,6 +98,7 @@ pub fn quit_listener_gone(state: tauri::State<'_, QuitState>) {
 
 #[tauri::command]
 pub fn quit_ready(app: tauri::AppHandle) {
+    record(ExitTrigger::FrontendFlushed);
     app.exit(0);
 }
 

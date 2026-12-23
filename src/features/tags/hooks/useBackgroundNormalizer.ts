@@ -2,10 +2,11 @@ import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { fetchArtistInfo } from "../../../clients/lastfm";
 import { getDb } from "../../../db";
-import { useBoolSetting, useSetting } from "../../../hooks/useSetting";
+import { readSetting, useBoolSetting, useSetting } from "../../../hooks/useSetting";
 import { runPool } from "../../../lib/asyncPool";
 import { parseStalenessDays } from "../../../lib/numberSetting";
 import { QK } from "../../../lib/queryKeys";
+import { SESSION_STATE_KEYS } from "../../../lib/sessionStateKeys";
 import {
   type IdentifyCandidate,
   readIdentifyCandidates,
@@ -22,7 +23,8 @@ import { useTagsStore } from "../store/tags";
 const POOL_CONCURRENCY = 3;
 const AUTO_RUN_THRESHOLD = 300;
 
-let isRunning = false;
+/** The pass under way, settled (never rejected) once it ends. */
+let runningPass: Promise<void> | null = null;
 
 type AlbumRow = { id: string; artist: string | null; name: string };
 type ArtistRow = { name: string; lastfm_artist_name: string | null };
@@ -67,36 +69,61 @@ interface IdentifyPass {
   awaitTurn: (signal?: AbortSignal) => Promise<void>;
 }
 
-async function doEnrich(identify: IdentifyPass | null, albums: AlbumRow[], artists: ArtistRow[]): Promise<void> {
-  const total = (identify?.candidates.length ?? 0) + albums.length + artists.length;
+interface StaleWork {
+  albums: AlbumRow[];
+  artists: ArtistRow[];
+}
+
+/** Takes stale work into the pass under way; `false` once that pass was stopped or has nothing left to run. */
+let addToRunningPass: ((work: StaleWork) => boolean) | null = null;
+
+async function doEnrich(identify: IdentifyPass | null, stale: StaleWork): Promise<void> {
+  const total = (identify?.candidates.length ?? 0) + stale.albums.length + stale.artists.length;
   if (total === 0) return;
 
   const run = beginPullRun();
   try {
-    await runEnrichPasses(identify, albums, artists, run);
+    await runEnrichPasses(identify, stale, run);
   } finally {
+    addToRunningPass = null;
     // Covers abort and throw as well as normal completion: progress left at "431 / 2000"
     // with no pass behind it never goes away on its own.
     run.end();
   }
 }
 
-async function runEnrichPasses(
-  identify: IdentifyPass | null,
-  albums: AlbumRow[],
-  artists: ArtistRow[],
-  run: PullRun,
-): Promise<void> {
+async function runEnrichPasses(identify: IdentifyPass | null, stale: StaleWork, run: PullRun): Promise<void> {
   const { signal } = run;
-  let total = (identify?.candidates.length ?? 0) + albums.length + artists.length;
-
-  run.report(0, total);
+  const seenAlbumIds = new Set<string>();
+  const seenArtistNames = new Set<string>();
+  let queuedAlbums: AlbumRow[] = [];
+  let queuedArtists: ArtistRow[] = [];
+  let total = identify?.candidates.length ?? 0;
   let done = 0;
   // Every pass reports into one combined progress, so the counter is shared rather than taken
   // from any pool's own per-pass count.
+  const report = () =>
+    run.report({ done, total, isIdentifyOnly: seenAlbumIds.size === 0 && seenArtistNames.size === 0 });
   const tick = () => {
     done += 1;
-    run.report(done, total);
+    report();
+  };
+  const add = ({ albums, artists }: StaleWork) => {
+    const newAlbums = albums.filter((album) => !seenAlbumIds.has(album.id));
+    const newArtists = artists.filter((artist) => !seenArtistNames.has(artist.name));
+    for (const album of newAlbums) seenAlbumIds.add(album.id);
+    for (const artist of newArtists) seenArtistNames.add(artist.name);
+    queuedAlbums.push(...newAlbums);
+    queuedArtists.push(...newArtists);
+    total += newAlbums.length + newArtists.length;
+    report();
+  };
+
+  add(stale);
+  addToRunningPass = (work) => {
+    if (signal.aborted) return false;
+    add(work);
+    return true;
   };
 
   let normalizedIds = new Set<string>();
@@ -111,42 +138,49 @@ async function runEnrichPasses(
     });
     normalizedIds = identifiedIds;
     total -= unvisitedCount;
-    if (signal.aborted) return;
   }
 
-  // An album the identify phase just normalized is not normalized twice.
-  const albumsToNormalize = albums.filter((album) => !normalizedIds.has(album.id));
-  total -= albums.length - albumsToNormalize.length;
+  while (!signal.aborted && (queuedAlbums.length > 0 || queuedArtists.length > 0)) {
+    const albums = queuedAlbums;
+    const artists = queuedArtists;
+    queuedAlbums = [];
+    queuedArtists = [];
 
-  await runPool(
-    albumsToNormalize,
-    async (album) => {
-      try {
-        await normalizeAlbum(album.id);
-      } catch (e) {
-        console.warn("Background normalizer failed for:", album.name, e);
-      }
-      tick();
-    },
-    { concurrency: POOL_CONCURRENCY, signal },
-  );
-  if (signal.aborted) return;
+    // An album the identify phase just normalized is not normalized twice.
+    const albumsToNormalize = albums.filter((album) => !normalizedIds.has(album.id));
+    total -= albums.length - albumsToNormalize.length;
 
-  await runPool(
-    artists,
-    async (artist) => {
-      try {
-        await enrichArtistBackground(artist.name, artist.lastfm_artist_name ?? artist.name);
-      } catch (e) {
-        console.warn("Background enricher failed for:", artist.name, e);
-      }
-      tick();
-    },
-    { concurrency: POOL_CONCURRENCY, signal },
-  );
+    await runPool(
+      albumsToNormalize,
+      async (album) => {
+        try {
+          await normalizeAlbum(album.id);
+        } catch (e) {
+          console.warn("Background normalizer failed for:", album.name, e);
+        }
+        tick();
+      },
+      { concurrency: POOL_CONCURRENCY, signal },
+    );
+
+    await runPool(
+      artists,
+      async (artist) => {
+        try {
+          await enrichArtistBackground(artist.name, artist.lastfm_artist_name ?? artist.name);
+        } catch (e) {
+          console.warn("Background enricher failed for:", artist.name, e);
+        }
+        tick();
+      },
+      { concurrency: POOL_CONCURRENCY, signal },
+    );
+  }
+  // In the same tick as the last look at the queue, so nothing is added to a pass that won't run it.
+  addToRunningPass = null;
 }
 
-async function queryStale(staleDays: number): Promise<{ albums: AlbumRow[]; artists: ArtistRow[] }> {
+async function queryStale(staleDays: number): Promise<StaleWork> {
   const db = await getDb();
   const albums = await db.select<AlbumRow[]>(
     `SELECT id, artist, name FROM albums
@@ -168,15 +202,29 @@ async function queryStale(staleDays: number): Promise<{ albums: AlbumRow[]; arti
   return { albums, artists };
 }
 
-async function identifyPassFor(serverId: string | null, queryClient: QueryClient): Promise<IdentifyPass | null> {
+async function identifyPassFor(
+  { serverId, staleDays }: { serverId: string | null; staleDays: number },
+  queryClient: QueryClient,
+): Promise<IdentifyPass | null> {
   if (!serverId) return null;
-  const candidates = await readIdentifyCandidates(await getDb(), serverId);
+  const candidates = await readIdentifyCandidates(await getDb(), { serverId, staleDays });
   return {
     serverId,
     candidates,
     onIdentified: (albumId) => invalidateAlbumIdentityReads(queryClient, albumId),
     awaitTurn: (signal) => waitForForegroundIdentify(queryClient, signal),
   };
+}
+
+/** Only for a caller that just saw `runningPass` null, with no await in between. */
+async function runAsRunningPass(queryClient: QueryClient, pass: () => Promise<void>): Promise<void> {
+  const run = pass().finally(() => {
+    // Cleared on the throwing paths too: left set, it would refuse every later pass this session.
+    runningPass = null;
+    void queryClient.invalidateQueries({ queryKey: QK.genreTreeAll() });
+  });
+  runningPass = run.catch(() => {});
+  return run;
 }
 
 async function isEnrichmentSnoozed(): Promise<boolean> {
@@ -203,40 +251,35 @@ export function useBackgroundNormalizer(activeServerId: string | null | undefine
     if (!isAutoRefreshLoaded || !isStalenessDaysLoaded || !isAutoIdentifyLoaded) return;
     if (activeServerId === undefined) return;
     if (autoRefresh !== "true") return;
-    if (isRunning) return;
+    if (runningPass) return;
 
     const staleDays = parseStalenessDays(stalenessDays);
     const identifyServerId = autoIdentify ? activeServerId : null;
-    isRunning = true;
 
     async function checkStale() {
       const { setEnrichmentPending } = useTagsStore.getState();
-      const { albums, artists } = await queryStale(staleDays);
-      const identify = await identifyPassFor(identifyServerId, queryClient);
-      const staleCount = albums.length + artists.length;
+      const stale = await queryStale(staleDays);
+      const identify = await identifyPassFor({ serverId: identifyServerId, staleDays }, queryClient);
+      const staleCount = stale.albums.length + stale.artists.length;
 
       // Identify is not counted toward the ask: it runs one album at a time against MusicBrainz, not Last.fm.
       if (staleCount > AUTO_RUN_THRESHOLD) {
-        if (!(await isEnrichmentSnoozed())) setEnrichmentPending(staleCount);
-        await doEnrich(identify, [], []);
+        // Already answered in setup: `useFirstMetadataFetch` fetches it all after the sync.
+        const isFetchChosen = (await readSetting(SESSION_STATE_KEYS.firstMetadataFetch, "false")) === "true";
+        if (!isFetchChosen && !(await isEnrichmentSnoozed())) setEnrichmentPending(staleCount);
+        await doEnrich(identify, { albums: [], artists: [] });
         return;
       }
 
-      await doEnrich(identify, albums, artists);
+      await doEnrich(identify, stale);
     }
 
-    // `isRunning` must be cleared on the throwing paths too. It was previously only reset on
-    // the three success returns, so a failing `queryStale` (or a failed settings read) left
-    // the flag latched true and killed the normalizer for the rest of the session.
-    void checkStale()
-      .catch((e) => console.warn("Background normalizer: stale check failed", e))
-      .finally(() => {
-        isRunning = false;
-        void queryClient.invalidateQueries({ queryKey: QK.genreTreeAll() });
-      });
+    void runAsRunningPass(queryClient, checkStale).catch((e) =>
+      console.warn("Background normalizer: stale check failed", e),
+    );
 
     // Deliberately no abort-on-cleanup: StrictMode's double mount would otherwise leave the
-    // second mount blocked by `isRunning`, still latched until the aborted pass settles.
+    // second mount blocked by `runningPass`, still set until the aborted pass settles.
   }, [
     activeServerId,
     autoIdentify,
@@ -249,26 +292,42 @@ export function useBackgroundNormalizer(activeServerId: string | null | undefine
   ]);
 }
 
-export async function runEnrichment(queryClient: QueryClient): Promise<void> {
-  if (isRunning) return;
-  isRunning = true;
-  const { setEnrichmentPending } = useTagsStore.getState();
+/** Fetches everything stale: added to the pass under way when there is one, else as a pass of its own.
+ * Resolves to `false` when the fetch itself failed; a stopped one, or albums that failed in it, still count as run. */
+export async function runEnrichment(queryClient: QueryClient): Promise<boolean> {
+  const { enrichmentPending, setEnrichmentPending } = useTagsStore.getState();
   setEnrichmentPending(null);
   try {
-    const db = await getDb();
-    const settings = await db.select<{ key: string; value: string }[]>(
-      "SELECT key, value FROM settings WHERE key IN ('tags.staleness_days', 'mb.auto_identify')",
-      [],
-    );
-    const settingOf = (key: string) => settings.find((row) => row.key === key)?.value;
-    const staleDays = parseStalenessDays(settingOf("tags.staleness_days"));
+    await fetchStale(queryClient);
+    return true;
+  } catch (e) {
+    console.warn("Fetching stale metadata failed", e);
+    setEnrichmentPending(enrichmentPending);
+    return false;
+  }
+}
+
+async function fetchStale(queryClient: QueryClient): Promise<void> {
+  const db = await getDb();
+  const settings = await db.select<{ key: string; value: string }[]>(
+    "SELECT key, value FROM settings WHERE key IN ('tags.staleness_days', 'mb.auto_identify')",
+    [],
+  );
+  const settingOf = (key: string) => settings.find((row) => row.key === key)?.value;
+  const staleDays = parseStalenessDays(settingOf("tags.staleness_days"));
+
+  if (runningPass) {
+    const stale = await queryStale(staleDays);
+    if (addToRunningPass?.(stale)) return runningPass ?? undefined;
+  }
+  // A pass that was stopped, or is ending, takes nothing more: this one starts after it.
+  while (runningPass) await runningPass;
+
+  await runAsRunningPass(queryClient, async () => {
     // The active server is the first, as `useServers` orders them.
     const servers = await db.select<{ id: string }[]>("SELECT id FROM servers ORDER BY created_at ASC, id LIMIT 1", []);
-    const identifyServerId = settingOf("mb.auto_identify") === "false" ? null : (servers[0]?.id ?? null);
-    const { albums, artists } = await queryStale(staleDays);
-    await doEnrich(await identifyPassFor(identifyServerId, queryClient), albums, artists);
-  } finally {
-    isRunning = false;
-    void queryClient.invalidateQueries({ queryKey: QK.genreTreeAll() });
-  }
+    const serverId = settingOf("mb.auto_identify") === "false" ? null : (servers[0]?.id ?? null);
+    const stale = await queryStale(staleDays);
+    await doEnrich(await identifyPassFor({ serverId, staleDays }, queryClient), stale);
+  });
 }

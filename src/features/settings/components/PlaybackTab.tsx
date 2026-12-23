@@ -80,6 +80,7 @@ export function PlaybackTab({ searchQuery, serverId, serverWithCredential }: Pro
 
   const availableRenderers = usePlayerStore((s) => s.availableRenderers);
   const isScanningRenderers = usePlayerStore((s) => s.isScanningRenderers);
+  const rendererScanError = usePlayerStore((s) => s.rendererScanError);
   const scanRenderers = usePlayerStore((s) => s.scanRenderers);
   const castDevice = usePlayerStore((s) => s.castDevice);
   const setCastDevice = usePlayerStore((s) => s.setCastDevice);
@@ -434,9 +435,10 @@ export function PlaybackTab({ searchQuery, serverId, serverWithCredential }: Pro
               scanRan
                 ? isScanningRenderers
                   ? "Scanning for UPnP/DLNA renderers…"
-                  : availableRenderers.length === 0
-                    ? "No renderers found."
-                    : `${availableRenderers.length} ${plural(availableRenderers.length, "renderer")} found.`
+                  : (rendererScanError ??
+                    (availableRenderers.length === 0
+                      ? "No renderers found."
+                      : `${availableRenderers.length} ${plural(availableRenderers.length, "renderer")} found.`))
                 : "Scan the network for UPnP/DLNA renderers."
             }
           >
@@ -453,11 +455,13 @@ export function PlaybackTab({ searchQuery, serverId, serverWithCredential }: Pro
               </button>
               {availableRenderers.map((r) => (
                 <button
-                  key={r.baseUrl}
-                  className={`settings-btn${castDevice?.baseUrl === r.baseUrl ? " settings-btn--active" : ""}`}
-                  onClick={() => void setCastDevice(castDevice?.baseUrl === r.baseUrl ? null : r)}
+                  key={r.avTransportControlUrl}
+                  className={`settings-btn${castDevice?.avTransportControlUrl === r.avTransportControlUrl ? " settings-btn--active" : ""}`}
+                  onClick={() =>
+                    void setCastDevice(castDevice?.avTransportControlUrl === r.avTransportControlUrl ? null : r)
+                  }
                 >
-                  {castDevice?.baseUrl === r.baseUrl ? `✓ ${r.name}` : r.name}
+                  {castDevice?.avTransportControlUrl === r.avTransportControlUrl ? `✓ ${r.name}` : r.name}
                 </button>
               ))}
             </div>

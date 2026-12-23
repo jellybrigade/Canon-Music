@@ -171,7 +171,11 @@ export function useLibrarySync(target: ServerWithCredential | undefined) {
         lastInvalidate = now;
         useAlbumBrowseSessionStore.getState().bumpRefresh();
       },
-      { ...syncOptions, signal: controller.signal },
+      {
+        ...syncOptions,
+        signal: controller.signal,
+        onLovedWritten: () => useLovedSessionStore.getState().bumpRefresh(),
+      },
     )
       .then(({ failedAlbums, failedPlaylists, skippedStages, albumTracksIncomplete, changed }) => {
         if (!mountedRef.current) return;
@@ -221,7 +225,8 @@ export function useLibrarySync(target: ServerWithCredential | undefined) {
           }
         }, 300);
         scheduleFanout(() => {
-          if (changed.loved) useLovedSessionStore.getState().bumpRefresh();
+          // Tracks too: an album shows loved through its tracks, whose rows can land after their hearts.
+          if (changed.loved || changed.tracks) useLovedSessionStore.getState().bumpRefresh();
           if (changed.playlists) {
             // changed.playlists covers ordered track ids too, and the sync
             // DELETEs + re-INSERTs playlist_tracks, so both ticks must move or
