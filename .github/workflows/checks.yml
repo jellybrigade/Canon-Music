@@ -27,7 +27,7 @@ jobs:
       # On push, base = the pushed branch compares against the commit before the push.
       - id: filter
         if: steps.everything.outputs.run != 'true'
-        uses: dorny/paths-filter@v3
+        uses: dorny/paths-filter@v4
         with:
           base: ${{ github.ref }}
           filters: |
